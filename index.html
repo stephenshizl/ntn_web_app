@@ -198,6 +198,21 @@
       <p id="mcuOtaStatus" role="status">连接串口后选择签名固件包。</p>
     </section>
 
+    <section class="panel" aria-labelledby="ntnUpgradeTitle">
+      <div class="panel-title"><h2 id="ntnUpgradeTitle">NTN 模组升级</h2></div>
+      <label>CA034 固件文件<input id="ntnUpgradeFiles" type="file" accept=".bin,.xml" multiple></label>
+      <label><input id="ntnUpgradeFactoryNv" type="checkbox">工厂初始化 NV</label>
+      <p class="hint">选择 E31、DSP 和二级 Boot 三个 BIN。勾选工厂初始化时另选 CA034 NV XML 或 512 B BIN，模组原有 NV 会被替换。</p>
+      <p class="hint">模式 1 请先进入维护模式。首次联调请先运行 BootROM 只读检测。</p>
+      <div class="toolbar">
+        <button id="ntnUpgradeProbe" type="button" disabled>检测 BootROM</button>
+        <button id="ntnUpgradeStart" type="button" disabled>升级 NTN 模组</button>
+        <button id="ntnUpgradeRecover" type="button" disabled>从缓存恢复安装</button>
+      </div>
+      <progress id="ntnUpgradeProgress" max="100" value="0" aria-label="NTN 升级进度"></progress>
+      <p id="ntnUpgradeStatus" role="status">等待连接 NTN 终端。</p>
+    </section>
+
     <section class="panel terminal-panel">
       <div class="panel-title"><div><span class="step">06</span><h2>串口终端</h2></div></div>
       <label>AT/文本命令<textarea id="textInput" rows="3" placeholder="AT+MCUSTAT?"></textarea></label>

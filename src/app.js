@@ -1,6 +1,7 @@
 import { SerialClient } from "./serial-client.js";
 import { initI18n, t } from "./i18n.js";
 import { inspectMcuPackage, OtaInput, sendMcuPackage } from "./mcu-ota.js";
+import { NtnUpgradeSession, NTN_STATE, prepareNtnPackage } from "./ntn-upgrade.js";
 import { extractReleaseApp } from "./release-hex.js";
 import {
   buildAtBytes, buildTextBytes, bytesToEscapedText, bytesToHex,
@@ -111,6 +112,9 @@ function setControls(connected) {
   byId("mcuOtaStart").disabled = !connected || Boolean(otaInput);
   byId("mcuOtaRecovery").disabled = !connected || Boolean(otaInput);
   byId("mcuOtaCancel").disabled = !otaCanCancel;
+  for (const id of ["ntnUpgradeProbe", "ntnUpgradeStart", "ntnUpgradeRecover"]) {
+    byId(id).disabled = !connected || Boolean(otaInput);
+  }
 }
 
 function clearPendingBaud() {
@@ -423,7 +427,7 @@ function consumeText(bytes) {
 }
 
 async function sendBytes(bytes, note = "") {
-  if (otaInput) throw new Error("MCU 升级正在使用串口");
+  if (otaInput) throw new Error("固件升级正在使用串口");
   commandInFlight = true;
   try { await client.write(bytes); }
   catch (error) { commandInFlight = false; throw error; }
@@ -495,6 +499,68 @@ client.addEventListener("state", event => {
     }
   }
 });
+
+async function upgradeNtn(action) {
+  if (!client.connected) throw new Error("请先连接串口");
+  if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching) {
+    throw new Error("串口有操作正在执行");
+  }
+  if (effectiveMode === 1 && !maintenanceConfirmed) throw new Error("模式 1 请先进入维护模式");
+
+  const status = byId("ntnUpgradeStatus");
+  const progress = byId("ntnUpgradeProgress");
+  const describe = ["等待设备", "进入 BootROM 并检测读回", "校验或上传 NOR 缓存",
+    "安装与读回 E31", "安装与读回 DSP", "安装与读回二级 Boot", "安装与读回 NV",
+    "提交与读回分区表", "重启并查询 CA034 版本"];
+  const update = ({ phase, done, total }) => {
+    status.textContent = t(describe[phase] ?? describe[0]);
+    progress.value = total ? 100 * done / total : 0;
+    if (total) status.textContent += ` · ${done} / ${total} B`;
+  };
+  let session;
+  const input = new OtaInput();
+  otaInput = input;
+  progress.value = 0;
+  status.textContent = t("正在准备 NTN 操作");
+  stopNetworkRefresh();
+  stopBtNamePoll();
+  setControls(true);
+  try {
+    const pkg = action === "install"
+      ? await prepareNtnPackage(byId("ntnUpgradeFiles").files, byId("ntnUpgradeFactoryNv").checked)
+      : null;
+    await client.write(buildAtBytes("AT+MCUNTNUPG=ENTER"));
+    await input.line(3000, line => {
+      if (line === "ERROR") throw new Error("终端未开放 NTN 升级，请查询 NTN 升级能力");
+      return line === "+MCUNTNUPG:READY,1";
+    });
+    await input.line(1000, line => line === "OK");
+    session = new NtnUpgradeSession(client, input);
+    const initial = await session.status();
+    if (initial.busy) {
+      if (action !== "recover") throw new Error("设备已有 NTN 操作进行中");
+      const result = await session.wait(update);
+      if (result.state !== NTN_STATE.COMPLETE) throw new Error("设备操作结束，请查询 NTN 升级状态");
+    } else if (action === "probe") {
+      await session.probe(update);
+    } else {
+      if (pkg) await session.stage(pkg, update);
+      await session.install(update);
+    }
+    progress.value = 100;
+    status.textContent = action === "probe" ? t("BootROM B5.0 与 E31 非零地址读回通过") : t("NTN 安装完成，已确认 CA034");
+  } catch (error) {
+    status.textContent = `${t("NTN 操作失败")} · ${t(error.message)}`;
+    throw error;
+  } finally {
+    if (session && client.connected && !input.closed) {
+      await session.close().catch(() => {});
+    }
+    input.close();
+    otaInput = null;
+    setControls(client.connected);
+  }
+}
 
 async function upgradeMcu(recovery) {
   const file = byId("mcuOtaFile").files[0];
@@ -719,6 +785,9 @@ function bindForm(id, builder) {
 }
 
 function init() {
+  byId("ntnUpgradeProbe").addEventListener("click", () => runAction(() => upgradeNtn("probe")));
+  byId("ntnUpgradeStart").addEventListener("click", () => runAction(() => upgradeNtn("install")));
+  byId("ntnUpgradeRecover").addEventListener("click", () => runAction(() => upgradeNtn("recover")));
   byId("mcuOtaStart").addEventListener("click", () => runAction(() => upgradeMcu(false)));
   byId("mcuOtaRecovery").addEventListener("click", () => runAction(() => upgradeMcu(true)));
   byId("mcuOtaCancel").addEventListener("click", () => runAction(async () => {
