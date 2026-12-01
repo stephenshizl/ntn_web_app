@@ -1,4 +1,5 @@
 const zhToEn = {
+  "NTN 升级能力": "NTN upgrade capability",
   "配置已生效并保存至 Flash": "Settings applied and saved to flash",
   "配置已临时生效，重启后失效": "Settings applied for this session only",
   "设备自检": "Device self-test", "运行设备自检": "Run device self-test", "尚未自检": "Self-test not run",

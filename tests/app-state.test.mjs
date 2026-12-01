@@ -190,6 +190,7 @@ test('all quick response formats display data, including queue alias and CSV tim
   const a=await app();
   for(const [command,response] of [
     ['AT+MCUCAP?','+MCUCAP:{"udp":true,"upgrade":false}'],
+    ['AT+MCUNTNUPG?','+MCUNTNUPG:{"target":"ST1000","supported":false,"storage_ready":true,"cache_bytes":3141632}'],
     ['AT+MCUCFG?','+MCUCFG:{"pc_entry_enabled":1,"active":false}'],
     ['AT+MCUQUEUE?','+MCUSTAT:{"mode":0,"ntn_state":0,"registered":4,"flash_pending":0}'],
     ['AT+MCUGNSS?','+MCUGNSS:{"valid":false,"sats":0}'],
