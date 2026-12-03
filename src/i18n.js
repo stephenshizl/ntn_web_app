@@ -5,17 +5,19 @@ const zhToEn = {
   "E31 固件": "E31 firmware", "DSP 固件": "DSP firmware", "二级 Boot": "Secondary boot", "NV 配置": "NV configuration",
   "选择 E31 文件": "Select E31 file", "选择 DSP 文件": "Select DSP file",
   "选择二级 Boot 文件": "Select secondary boot file", "选择 NV 文件": "Select NV file",
-  "只烧录已勾选的组件；勾选后须选择该行文件。NV 会替换设备现有配置。当前固件仅支持 ST1000 V00 R005 CA034 官方镜像。": "Only checked components are flashed; select a file for each checked row. NV replaces the device's current configuration. The current firmware accepts official ST1000 V00 R005 CA034 images only.",
+  "只烧录勾选项。请选择适用于 ST1000 的原厂固件，E31 和 DSP 必须配套。跨版本升级请同时选择 E31 和 DSP。勾选 NV 会替换模组现有配置。": "Only checked components are flashed. Use firmware supplied for ST1000 and keep E31 and DSP from the same release. Select both when changing versions. Selecting NV replaces the module configuration.",
   "缓存上传": "Cache upload", "模组烧录与读回": "Module flash and readback",
   "等待选择 NTN 固件。": "Select NTN firmware.", "缓存校验通过 · READY": "Cache verified · READY",
   "正在上传固件缓存": "Uploading firmware cache", "正在校验所选 NTN 固件": "Checking selected NTN firmware",
   "使用现有缓存": "Using existing cache",
+  "只读检测，无需上传固件": "Read-only check; no firmware upload needed",
   "模式 1 请先进入维护模式。首次联调请先运行 BootROM 只读检测。": "In Mode 1, enter maintenance first. Run the read-only BootROM check for the first bench test.",
   "检测 BootROM": "Check BootROM",
   "升级 NTN 模组": "Update NTN module",
   "从缓存恢复安装": "Recover from cached firmware",
   "等待连接 NTN 终端。": "Connect the NTN terminal.",
   "正在准备 NTN 操作": "Preparing the NTN operation",
+  "正在建立 MCU 升级会话": "Opening the MCU upgrade session",
   "进入 BootROM 并检测读回": "Entering BootROM and checking readback",
   "校验或上传 NOR 缓存": "Uploading or checking NOR cache",
   "安装与读回 E31": "Writing and verifying E31",
@@ -23,9 +25,9 @@ const zhToEn = {
   "安装与读回二级 Boot": "Writing and verifying secondary boot",
   "安装与读回 NV": "Writing and verifying NV",
   "提交与读回分区表": "Committing and verifying partition table",
-  "重启并查询 CA034 版本": "Rebooting and checking CA034",
+  "重启并查询 NTN 版本": "Rebooting and checking the NTN version",
   "BootROM B5.0 与 E31 非零地址读回通过": "BootROM B5.0 and nonzero E31 address readback passed",
-  "NTN 安装完成，已确认 CA034": "NTN installation complete, CA034 confirmed",
+  "NTN 安装完成，版本检查通过": "NTN installation complete, version check passed",
   "NTN 操作失败": "NTN operation failed",
   "配置已生效并保存至 Flash": "Settings applied and saved to flash",
   "配置已临时生效，重启后失效": "Settings applied for this session only",
@@ -194,5 +196,6 @@ export function t(zh) {
   if (/^操作未执行：(.*)$/.test(zh)) return zh.replace(/^操作未执行：(.*)$/, "Operation was not performed: $1");
   if (/^串口操作失败：(.*)$/.test(zh)) return zh.replace(/^串口操作失败：(.*)$/, "Serial operation failed: $1");
   if (/^错误：(.*)$/.test(zh)) return zh.replace(/^错误：(.*)$/, "Error: $1");
+  if (zh.startsWith("等待 MCU 升级协议响应超时")) return zh.replace("等待 MCU 升级协议响应超时", "MCU upgrade protocol response timed out");
   return zh;
 }

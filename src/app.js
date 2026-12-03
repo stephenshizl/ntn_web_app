@@ -513,7 +513,7 @@ async function upgradeNtn(action) {
   const cacheProgress = byId("ntnCacheProgress");
   const describe = ["等待设备", "进入 BootROM 并检测读回", "校验或上传 NOR 缓存",
     "安装与读回 E31", "安装与读回 DSP", "安装与读回二级 Boot", "安装与读回 NV",
-    "提交与读回分区表", "重启并查询 CA034 版本"];
+    "提交与读回分区表", "重启并查询 NTN 版本"];
   const update = ({ phase, done, total, state }) => {
     if (phase === 2) {
       if (state === NTN_STATE.READY) {
@@ -534,18 +534,24 @@ async function upgradeNtn(action) {
   otaInput = input;
   progress.value = 0;
   cacheProgress.value = 0;
-  cacheStatus.textContent = action === "install" ? t("正在校验所选 NTN 固件") : t("使用现有缓存");
+  const cacheMessage = {
+    install: "正在校验所选 NTN 固件",
+    recover: "使用现有缓存",
+    probe: "只读检测，无需上传固件"
+  };
+  cacheStatus.textContent = t(cacheMessage[action]);
   status.textContent = t("正在准备 NTN 操作");
   stopNetworkRefresh();
   stopBtNamePoll();
   setControls(true);
   try {
-    const pkg = action === "install" ? await prepareNtnPackage(ntnSelectedFiles()) : null;
+    status.textContent = t("正在建立 MCU 升级会话");
     await client.write(buildAtBytes("AT+MCUNTNUPG?"));
     const capabilityLine = await input.line(3000, line => line.startsWith("+MCUNTNUPG:"));
     await input.line(1000, line => line === "OK");
     const capability = extractJsonResponse(capabilityLine, "+MCUNTNUPG");
     if (!capability?.supported || !capability.storage_ready) throw new Error("MCU 未开放 NTN 升级或外置 NOR 未就绪");
+    const pkg = action === "install" ? await prepareNtnPackage(ntnSelectedFiles(), capability.wire ?? 1) : null;
     if (pkg?.profile >= 0x10 && capability.wire < 2) throw new Error("逐项选择需要更新 MCU 固件");
     await client.write(buildAtBytes("AT+MCUNTNUPG=ENTER"));
     await input.line(3000, line => {
@@ -560,6 +566,7 @@ async function upgradeNtn(action) {
       const result = await session.wait(update);
       if (result.state !== NTN_STATE.COMPLETE) throw new Error("设备操作结束，请查询 NTN 升级状态");
     } else if (action === "probe") {
+      status.textContent = t("进入 BootROM 并检测读回");
       await session.probe(update);
     } else {
       if (pkg) {
@@ -570,7 +577,8 @@ async function upgradeNtn(action) {
       await session.install(update);
     }
     progress.value = 100;
-    status.textContent = action === "probe" ? t("BootROM B5.0 与 E31 非零地址读回通过") : t("NTN 安装完成，已确认 CA034");
+    status.textContent = action === "probe" ? t("BootROM B5.0 与 E31 非零地址读回通过") :
+      [t("NTN 安装完成，版本检查通过"), pkg?.version].filter(Boolean).join(" · ");
   } catch (error) {
     status.textContent = `${t("NTN 操作失败")} · ${t(error.message)}`;
     throw error;

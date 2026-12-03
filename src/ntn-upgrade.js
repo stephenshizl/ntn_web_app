@@ -6,15 +6,22 @@ const firmware = [
   { key: "DSP", name: "DSP", bit: 2, length: 74519, sha: "336c1e450fabe14c9ba344f30f751bbf4e76b88593c79a8b9e7106f1fe4dd2a7" },
   { key: "BOOT", name: "二级 Boot", bit: 4, length: 122622, sha: "cde23423dd56357bd3488ce3cab9db56637d77ff92e6140d1b88351704c57fad" }
 ];
+const componentLimits = [0x380000, 0x60000, 0x20000, 512];
+const cacheLimit = 0x2fc000;
+const manifestSize = 176;
 const xmlHash = "f49ecff77de9069831445faa114626a4b699b20d3229d5d905f4081ac218f6a9";
 const nvHash = "bd2b65dccaf6ac773709932442a5a3e369225b09e718b95c63205143f6c7eab5";
 const errors = ["", "请求或缓存状态不匹配", "设备忙或需要恢复", "NOR 或供电状态不允许写入",
   "缓存 SHA-256 不匹配", "USART3 正被使用", "BootROM 握手失败", "ST1000 分区表不匹配",
   "Flash 页读回超时", "Flash 擦除失败", "Flash 写入失败", "Flash 读回内容不匹配",
-  "重启后 AT+CGMR 未确认 CA034", "分区表或 NV 备份校验失败"];
+  "AT+CGMR 未确认预期的 NTN 版本", "分区表或 NV 备份校验失败",
+  "单独烧录 E31 或 DSP 时，文件版本须与模组当前版本一致；更换版本请选择配套的 E31 和 DSP"];
 const magic = Uint8Array.of(78, 85, 80, 71);
+const statusPayloadSize = 16;
+const statusFrameSize = 22 + statusPayloadSize;
 
 const CMD = { STATUS: 1, BEGIN: 2, DATA: 5, FINISH: 7, CLOSE: 8, INSTALL: 9, PROBE: 10 };
+const commandNames = Object.fromEntries(Object.entries(CMD).map(([name, code]) => [code, name]));
 export const NTN_STATE = { READY: 2, INSTALLING: 3, VERIFYING: 5, COMPLETE: 6 };
 
 async function sha256(bytes) {
@@ -57,13 +64,13 @@ export function compileCa034Nv(elements) {
       offset += size;
     }
   }
-  if (offset !== 423 || crcAt !== 422) throw new Error("CA034 NV 页布局不匹配");
+  if (offset !== 423 || crcAt !== 422) throw new Error("NTN NV 页布局不匹配");
   page[crcAt] = 0;
   page[crcAt] = page.reduce((crc, value) => crc ^ value, 0xff);
   return page;
 }
 
-export async function prepareNtnPackage(selection) {
+async function prepareLegacyPackage(selection) {
   const mask = firmware.reduce((bits, item) => bits | (selection[item.key] ? item.bit : 0), 0)
     | (selection.NV ? 8 : 0);
   if (!mask) throw new Error("请至少勾选一个 NTN 固件组件");
@@ -76,7 +83,7 @@ export async function prepareNtnPackage(selection) {
     if (file) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (bytes.length !== item.length || await sha256(bytes) !== item.sha) {
-        throw new Error(`${item.name} 固件校验失败 · ${file.name}`);
+        throw new Error(`当前 MCU 仅支持 CA034。烧录其他版本需更新 MCU · ${file.name}`);
       }
       image.set(bytes, offset);
     }
@@ -95,34 +102,109 @@ export async function prepareNtnPackage(selection) {
     }
     image.set(bytes, offset);
   }
-  return { image, profile: mask === 7 ? 0 : mask === 15 ? 1 : 0x10 | mask, mask };
+  return { image, profile: mask === 7 ? 0 : mask === 15 ? 1 : 0x10 | mask, version: "V00_R005_CA034" };
+}
+
+function fileRelease(file, component) {
+  const match = new RegExp(`^SHARK-NTN_${component}_CHIP_ST1000_(V[0-9]+[-_]R[0-9]+[-_][A-Z]+[0-9]+)(?:[_-][a-z0-9]+)*\\.bin$`, "i")
+    .exec(file.name);
+  if (!match) throw new Error(`无法识别 ST1000 ${component} 固件版本 · ${file.name}`);
+  const version = match[1].toUpperCase().replaceAll("-", "_");
+  if (version.length > 31) throw new Error(`版本标识过长 · ${file.name}`);
+  return version;
+}
+
+async function readNvPage(file) {
+  if (file.size > 65536) throw new Error(`NV 文件过大 · ${file.name}`);
+  let bytes = new Uint8Array(await file.arrayBuffer());
+  if (/\.xml$/i.test(file.name)) {
+    const xml = new DOMParser().parseFromString(new TextDecoder().decode(bytes), "application/xml");
+    if (xml.querySelector("parsererror")) throw new Error("NV XML 无法解析");
+    bytes = compileCa034Nv(xml.querySelectorAll("[value]"));
+  }
+  if (bytes.length !== 512 || bytes.reduce((crc, value) => crc ^ value, 0xff) !== 0 ||
+      bytes.subarray(423).some(value => value !== 0)) {
+    throw new Error(`NV 页长度或校验值错误 · ${file.name}`);
+  }
+  return bytes;
+}
+
+export async function prepareNtnPackage(selection, wire = 3) {
+  if (wire < 3) return prepareLegacyPackage(selection);
+  const keys = ["E31", "DSP", "BOOT", "NV"];
+  const parts = Array(keys.length).fill(null);
+  const manifest = new Uint8Array(manifestSize);
+  const view = new DataView(manifest.buffer);
+  let mask = 0;
+  let total = 0;
+  let version = "";
+
+  for (const [i, key] of keys.entries()) {
+    const file = selection[key];
+    if (!file) continue;
+    if (key !== "NV" && file.size > componentLimits[i]) {
+      throw new Error(`${key} 文件超过 ST1000 分区大小 · ${file.name}`);
+    }
+    const bytes = key === "NV" ? await readNvPage(file) : new Uint8Array(await file.arrayBuffer());
+    if (!bytes.length || bytes.length > componentLimits[i]) {
+      throw new Error(`${key} 文件大小无效 · ${file.name}`);
+    }
+    if (key === "BOOT" && !/^shark_ntn_second_boot.*\.bin$/i.test(file.name)) {
+      throw new Error(`请选择 ST1000 二级 Boot 文件 · ${file.name}`);
+    }
+    if (key === "E31" || key === "DSP") {
+      const release = fileRelease(file, key);
+      if (version && version !== release) throw new Error("E31 与 DSP 必须来自同一版本");
+      if (key === "E31" && !new TextDecoder().decode(bytes).includes(release)) {
+        throw new Error(`E31 文件内容与版本标识不符 · ${file.name}`);
+      }
+      if (key === "DSP" && ![0x44, 0x53, 0x50, 0x30].every((value, j) => bytes[j] === value)) {
+        throw new Error(`DSP 文件头错误 · ${file.name}`);
+      }
+      version = release;
+    }
+    parts[i] = bytes;
+    mask |= 1 << i;
+    total += bytes.length;
+    view.setUint32(4 * i, bytes.length);
+    manifest.set(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), 16 + 32 * i);
+  }
+  if (!mask) throw new Error("请至少勾选一个 NTN 固件组件");
+  if (total > cacheLimit) throw new Error("所选固件超过 MCU 暂存容量");
+  manifest.set(new TextEncoder().encode(version), 144);
+  const image = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    if (!part) continue;
+    image.set(part, offset);
+    offset += part.length;
+  }
+  return { image, profile: 0x20 | mask, version, manifest };
 }
 
 async function readFrame(input, expiredAt) {
-  const wire = new Uint8Array(NUPG_MAX_PAYLOAD + 22);
-  let count = 0;
-  let expected = 0;
+  const bytes = [];
   while (Date.now() < expiredAt) {
     const byte = await input.byte(Math.max(1, expiredAt - Date.now()));
     if (byte < 0) return null;
-    if (count < 4 && byte !== magic[count]) {
-      count = 0;
-      if (byte !== magic[0]) continue;
-    }
-    wire[count++] = byte;
-    if (count === 18) {
-      const length = (wire[16] << 8) | wire[17];
-      if (wire[4] !== 1 || length > NUPG_MAX_PAYLOAD) {
-        count = 0;
+    bytes.push(byte);
+    while (bytes.length >= magic.length) {
+      if (!magic.every((value, i) => bytes[i] === value)) {
+        bytes.shift();
         continue;
       }
-      expected = length + 22;
-    }
-    if (count >= 22 && count === expected) {
+      if (bytes.length < 18) break;
+      if (bytes[4] !== 1 || (bytes[5] !== 0x80 && bytes[5] !== 0x81) ||
+          bytes[6] !== 0 || bytes[7] !== 0 || bytes[16] !== 0 || bytes[17] !== statusPayloadSize) {
+        bytes.shift();
+        continue;
+      }
+      if (bytes.length < statusFrameSize) break;
       try {
-        return decodeNupgFrame(wire.subarray(0, count));
+        return decodeNupgFrame(Uint8Array.from(bytes));
       } catch {
-        count = 0;
+        // A dropped byte can leave the next reply's magic inside this candidate.
+        bytes.shift();
       }
     }
   }
@@ -130,7 +212,7 @@ async function readFrame(input, expiredAt) {
 }
 
 function parseStatus(frame) {
-  if (frame.payload.length !== 16) throw new Error("NTN 状态帧长度错误");
+  if (frame.payload.length !== statusPayloadSize) throw new Error("NTN 状态帧长度错误");
   const [state, busy, phase, error, profile] = frame.payload;
   const view = new DataView(frame.payload.buffer, frame.payload.byteOffset, frame.payload.length);
   return { state, busy: busy === 1, phase, error, profile, done: view.getUint32(8), total: view.getUint32(12) };
@@ -152,7 +234,9 @@ export class NtnUpgradeSession {
   async request(type, payload) {
     const sequence = ++this.sequence;
     const bytes = encodeNupgFrame({ type, session: this.session, sequence, payload });
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    // The MCU leaves binary mode after CLOSE, even if its final ACK is lost.
+    const attempts = type === CMD.CLOSE ? 1 : 6;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       await this.port.write(bytes);
       const expires = Date.now() + 1600;
       for (;;) {
@@ -164,7 +248,7 @@ export class NtnUpgradeSession {
         if (response.type === 0x80) return status;
       }
     }
-    throw new Error("等待 NTN 串口响应超时");
+    throw new Error(`等待 MCU 升级协议响应超时 (${commandNames[type]})`);
   }
 
   status() { return this.request(CMD.STATUS); }
@@ -190,8 +274,11 @@ export class NtnUpgradeSession {
     if (status.phase !== 1) throw new Error("缺少 BootROM 检测结果");
   }
 
-  async stage({ image, profile }, onProgress) {
-    await this.request(CMD.BEGIN, Uint8Array.of(profile));
+  async stage({ image, profile, manifest }, onProgress) {
+    const begin = new Uint8Array(1 + (manifest?.length ?? 0));
+    begin[0] = profile;
+    if (manifest) begin.set(manifest, 1);
+    await this.request(CMD.BEGIN, begin);
     const maxData = NUPG_MAX_PAYLOAD - 4;
     for (let offset = 0; offset < image.length; offset += maxData) {
       const part = image.subarray(offset, offset + maxData);

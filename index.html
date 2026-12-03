@@ -206,7 +206,7 @@
         <div class="firmware-row"><label class="firmware-choice"><input id="ntnSelectBoot" type="checkbox" checked>二级 Boot</label><label class="firmware-file">选择二级 Boot 文件<input id="ntnFileBoot" type="file" accept=".bin"></label></div>
         <div class="firmware-row"><label class="firmware-choice"><input id="ntnSelectNv" type="checkbox">NV 配置</label><label class="firmware-file">选择 NV 文件<input id="ntnFileNv" type="file" accept=".xml,.bin"></label></div>
       </div>
-      <p class="hint">只烧录已勾选的组件；勾选后须选择该行文件。NV 会替换设备现有配置。当前固件仅支持 ST1000 V00 R005 CA034 官方镜像。</p>
+      <p class="hint">只烧录勾选项。请选择适用于 ST1000 的原厂固件，E31 和 DSP 必须配套。跨版本升级请同时选择 E31 和 DSP。勾选 NV 会替换模组现有配置。</p>
       <p class="hint">模式 1 请先进入维护模式。首次联调请先运行 BootROM 只读检测。</p>
       <div class="toolbar">
         <button id="ntnUpgradeProbe" type="button" disabled>检测 BootROM</button>
