@@ -2,9 +2,9 @@
 import { decodeNupgFrame, encodeNupgFrame, NUPG_MAX_PAYLOAD } from "./ntn-upgrade-wire.js";
 
 const firmware = [
-  { name: "E31", length: 2509271, sha: "020a16241006c5b7267fc851435d7b10f1ddef5ccd8a0ca0e1f50ef6b77472b0" },
-  { name: "DSP", length: 74519, sha: "336c1e450fabe14c9ba344f30f751bbf4e76b88593c79a8b9e7106f1fe4dd2a7" },
-  { name: "二级 Boot", length: 122622, sha: "cde23423dd56357bd3488ce3cab9db56637d77ff92e6140d1b88351704c57fad" }
+  { key: "E31", name: "E31", bit: 1, length: 2509271, sha: "020a16241006c5b7267fc851435d7b10f1ddef5ccd8a0ca0e1f50ef6b77472b0" },
+  { key: "DSP", name: "DSP", bit: 2, length: 74519, sha: "336c1e450fabe14c9ba344f30f751bbf4e76b88593c79a8b9e7106f1fe4dd2a7" },
+  { key: "BOOT", name: "二级 Boot", bit: 4, length: 122622, sha: "cde23423dd56357bd3488ce3cab9db56637d77ff92e6140d1b88351704c57fad" }
 ];
 const xmlHash = "f49ecff77de9069831445faa114626a4b699b20d3229d5d905f4081ac218f6a9";
 const nvHash = "bd2b65dccaf6ac773709932442a5a3e369225b09e718b95c63205143f6c7eab5";
@@ -63,35 +63,39 @@ export function compileCa034Nv(elements) {
   return page;
 }
 
-export async function prepareNtnPackage(files, factoryNv) {
-  if (files.length !== (factoryNv ? 4 : 3)) {
-    throw new Error(factoryNv ? "请选择 E31、DSP、二级 Boot 和 CA034 NV 文件" : "请选择 E31、DSP 和二级 Boot 三个 BIN 文件");
+export async function prepareNtnPackage(selection) {
+  const mask = firmware.reduce((bits, item) => bits | (selection[item.key] ? item.bit : 0), 0)
+    | (selection.NV ? 8 : 0);
+  if (!mask) throw new Error("请至少勾选一个 NTN 固件组件");
+  const length = firmware.reduce((size, item) => size + item.length, 0) + (mask & 8 ? 512 : 0);
+  const image = new Uint8Array(length);
+  image.fill(0xff);
+  let offset = 0;
+  for (const item of firmware) {
+    const file = selection[item.key];
+    if (file) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.length !== item.length || await sha256(bytes) !== item.sha) {
+        throw new Error(`${item.name} 固件校验失败 · ${file.name}`);
+      }
+      image.set(bytes, offset);
+    }
+    offset += item.length;
   }
-  const components = new Map();
-  for (const file of files) {
-    if (file.size > firmware[0].length) throw new Error(`文件过大 · ${file.name}`);
+  if (selection.NV) {
+    const file = selection.NV;
     let bytes = new Uint8Array(await file.arrayBuffer());
-    let digest = await sha256(bytes);
-    if (factoryNv && digest === xmlHash) {
+    if (await sha256(bytes) === xmlHash) {
       const xml = new DOMParser().parseFromString(new TextDecoder().decode(bytes), "application/xml");
       if (xml.querySelector("parsererror")) throw new Error("NV XML 无法解析");
       bytes = compileCa034Nv(xml.querySelectorAll("[value]"));
-      digest = await sha256(bytes);
     }
-    const component = firmware.find(item => item.length === bytes.length && item.sha === digest);
-    const name = component?.name ?? (factoryNv && bytes.length === 512 && digest === nvHash ? "NV" : null);
-    if (!name || components.has(name)) throw new Error(`CA034 文件校验失败或重复 · ${file.name}`);
-    components.set(name, bytes);
+    if (bytes.length !== 512 || await sha256(bytes) !== nvHash) {
+      throw new Error(`NV 文件校验失败 · ${file.name}`);
+    }
+    image.set(bytes, offset);
   }
-  const parts = [...firmware.map(item => components.get(item.name)), ...(factoryNv ? [components.get("NV")] : [])];
-  if (parts.some(part => !part)) throw new Error("缺少 CA034 组件");
-  const image = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    image.set(part, offset);
-    offset += part.length;
-  }
-  return { image, profile: factoryNv ? 1 : 0 };
+  return { image, profile: mask === 7 ? 0 : mask === 15 ? 1 : 0x10 | mask, mask };
 }
 
 async function readFrame(input, expiredAt) {

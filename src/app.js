@@ -509,26 +509,44 @@ async function upgradeNtn(action) {
 
   const status = byId("ntnUpgradeStatus");
   const progress = byId("ntnUpgradeProgress");
+  const cacheStatus = byId("ntnCacheStatus");
+  const cacheProgress = byId("ntnCacheProgress");
   const describe = ["等待设备", "进入 BootROM 并检测读回", "校验或上传 NOR 缓存",
     "安装与读回 E31", "安装与读回 DSP", "安装与读回二级 Boot", "安装与读回 NV",
     "提交与读回分区表", "重启并查询 CA034 版本"];
-  const update = ({ phase, done, total }) => {
+  const update = ({ phase, done, total, state }) => {
+    if (phase === 2) {
+      if (state === NTN_STATE.READY) {
+        cacheProgress.value = 100;
+        cacheStatus.textContent = t("缓存校验通过 · READY");
+      } else if (total) {
+        cacheProgress.value = 100 * done / total;
+        cacheStatus.textContent = `${t("正在上传固件缓存")} · ${done} / ${total} B`;
+      }
+      return;
+    }
     status.textContent = t(describe[phase] ?? describe[0]);
-    progress.value = total ? 100 * done / total : 0;
-    if (total) status.textContent += ` · ${done} / ${total} B`;
+    if (phase >= 3) progress.value = total ? 100 * done / total : 0;
+    if (total && phase >= 3) status.textContent += ` · ${done} / ${total} B`;
   };
   let session;
   const input = new OtaInput();
   otaInput = input;
   progress.value = 0;
+  cacheProgress.value = 0;
+  cacheStatus.textContent = action === "install" ? t("正在校验所选 NTN 固件") : t("使用现有缓存");
   status.textContent = t("正在准备 NTN 操作");
   stopNetworkRefresh();
   stopBtNamePoll();
   setControls(true);
   try {
-    const pkg = action === "install"
-      ? await prepareNtnPackage(byId("ntnUpgradeFiles").files, byId("ntnUpgradeFactoryNv").checked)
-      : null;
+    const pkg = action === "install" ? await prepareNtnPackage(ntnSelectedFiles()) : null;
+    await client.write(buildAtBytes("AT+MCUNTNUPG?"));
+    const capabilityLine = await input.line(3000, line => line.startsWith("+MCUNTNUPG:"));
+    await input.line(1000, line => line === "OK");
+    const capability = extractJsonResponse(capabilityLine, "+MCUNTNUPG");
+    if (!capability?.supported || !capability.storage_ready) throw new Error("MCU 未开放 NTN 升级或外置 NOR 未就绪");
+    if (pkg?.profile >= 0x10 && capability.wire < 2) throw new Error("逐项选择需要更新 MCU 固件");
     await client.write(buildAtBytes("AT+MCUNTNUPG=ENTER"));
     await input.line(3000, line => {
       if (line === "ERROR") throw new Error("终端未开放 NTN 升级，请查询 NTN 升级能力");
@@ -544,7 +562,11 @@ async function upgradeNtn(action) {
     } else if (action === "probe") {
       await session.probe(update);
     } else {
-      if (pkg) await session.stage(pkg, update);
+      if (pkg) {
+        await session.stage(pkg, update);
+        cacheProgress.value = 100;
+        cacheStatus.textContent = t("缓存校验通过 · READY");
+      }
       await session.install(update);
     }
     progress.value = 100;
@@ -560,6 +582,20 @@ async function upgradeNtn(action) {
     otaInput = null;
     setControls(client.connected);
   }
+}
+
+function ntnSelectedFiles() {
+  const selected = {};
+  for (const [key, checkbox, picker] of [
+    ["E31", "ntnSelectE31", "ntnFileE31"], ["DSP", "ntnSelectDsp", "ntnFileDsp"],
+    ["BOOT", "ntnSelectBoot", "ntnFileBoot"], ["NV", "ntnSelectNv", "ntnFileNv"]
+  ]) {
+    if (!byId(checkbox).checked) continue;
+    const file = byId(picker).files[0];
+    if (!file) throw new Error(`请为已勾选的 ${key} 选择固件文件`);
+    selected[key] = file;
+  }
+  return selected;
 }
 
 async function upgradeMcu(recovery) {

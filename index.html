@@ -200,19 +200,24 @@
 
     <section class="panel" aria-labelledby="ntnUpgradeTitle">
       <div class="panel-title"><h2 id="ntnUpgradeTitle">NTN 模组升级</h2></div>
-      <label>CA034 固件文件<input id="ntnUpgradeFiles" type="file" accept=".bin,.xml" multiple></label>
-      <label><input id="ntnUpgradeFactoryNv" type="checkbox">工厂初始化 NV</label>
-      <p class="hint">选择 E31、DSP 和二级 Boot 三个 BIN。勾选工厂初始化时另选 CA034 NV XML 或 512 B BIN，模组原有 NV 会被替换。</p>
+      <div class="firmware-list" role="group" aria-label="NTN 固件">
+        <div class="firmware-row"><label class="firmware-choice"><input id="ntnSelectE31" type="checkbox" checked>E31 固件</label><label class="firmware-file">选择 E31 文件<input id="ntnFileE31" type="file" accept=".bin"></label></div>
+        <div class="firmware-row"><label class="firmware-choice"><input id="ntnSelectDsp" type="checkbox" checked>DSP 固件</label><label class="firmware-file">选择 DSP 文件<input id="ntnFileDsp" type="file" accept=".bin"></label></div>
+        <div class="firmware-row"><label class="firmware-choice"><input id="ntnSelectBoot" type="checkbox" checked>二级 Boot</label><label class="firmware-file">选择二级 Boot 文件<input id="ntnFileBoot" type="file" accept=".bin"></label></div>
+        <div class="firmware-row"><label class="firmware-choice"><input id="ntnSelectNv" type="checkbox">NV 配置</label><label class="firmware-file">选择 NV 文件<input id="ntnFileNv" type="file" accept=".xml,.bin"></label></div>
+      </div>
+      <p class="hint">只烧录已勾选的组件；勾选后须选择该行文件。NV 会替换设备现有配置。当前固件仅支持 ST1000 V00 R005 CA034 官方镜像。</p>
       <p class="hint">模式 1 请先进入维护模式。首次联调请先运行 BootROM 只读检测。</p>
       <div class="toolbar">
         <button id="ntnUpgradeProbe" type="button" disabled>检测 BootROM</button>
         <button id="ntnUpgradeStart" type="button" disabled>升级 NTN 模组</button>
         <button id="ntnUpgradeRecover" type="button" disabled>从缓存恢复安装</button>
       </div>
-      <progress id="ntnUpgradeProgress" max="100" value="0" aria-label="NTN 升级进度"></progress>
-      <p id="ntnUpgradeStatus" role="status">等待连接 NTN 终端。</p>
+      <div class="ntn-progress"><strong>缓存上传</strong><progress id="ntnCacheProgress" max="100" value="0" aria-label="NTN 缓存上传进度"></progress><p id="ntnCacheStatus" role="status">等待选择 NTN 固件。</p></div>
+      <div class="ntn-progress"><strong>模组烧录与读回</strong><progress id="ntnUpgradeProgress" max="100" value="0" aria-label="NTN 烧录与读回进度"></progress><p id="ntnUpgradeStatus" role="status">等待连接 NTN 终端。</p></div>
     </section>
 
+    <div class="terminal-log-grid span-2">
     <section class="panel terminal-panel">
       <div class="panel-title"><div><span class="step">06</span><h2>串口终端</h2></div></div>
       <label>AT/文本命令<textarea id="textInput" rows="3" placeholder="AT+MCUSTAT?"></textarea></label>
@@ -236,6 +241,7 @@
 </pre>
       <pre id="rawLog" hidden></pre>
     </section>
+    </div>
   </main>
 
   <footer>NTN终端 PC Web Serial · P0演示版 · 浏览器表单值不代表设备已保存</footer>
