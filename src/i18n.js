@@ -9,6 +9,7 @@ const zhToEn = {
   "缓存上传": "Cache upload", "模组烧录与读回": "Module flash and readback",
   "等待选择 NTN 固件。": "Select NTN firmware.", "缓存校验通过 · READY": "Cache verified · READY",
   "正在上传固件缓存": "Uploading firmware cache", "正在校验所选 NTN 固件": "Checking selected NTN firmware",
+  "缓存阶段中断": "Cache stage interrupted",
   "使用现有缓存": "Using existing cache",
   "只读检测，无需上传固件": "Read-only check; no firmware upload needed",
   "模式 1 请先进入维护模式。首次联调请先运行 BootROM 只读检测。": "In Mode 1, enter maintenance first. Run the read-only BootROM check for the first bench test.",

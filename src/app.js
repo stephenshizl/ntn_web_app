@@ -580,6 +580,9 @@ async function upgradeNtn(action) {
     status.textContent = action === "probe" ? t("BootROM B5.0 与 E31 非零地址读回通过") :
       [t("NTN 安装完成，版本检查通过"), pkg?.version].filter(Boolean).join(" · ");
   } catch (error) {
+    if (action === "install" && cacheProgress.value < 100) {
+      cacheStatus.textContent = `${t("缓存阶段中断")} · ${cacheProgress.value.toFixed(1)}%`;
+    }
     status.textContent = `${t("NTN 操作失败")} · ${t(error.message)}`;
     throw error;
   } finally {

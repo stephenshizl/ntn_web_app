@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { decodeNupgFrame, encodeNupgFrame } from "../src/ntn-upgrade-wire.js";
 import { NtnUpgradeSession, compileCa034Nv, prepareNtnPackage } from "../src/ntn-upgrade.js";
 
-function mockDevice() {
+function mockDevice({ total = 0, dropDataRequests = 0, dropDataReplies = 0 } = {}) {
   const replies = [];
   const received = [];
   const requests = [];
@@ -16,11 +16,20 @@ function mockDevice() {
     async write(packet) {
       const frame = decodeNupgFrame(packet);
       requests.push(frame);
+      if (frame.type === 5 && dropDataRequests > 0) {
+        dropDataRequests--;
+        return;
+      }
       if (lastRequest?.sequence === frame.sequence) {
         assert.deepEqual(frame, lastRequest);
+        if (frame.type === 5 && dropDataReplies > 0) {
+          dropDataReplies--;
+          return;
+        }
         send(lastReply);
         return;
       }
+      if (frame.sequence !== (lastRequest?.sequence ?? 0) + 1) return;
       if (frame.type === 10) phase = 1;
       if (frame.type === 2) {
         phase = 2;
@@ -40,8 +49,13 @@ function mockDevice() {
       const payload = new Uint8Array(16);
       payload.set([state, 0, phase, 0, profile]);
       new DataView(payload.buffer).setUint32(8, received.length);
+      new DataView(payload.buffer).setUint32(12, total);
       lastRequest = frame;
       lastReply = encodeNupgFrame({ ...frame, type: 0x80, payload });
+      if (frame.type === 5 && dropDataReplies > 0) {
+        dropDataReplies--;
+        return;
+      }
       if (frame.type === 5 && !lostReply) {
         lostReply = true;
         return;
@@ -66,6 +80,26 @@ test("probes, uploads, retries a lost acknowledgement, installs and closes in on
   assert.deepEqual(Uint8Array.from(mock.received), image);
   assert.equal(mock.requests.filter(frame => frame.type === 5).length, 4);
   assert.equal(updates.at(-1).state, 6);
+});
+
+test("queries the committed cache offset when every DATA acknowledgement is lost", async () => {
+  const image = Uint8Array.of(1, 2, 3, 4);
+  const mock = mockDevice({ total: image.length, dropDataReplies: 6 });
+  const session = new NtnUpgradeSession(mock.port, mock.input);
+  const progress = [];
+  await session.stage({ image, profile: 0 }, status => progress.push(status));
+  assert.deepEqual(Uint8Array.from(mock.received), image);
+  assert.equal(progress[0].done, image.length);
+  assert.ok(mock.requests.some(frame => frame.type === 1 && frame.sequence === 3));
+});
+
+test("replays the original DATA if neither the block nor the following status query reached the MCU", async () => {
+  const image = Uint8Array.of(5, 6, 7, 8);
+  const mock = mockDevice({ total: image.length, dropDataRequests: 6 });
+  const session = new NtnUpgradeSession(mock.port, mock.input);
+  await session.stage({ image, profile: 0 }, () => {});
+  assert.deepEqual(Uint8Array.from(mock.received), image);
+  assert.ok(mock.requests.filter(frame => frame.type === 5).every(frame => frame.sequence === 2));
 });
 
 test("retries corrupted status replies and finds the valid frame after a truncated reply", async () => {

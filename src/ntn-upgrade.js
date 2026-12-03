@@ -222,6 +222,12 @@ function deviceError(code) {
   return new Error(errors[code] || `NTN 错误 ${code}`);
 }
 
+class NtnResponseTimeout extends Error {
+  constructor(type) {
+    super(`等待 MCU 升级协议响应超时 (${commandNames[type]})`);
+  }
+}
+
 export class NtnUpgradeSession {
   constructor(port, input) {
     this.port = port;
@@ -231,13 +237,28 @@ export class NtnUpgradeSession {
     this.sequence = 0;
   }
 
-  async request(type, payload) {
-    const sequence = ++this.sequence;
+  request(type, payload) {
+    return this.exchange(++this.sequence, type, payload);
+  }
+
+  async writeFrame(bytes, paced) {
+    if (!paced || bytes.length <= 128) {
+      await this.port.write(bytes);
+      return;
+    }
+    // Let the MCU drain UART input between chunks of the same protocol frame.
+    for (let offset = 0; offset < bytes.length; offset += 128) {
+      if (offset) await new Promise(resolve => setTimeout(resolve, 24));
+      await this.port.write(bytes.subarray(offset, offset + 128));
+    }
+  }
+
+  async exchange(sequence, type, payload, forcePacing = false) {
     const bytes = encodeNupgFrame({ type, session: this.session, sequence, payload });
     // The MCU leaves binary mode after CLOSE, even if its final ACK is lost.
     const attempts = type === CMD.CLOSE ? 1 : 6;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
-      await this.port.write(bytes);
+      await this.writeFrame(bytes, type === CMD.DATA && (forcePacing || attempt >= 3));
       const expires = Date.now() + 1600;
       for (;;) {
         const response = await readFrame(this.input, expires);
@@ -248,7 +269,7 @@ export class NtnUpgradeSession {
         if (response.type === 0x80) return status;
       }
     }
-    throw new Error(`等待 MCU 升级协议响应超时 (${commandNames[type]})`);
+    throw new NtnResponseTimeout(type);
   }
 
   status() { return this.request(CMD.STATUS); }
@@ -274,6 +295,37 @@ export class NtnUpgradeSession {
     if (status.phase !== 1) throw new Error("缺少 BootROM 检测结果");
   }
 
+  async stageBlock(payload, expectedOffset, profile, total) {
+    const dataSequence = ++this.sequence;
+    try {
+      return await this.exchange(dataSequence, CMD.DATA, payload);
+    } catch (error) {
+      if (!(error instanceof NtnResponseTimeout)) throw error;
+    }
+
+    // The previous block may already be stored even though its ACK never arrived.
+    const statusSequence = ++this.sequence;
+    let status;
+    try {
+      status = await this.exchange(statusSequence, CMD.STATUS);
+    } catch (error) {
+      if (!(error instanceof NtnResponseTimeout)) throw error;
+      // If neither request reached the MCU, replay the original bytes at the original
+      // sequence. Always confirm the status sequence before sending a different block.
+      try {
+        await this.exchange(dataSequence, CMD.DATA, payload, true);
+      } catch (retryError) {
+        if (!(retryError instanceof NtnResponseTimeout)) throw retryError;
+      }
+      status = await this.exchange(statusSequence, CMD.STATUS);
+    }
+    if (status.state !== 1 || status.phase !== 2 || status.profile !== profile ||
+        status.total !== total || status.done !== expectedOffset || status.error) {
+      throw new Error(`MCU 缓存状态不匹配 · 已确认 ${status.done} B，预期 ${expectedOffset} B`);
+    }
+    return status;
+  }
+
   async stage({ image, profile, manifest }, onProgress) {
     const begin = new Uint8Array(1 + (manifest?.length ?? 0));
     begin[0] = profile;
@@ -285,7 +337,7 @@ export class NtnUpgradeSession {
       const payload = new Uint8Array(4 + part.length);
       new DataView(payload.buffer).setUint32(0, offset);
       payload.set(part, 4);
-      const status = await this.request(CMD.DATA, payload);
+      const status = await this.stageBlock(payload, offset + part.length, profile, image.length);
       if (status.done !== offset + part.length) throw new Error("MCU 返回的缓存偏移不匹配");
       onProgress(status);
     }
