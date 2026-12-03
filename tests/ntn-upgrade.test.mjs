@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { decodeNupgFrame, encodeNupgFrame } from "../src/ntn-upgrade-wire.js";
-import { NtnUpgradeSession, compileCa034Nv, prepareNtnPackage } from "../src/ntn-upgrade.js";
+import { NtnUpgradeSession, compileCa034Nv, openNtnUpgradeSession, prepareNtnPackage, queryNtnCapability } from "../src/ntn-upgrade.js";
 
 function mockDevice({ total = 0, dropDataRequests = 0, dropDataReplies = 0 } = {}) {
   const replies = [];
@@ -148,6 +148,42 @@ test("packages a new ST1000 release without a built-in version or image size", a
   assert.deepEqual(begin.subarray(1), pkg.manifest);
   await assert.rejects(prepareNtnPackage({ E31: e31, DSP: wrongDsp }), /同一版本/);
   await assert.rejects(prepareNtnPackage({ E31: e31 }, 2), /需更新 MCU/);
+});
+
+test("checks capability again after a broken JSON reply without requiring a trailing OK", async () => {
+  const lines = [];
+  const written = [];
+  const port = {
+    async write(bytes) {
+      written.push(new TextDecoder().decode(bytes));
+      lines.push(written.length === 1 ? '+MCUNTNUPG:{"target":ST1000","wire":3}' :
+        '+MCUNTNUPG:{"target":"ST1000","supported":true,"storage_ready":true,"wire":3}');
+    }
+  };
+  const input = { async line(_timeout, match) {
+    const line = lines.shift();
+    if (match(line)) return line;
+    throw new Error("等待设备响应超时");
+  } };
+  assert.equal((await queryNtnCapability(port, input)).wire, 3);
+  assert.deepEqual(written, ["AT+MCUNTNUPG?\r\n", "AT+MCUNTNUPG?\r\n"]);
+});
+
+test("uses a verified binary status when the ENTER ready response is missing", async () => {
+  const mock = mockDevice();
+  const commands = [];
+  const port = { async write(bytes) {
+    if (bytes[0] === 65) {
+      commands.push(new TextDecoder().decode(bytes));
+      return;
+    }
+    await mock.port.write(bytes);
+  } };
+  const input = { ...mock.input, async line() { throw new Error("等待设备响应超时"); } };
+  const { status } = await openNtnUpgradeSession(port, input);
+  assert.deepEqual(commands, ["AT+MCUNTNUPG=ENTER\r\n"]);
+  assert.equal(status.state, 0);
+  assert.deepEqual(mock.requests.map(request => request.type), [1]);
 });
 
 test("NV page compiler reproduces U32 saturation, XOR and zero padding", () => {

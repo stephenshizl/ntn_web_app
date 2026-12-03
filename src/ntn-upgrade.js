@@ -1,5 +1,6 @@
 /* Copyright (c) 2026, youyoutech. SPDX-License-Identifier: Apache-2.0 */
 import { decodeNupgFrame, encodeNupgFrame, NUPG_MAX_PAYLOAD } from "./ntn-upgrade-wire.js";
+import { buildAtBytes, extractJsonResponse } from "./protocol.js";
 
 const firmware = [
   { key: "E31", name: "E31", bit: 1, length: 2509271, sha: "020a16241006c5b7267fc851435d7b10f1ddef5ccd8a0ca0e1f50ef6b77472b0" },
@@ -226,6 +227,66 @@ class NtnResponseTimeout extends Error {
   constructor(type) {
     super(`等待 MCU 升级协议响应超时 (${commandNames[type]})`);
   }
+}
+
+function isLineTimeout(error) {
+  return error.message === "等待设备响应超时";
+}
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const sessionIdleMs = 12500;
+
+export async function queryNtnCapability(port, input, { log = () => {}, pause = wait } = {}) {
+  const command = "AT+MCUNTNUPG?";
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (attempt === 3) {
+      log("等待上一条 NTN 升级会话释放");
+      await pause(sessionIdleMs);
+    }
+    log(command);
+    await port.write(buildAtBytes(command));
+    let capability;
+    try {
+      await input.line(1400, line => {
+        if (!line.includes("+MCUNTNUPG:")) return false;
+        capability = extractJsonResponse(line, "+MCUNTNUPG");
+        return capability?.target === "ST1000" &&
+          typeof capability.supported === "boolean" && typeof capability.storage_ready === "boolean";
+      });
+      return capability;
+    } catch (error) {
+      if (!isLineTimeout(error)) throw error;
+    }
+  }
+  throw new Error("查询 MCU 的 NTN 升级能力失败 · 未收到完整 AT+MCUNTNUPG? 回复");
+}
+
+export async function openNtnUpgradeSession(port, input, { log = () => {}, pause = wait } = {}) {
+  const command = "AT+MCUNTNUPG=ENTER";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt) {
+      log("等待上一条 NTN 升级会话释放");
+      await pause(sessionIdleMs);
+    }
+    log(command);
+    await port.write(buildAtBytes(command));
+    try {
+      await input.line(1400, line => line.includes("+MCUNTNUPG:READY,1"));
+    } catch (error) {
+      if (!isLineTimeout(error)) throw error;
+      log("未收到完整 READY，正在用协议状态确认会话");
+    }
+    // A CRC-verified HELLO response proves ENTER succeeded even if the textual
+    // READY or trailing OK was damaged. No write command precedes this check.
+    const session = new NtnUpgradeSession(port, input);
+    try {
+      const status = await session.status();
+      return { session, status };
+    } catch (error) {
+      if (!(error instanceof NtnResponseTimeout)) throw error;
+    }
+  }
+  throw new Error("进入 MCU 的 NTN 升级会话失败 · 未收到有效的协议状态");
 }
 
 export class NtnUpgradeSession {

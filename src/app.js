@@ -1,7 +1,7 @@
 import { SerialClient } from "./serial-client.js";
 import { initI18n, t } from "./i18n.js";
 import { inspectMcuPackage, OtaInput, sendMcuPackage } from "./mcu-ota.js";
-import { NtnUpgradeSession, NTN_STATE, prepareNtnPackage } from "./ntn-upgrade.js";
+import { NTN_STATE, openNtnUpgradeSession, prepareNtnPackage, queryNtnCapability } from "./ntn-upgrade.js";
 import { extractReleaseApp } from "./release-hex.js";
 import {
   buildAtBytes, buildTextBytes, bytesToEscapedText, bytesToHex,
@@ -545,22 +545,19 @@ async function upgradeNtn(action) {
   stopBtNamePoll();
   setControls(true);
   try {
-    status.textContent = t("正在建立 MCU 升级会话");
-    await client.write(buildAtBytes("AT+MCUNTNUPG?"));
-    const capabilityLine = await input.line(3000, line => line.startsWith("+MCUNTNUPG:"));
-    await input.line(1000, line => line === "OK");
-    const capability = extractJsonResponse(capabilityLine, "+MCUNTNUPG");
+    status.textContent = t("正在查询 MCU 的 NTN 升级能力");
+    const capability = await queryNtnCapability(client, input, { log: appendSystem });
     if (!capability?.supported || !capability.storage_ready) throw new Error("MCU 未开放 NTN 升级或外置 NOR 未就绪");
     const pkg = action === "install" ? await prepareNtnPackage(ntnSelectedFiles(), capability.wire ?? 1) : null;
     if (pkg?.profile >= 0x10 && capability.wire < 2) throw new Error("逐项选择需要更新 MCU 固件");
-    await client.write(buildAtBytes("AT+MCUNTNUPG=ENTER"));
-    await input.line(3000, line => {
-      if (line === "ERROR") throw new Error("终端未开放 NTN 升级，请查询 NTN 升级能力");
-      return line === "+MCUNTNUPG:READY,1";
-    });
-    await input.line(1000, line => line === "OK");
-    session = new NtnUpgradeSession(client, input);
-    const initial = await session.status();
+    status.textContent = t("正在建立 MCU 升级会话");
+    const opened = await openNtnUpgradeSession(client, input, { log: appendSystem });
+    session = opened.session;
+    const initial = opened.status;
+    if (action === "recover" && initial.state === NTN_STATE.READY) {
+      cacheProgress.value = 100;
+      cacheStatus.textContent = t("缓存校验通过 · READY");
+    }
     if (initial.busy) {
       if (action !== "recover") throw new Error("设备已有 NTN 操作进行中");
       const result = await session.wait(update);
