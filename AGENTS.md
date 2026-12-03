@@ -1,13 +1,23 @@
-# youyoutech 工程规范 / youyoutech Project Rules
+# Repository Guidelines
 
-## 署名与交付 / Attribution and delivery
+## Project Structure
 
-- 项目自有代码的公司署名统一使用 `youyoutech`。 / Use `youyoutech` for company attribution in project-owned code.
-- 注释、文档、界面及提交说明不得添加生成工具、服务商及其产品名称作为作者、版权方或协作署名，也不添加生成来源说明。 / Do not add generation tools, service providers or their product names as authors, copyright owners, collaborators or generation-origin notices in comments, documentation, UI or commit messages.
-- 保留第三方版权、许可证及真实贡献者信息，不将第三方成果改署为本公司。 / Preserve third-party copyright, licenses and real contributor credits; do not reattribute third-party work to the company.
-- 清理说明文字不得改变功能相关的符号、外设型号、协议、接口、依赖或文件路径。 / Text cleanup must preserve functional symbols, peripheral models, protocols, interfaces, dependencies and paths.
+This repository contains the desktop browser console for configuring and updating the NTN terminal over Web Serial. The MCU firmware lives in a separate repository. `index.html` and `styles.css` define the interface. `src/app.js` coordinates the UI, `src/serial-client.js` manages the connection, and `src/protocol.js` handles AT commands and text logs. NTN and MCU updates use `src/ntn-upgrade*.js` and `src/mcu-ota.js`. Maintain Chinese and English strings in `src/i18n.js`.
 
-## 修改范围 / Scope
+## Run and Test
 
-- 只做与任务相关的最小修改，并完成适当验证。 / Keep changes minimal and task-focused, and perform appropriate validation.
-- 不提交本地编辑器状态、缓存、构建输出或敏感信息。 / Do not commit local editor state, caches, build output or sensitive information.
+- `npm start` serves the console at `http://127.0.0.1:8765/`. Open it in desktop Chrome or Edge for Web Serial.
+- On Windows, `start.bat` or `start.ps1` starts the Python server and opens the browser. Use `python start_server.py --port 0 --no-browser` to let Windows choose a free port without opening a tab.
+- `npm test` runs the full suite with Node's built-in test runner. Use `node --test tests/ntn-upgrade.test.mjs` to run the NTN upgrade tests alone. The app needs no bundler or package dependencies.
+
+## Coding and Testing
+
+Use ES modules, two-space indentation in JavaScript, and four spaces in Python. Use camelCase for JavaScript functions and variables, and kebab-case for new JavaScript filenames. Match the surrounding formatting. Keep changes focused. Preserve functional symbols, device models, protocols, interfaces, dependencies, and paths during text edits.
+
+Place tests in `tests/` as `*.test.mjs`. Add regression coverage for serial framing, retries, or UI state when those behaviors change. For hardware verification, record the browser, MCU protocol version, baud rate, and last confirmed stage. Report cache upload, flash readback, and post-reboot version verification separately.
+
+## Commits and Pull Requests
+
+Use concise Chinese commit subjects that describe the change, such as `修复 NTN 升级会话超时`. PRs should explain the user impact, list verification performed, and link the issue when available. Include screenshots for visible changes and note any MCU compatibility requirements.
+
+Use `youyoutech` for project-owned attribution. Preserve third-party licenses and contributor credits. Omit tool and service attribution or generation notices. Keep credentials, firmware binaries, build outputs, caches, and editor state out of commits.
