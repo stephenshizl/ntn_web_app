@@ -550,7 +550,9 @@ async function upgradeNtn(action) {
     const capability = await queryNtnCapability(client, input, { log: appendSystem });
     if (!capability?.supported || !capability.storage_ready) throw new Error("MCU 未开放 NTN 升级或外置 NOR 未就绪");
     const wire = capability.wire ?? 1;
-    const pkg = action === "install" ? await prepareNtnPackage(ntnSelectedFiles(), wire) : null;
+    const selectedFiles = action === "install" ? ntnSelectedFiles() : null;
+    const allowDeflate = wire >= 4 && capability.deflate === true;
+    const pkg = selectedFiles ? await prepareNtnPackage(selectedFiles, wire, { compress: allowDeflate }) : null;
     if (pkg?.profile >= 0x10 && wire < 2) throw new Error("逐项选择需要更新 MCU 固件");
     status.textContent = t("正在建立 MCU 升级会话");
     const opened = await openNtnUpgradeSession(client, input, {
@@ -574,7 +576,14 @@ async function upgradeNtn(action) {
     } else {
       if (pkg) {
         appendSystem(`使用当前串口波特率 ${appBaud} bps 上传固件`);
-        await session.stage(pkg, update);
+        try {
+          await session.stage(pkg, update);
+        } catch (error) {
+          if (error?.code !== 15 || !pkg.compressed) throw error;
+          appendSystem("MCU 解压内存不足，正在回退为原始格式");
+          const rawPkg = await prepareNtnPackage(selectedFiles, wire, { compress: false });
+          await session.stage(rawPkg, update);
+        }
         cacheProgress.value = 100;
         cacheStatus.textContent = t("缓存校验通过 · READY");
       }

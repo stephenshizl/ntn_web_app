@@ -398,3 +398,61 @@ test("recovers from dropped pipelined request frame via confirmCommittedData wit
     Date.now = origNow;
   }
 });
+
+test("falls back to cold upload when REUSE fails with UPG_IMAGE (error 4) and falls back to raw when deflate-raw throws", async () => {
+  const version = "V00_R005_CA033";
+  const e31 = new File([new Uint8Array(2048).fill(0x55), version],
+    "SHARK-NTN_E31_CHIP_ST1000_V00-R005-CA033_20261010.bin");
+
+  const OrigCS = globalThis.CompressionStream;
+  globalThis.CompressionStream = class {
+    constructor() { throw new RangeError("deflate-raw unsupported"); }
+  };
+  let rawPkg;
+  try {
+    rawPkg = await prepareNtnPackage({ E31: e31 }, 4, { compress: true });
+    assert.equal(rawPkg.compressed, false);
+  } finally {
+    globalThis.CompressionStream = OrigCS;
+  }
+
+  const replies = [];
+  const seenTypes = [];
+  let state = 2;
+  let error = 0;
+  let done = 0;
+  const input = { byte: async () => replies.shift() ?? -1 };
+  const port = {
+    async write(bytes) {
+      const frame = decodeNupgFrame(bytes);
+      seenTypes.push(frame.type);
+      const payload = new Uint8Array(16);
+      if (frame.type === 12) {
+        state = 0;
+        error = 4;
+        payload.set([state, 1, 2, error, 0, 0, 0, 0]);
+      } else {
+        error = 0;
+        if (frame.type === 2) { state = 1; done = 0; }
+        if (frame.type === 5) done += frame.payload.length - 4;
+        if (frame.type === 7) state = 2;
+        payload.set([state, 0, 2, error, rawPkg.baseProfile, 0, 0, 0]);
+        new DataView(payload.buffer).setUint32(8, done);
+        new DataView(payload.buffer).setUint32(12, rawPkg.rawLength);
+      }
+      replies.push(...encodeNupgFrame({ ...frame, type: 0x80, payload }));
+      if (frame.type === 12) {
+        const failPayload = new Uint8Array(16);
+        failPayload.set([0, 0, 2, 4, 0, 0, 0, 0]);
+        replies.push(...encodeNupgFrame({ ...frame, type: 0x80, payload: failPayload }));
+      }
+    }
+  };
+  const session = new NtnUpgradeSession(port, input, { windowSize: 2, allowReuse: true });
+  session.writeFrame = async bytes => port.write(bytes);
+  await session.stage(rawPkg, () => {});
+  assert.equal(seenTypes.includes(12), true);
+  assert.equal(seenTypes.includes(2), true);
+  assert.equal(seenTypes.includes(5), true);
+  assert.equal(done, rawPkg.rawLength);
+});

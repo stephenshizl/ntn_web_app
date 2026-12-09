@@ -25,6 +25,7 @@ const zhToEn = {
   "等待上一条 NTN 升级会话释放": "Waiting for the previous NTN upgrade session to expire",
   "未收到完整 READY，正在用协议状态确认会话": "Incomplete READY reply; checking the upgrade protocol state",
   "使用当前串口波特率": "Using current serial baud rate",
+  "MCU 解压内存不足，正在回退为原始格式": "Insufficient MCU inflate memory; falling back to raw upload",
   "升级会话已临时提速至 230400 bps": "Upgrade session temporarily boosted to 230400 bps",
   "230400 bps 链路自检未通过，正在自动回退至原波特率": "230400 bps link check did not pass; falling back to the original baud rate",
   "进入 BootROM 并检测读回": "Entering BootROM and checking readback",

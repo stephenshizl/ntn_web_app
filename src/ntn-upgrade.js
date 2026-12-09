@@ -17,7 +17,8 @@ const errors = ["", "请求或缓存状态不匹配", "设备忙或需要恢复"
   "缓存 SHA-256 不匹配", "USART3 正被使用", "BootROM 握手失败", "ST1000 分区表不匹配",
   "Flash 页读回超时", "Flash 擦除失败", "Flash 写入失败", "Flash 读回内容不匹配",
   "AT+CGMR 未确认预期的 NTN 版本", "分区表或 NV 备份校验失败",
-  "单独烧录 E31 或 DSP 时，文件版本须与模组当前版本一致；更换版本请选择配套的 E31 和 DSP"];
+  "单独烧录 E31 或 DSP 时，文件版本须与模组当前版本一致；更换版本请选择配套的 E31 和 DSP",
+  "MCU 解压内存不足，正在回退为原始格式"];
 const magic = Uint8Array.of(78, 85, 80, 71);
 const statusPayloadSize = 16;
 const statusFrameSize = 22 + statusPayloadSize;
@@ -33,8 +34,13 @@ async function sha256(bytes) {
 
 async function deflateRaw(bytes) {
   if (typeof CompressionStream !== "function") return null;
-  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  try {
+    const cs = new CompressionStream("deflate-raw");
+    const stream = new Blob([bytes]).stream().pipeThrough(cs);
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  } catch {
+    return null;
+  }
 }
 
 export function compileCa034Nv(elements) {
@@ -252,7 +258,9 @@ function parseStatus(frame) {
 }
 
 function deviceError(code) {
-  return new Error(errors[code] || `NTN 错误 ${code}`);
+  const error = new Error(errors[code] || `NTN 错误 ${code}`);
+  error.code = code;
+  return error;
 }
 
 class NtnResponseTimeout extends Error {
@@ -545,8 +553,14 @@ export class NtnUpgradeSession {
     const storedProfile = baseProfile ?? (profile & ~deflateFlag);
     const rawTotal = rawLength ?? image.length;
 
-    if (await this.tryReuseCache({ baseProfile: storedProfile, manifest }, onProgress)) {
-      return;
+    if (this.allowReuse && manifest && storedProfile) {
+      try {
+        if (await this.tryReuseCache({ baseProfile: storedProfile, manifest }, onProgress)) {
+          return;
+        }
+      } catch (error) {
+        if (error?.code !== 4) throw error;
+      }
     }
 
     const begin = new Uint8Array(1 + (manifest?.length ?? 0));
