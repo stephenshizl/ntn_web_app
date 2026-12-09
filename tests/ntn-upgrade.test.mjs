@@ -421,6 +421,7 @@ test("falls back to cold upload when REUSE fails with UPG_IMAGE (error 4) and fa
   let state = 2;
   let error = 0;
   let done = 0;
+  let pendingReuseFail = false;
   const input = { byte: async () => replies.shift() ?? -1 };
   const port = {
     async write(bytes) {
@@ -429,8 +430,14 @@ test("falls back to cold upload when REUSE fails with UPG_IMAGE (error 4) and fa
       const payload = new Uint8Array(16);
       if (frame.type === 12) {
         state = 0;
-        error = 4;
+        error = 0;
+        pendingReuseFail = true;
         payload.set([state, 1, 2, error, 0, 0, 0, 0]);
+      } else if (frame.type === 1 && pendingReuseFail) {
+        pendingReuseFail = false;
+        state = 0;
+        error = 4;
+        payload.set([state, 0, 2, error, 0, 0, 0, 0]);
       } else {
         error = 0;
         if (frame.type === 2) { state = 1; done = 0; }
@@ -441,18 +448,68 @@ test("falls back to cold upload when REUSE fails with UPG_IMAGE (error 4) and fa
         new DataView(payload.buffer).setUint32(12, rawPkg.rawLength);
       }
       replies.push(...encodeNupgFrame({ ...frame, type: 0x80, payload }));
-      if (frame.type === 12) {
-        const failPayload = new Uint8Array(16);
-        failPayload.set([0, 0, 2, 4, 0, 0, 0, 0]);
-        replies.push(...encodeNupgFrame({ ...frame, type: 0x80, payload: failPayload }));
-      }
     }
   };
   const session = new NtnUpgradeSession(port, input, { windowSize: 2, allowReuse: true });
   session.writeFrame = async bytes => port.write(bytes);
   await session.stage(rawPkg, () => {});
-  assert.equal(seenTypes.includes(12), true);
-  assert.equal(seenTypes.includes(2), true);
+  assert.equal(seenTypes.filter(t => t === 12).length, 1);
+  assert.equal(seenTypes.includes(1), true);
+  assert.equal(seenTypes.filter(t => t === 2).length, 1);
   assert.equal(seenTypes.includes(5), true);
   assert.equal(done, rawPkg.rawLength);
+});
+
+test("does not send BEGIN when REUSE fails with UPG_STORAGE (error 3) and surfaces error 15 (UPG_NOMEM)", async () => {
+  const version = "V00_R005_CA033";
+  const e31 = new File([new Uint8Array(1024).fill(0x55), version],
+    "SHARK-NTN_E31_CHIP_ST1000_V00-R005-CA033_20261010.bin");
+  const pkg = await prepareNtnPackage({ E31: e31 }, 4, { compress: false });
+
+  {
+    const replies = [];
+    const seenTypes = [];
+    let pendingStorageFail = false;
+    const input = { byte: async () => replies.shift() ?? -1 };
+    const port = {
+      async write(bytes) {
+        const frame = decodeNupgFrame(bytes);
+        seenTypes.push(frame.type);
+        const payload = new Uint8Array(16);
+        if (frame.type === 12) {
+          pendingStorageFail = true;
+          payload.set([0, 1, 2, 0, 0, 0, 0, 0]);
+        } else if (frame.type === 1 && pendingStorageFail) {
+          pendingStorageFail = false;
+          payload.set([0, 0, 2, 3, 0, 0, 0, 0]);
+        } else {
+          payload.set([0, 0, 2, 0, 0, 0, 0, 0]);
+        }
+        replies.push(...encodeNupgFrame({ ...frame, type: 0x80, payload }));
+      }
+    };
+    const session = new NtnUpgradeSession(port, input, { windowSize: 2, allowReuse: true });
+    session.writeFrame = async bytes => port.write(bytes);
+    await assert.rejects(() => session.stage(pkg, () => {}), err => err.code === 3);
+    assert.equal(seenTypes.filter(t => t === 2).length, 0);
+  }
+
+  {
+    const replies = [];
+    const seenTypes = [];
+    const input = { byte: async () => replies.shift() ?? -1 };
+    const port = {
+      async write(bytes) {
+        const frame = decodeNupgFrame(bytes);
+        seenTypes.push(frame.type);
+        const payload = new Uint8Array(16);
+        payload.set([0, 0, 2, frame.type === 2 ? 15 : 0, 0, 0, 0, 0]);
+        replies.push(...encodeNupgFrame({ ...frame, type: frame.type === 2 ? 0x81 : 0x80, payload }));
+      }
+    };
+    const session = new NtnUpgradeSession(port, input, { windowSize: 2, allowReuse: false });
+    session.writeFrame = async bytes => port.write(bytes);
+    await assert.rejects(() => session.stage({ ...pkg, compressed: true }, () => {}), err => err.code === 15);
+    assert.equal(seenTypes.filter(t => t === 2).length, 1);
+  }
 });
