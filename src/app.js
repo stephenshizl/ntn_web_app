@@ -530,6 +530,7 @@ async function upgradeNtn(action) {
     if (total && phase >= 3) status.textContent += ` · ${done} / ${total} B`;
   };
   let session;
+  const appBaud = client.baudRate;
   const input = new OtaInput();
   otaInput = input;
   progress.value = 0;
@@ -548,10 +549,15 @@ async function upgradeNtn(action) {
     status.textContent = t("正在查询 MCU 的 NTN 升级能力");
     const capability = await queryNtnCapability(client, input, { log: appendSystem });
     if (!capability?.supported || !capability.storage_ready) throw new Error("MCU 未开放 NTN 升级或外置 NOR 未就绪");
-    const pkg = action === "install" ? await prepareNtnPackage(ntnSelectedFiles(), capability.wire ?? 1) : null;
-    if (pkg?.profile >= 0x10 && capability.wire < 2) throw new Error("逐项选择需要更新 MCU 固件");
+    const wire = capability.wire ?? 1;
+    const pkg = action === "install" ? await prepareNtnPackage(ntnSelectedFiles(), wire) : null;
+    if (pkg?.profile >= 0x10 && wire < 2) throw new Error("逐项选择需要更新 MCU 固件");
     status.textContent = t("正在建立 MCU 升级会话");
-    const opened = await openNtnUpgradeSession(client, input, { log: appendSystem });
+    const opened = await openNtnUpgradeSession(client, input, {
+      log: appendSystem,
+      windowSize: wire >= 4 ? Math.min(2, Math.max(1, Number(capability.window) || 1)) : 1,
+      allowReuse: wire >= 4
+    });
     session = opened.session;
     const initial = opened.status;
     if (action === "recover" && initial.state === NTN_STATE.READY) {
@@ -567,6 +573,7 @@ async function upgradeNtn(action) {
       await session.probe(update);
     } else {
       if (pkg) {
+        appendSystem(`使用当前串口波特率 ${appBaud} bps 上传固件`);
         await session.stage(pkg, update);
         cacheProgress.value = 100;
         cacheStatus.textContent = t("缓存校验通过 · READY");

@@ -10,6 +10,7 @@ const firmware = [
 const componentLimits = [0x380000, 0x60000, 0x20000, 512];
 const cacheLimit = 0x2fc000;
 const manifestSize = 176;
+const deflateFlag = 0x40;
 const xmlHash = "f49ecff77de9069831445faa114626a4b699b20d3229d5d905f4081ac218f6a9";
 const nvHash = "bd2b65dccaf6ac773709932442a5a3e369225b09e718b95c63205143f6c7eab5";
 const errors = ["", "请求或缓存状态不匹配", "设备忙或需要恢复", "NOR 或供电状态不允许写入",
@@ -21,13 +22,19 @@ const magic = Uint8Array.of(78, 85, 80, 71);
 const statusPayloadSize = 16;
 const statusFrameSize = 22 + statusPayloadSize;
 
-const CMD = { STATUS: 1, BEGIN: 2, DATA: 5, FINISH: 7, CLOSE: 8, INSTALL: 9, PROBE: 10 };
+const CMD = { STATUS: 1, BEGIN: 2, DATA: 5, FINISH: 7, CLOSE: 8, INSTALL: 9, PROBE: 10, SET_BAUD: 11, REUSE: 12 };
 const commandNames = Object.fromEntries(Object.entries(CMD).map(([name, code]) => [code, name]));
 export const NTN_STATE = { READY: 2, INSTALLING: 3, VERIFYING: 5, COMPLETE: 6 };
 
 async function sha256(bytes) {
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
     value => value.toString(16).padStart(2, "0")).join("");
+}
+
+async function deflateRaw(bytes) {
+  if (typeof CompressionStream !== "function") return null;
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
 export function compileCa034Nv(elements) {
@@ -130,7 +137,7 @@ async function readNvPage(file) {
   return bytes;
 }
 
-export async function prepareNtnPackage(selection, wire = 3) {
+export async function prepareNtnPackage(selection, wire = 3, { compress = wire >= 4 } = {}) {
   if (wire < 3) return prepareLegacyPackage(selection);
   const keys = ["E31", "DSP", "BOOT", "NV"];
   const parts = Array(keys.length).fill(null);
@@ -180,7 +187,22 @@ export async function prepareNtnPackage(selection, wire = 3) {
     image.set(part, offset);
     offset += part.length;
   }
-  return { image, profile: 0x20 | mask, version, manifest };
+  const baseProfile = 0x20 | mask;
+  if (wire >= 4 && compress) {
+    const compressed = await deflateRaw(image);
+    if (compressed && compressed.length < image.length) {
+      return {
+        image: compressed,
+        rawLength: total,
+        compressed: true,
+        profile: baseProfile | deflateFlag,
+        baseProfile,
+        version,
+        manifest
+      };
+    }
+  }
+  return { image, rawLength: total, compressed: false, profile: baseProfile, baseProfile, version, manifest };
 }
 
 async function readFrame(input, expiredAt) {
@@ -214,9 +236,19 @@ async function readFrame(input, expiredAt) {
 
 function parseStatus(frame) {
   if (frame.payload.length !== statusPayloadSize) throw new Error("NTN 状态帧长度错误");
-  const [state, busy, phase, error, profile] = frame.payload;
+  const [state, busy, phase, error, profile, flags] = frame.payload;
   const view = new DataView(frame.payload.buffer, frame.payload.byteOffset, frame.payload.length);
-  return { state, busy: busy === 1, phase, error, profile, done: view.getUint32(8), total: view.getUint32(12) };
+  return {
+    state,
+    busy: busy === 1,
+    phase,
+    error,
+    profile,
+    deflated: flags === 1,
+    dataSeq: view.getUint16(6),
+    done: view.getUint32(8),
+    total: view.getUint32(12)
+  };
 }
 
 function deviceError(code) {
@@ -235,6 +267,7 @@ function isLineTimeout(error) {
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const sessionIdleMs = 12500;
+const baudProbeRevertMs = 2650;
 
 export async function queryNtnCapability(port, input, { log = () => {}, pause = wait } = {}) {
   const command = "AT+MCUNTNUPG?";
@@ -261,7 +294,7 @@ export async function queryNtnCapability(port, input, { log = () => {}, pause = 
   throw new Error("查询 MCU 的 NTN 升级能力失败 · 未收到完整 AT+MCUNTNUPG? 回复");
 }
 
-export async function openNtnUpgradeSession(port, input, { log = () => {}, pause = wait } = {}) {
+export async function openNtnUpgradeSession(port, input, { log = () => {}, pause = wait, windowSize = 1, allowReuse = false } = {}) {
   const command = "AT+MCUNTNUPG=ENTER";
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt) {
@@ -278,7 +311,7 @@ export async function openNtnUpgradeSession(port, input, { log = () => {}, pause
     }
     // A CRC-verified HELLO response proves ENTER succeeded even if the textual
     // READY or trailing OK was damaged. No write command precedes this check.
-    const session = new NtnUpgradeSession(port, input);
+    const session = new NtnUpgradeSession(port, input, { windowSize, allowReuse });
     try {
       const status = await session.status();
       return { session, status };
@@ -289,10 +322,44 @@ export async function openNtnUpgradeSession(port, input, { log = () => {}, pause
   throw new Error("进入 MCU 的 NTN 升级会话失败 · 未收到有效的协议状态");
 }
 
+export async function negotiateNtnSessionBaud(session, port, input, capability,
+  { reopen, log = () => {}, pause = wait } = {}) {
+  const originalBaud = Number(port.baudRate) || 115200;
+  const maxBaud = Number(capability?.max_baud) || 115200;
+  const targetBaud = 230400;
+  if (!reopen || (capability?.wire ?? 1) < 4 || maxBaud < targetBaud || originalBaud >= targetBaud) {
+    return { session, boosted: false, originalBaud, activeBaud: originalBaud };
+  }
+  const windowSize = (capability?.wire ?? 1) >= 4 ? Math.min(2, Math.max(1, Number(capability?.window) || 1)) : 1;
+  try {
+    await session.setBaud(targetBaud);
+    await pause(40);
+    await reopen(targetBaud);
+    /* Two verified round-trips prove bidirectional link integrity and disarm MCU's 2.5s auto-revert. */
+    await session.status();
+    await session.status();
+    log(`升级会话已临时提速至 ${targetBaud} bps`);
+    return { session, boosted: true, originalBaud, activeBaud: targetBaud };
+  } catch {
+    log("230400 bps 链路自检未通过，正在自动回退至原波特率");
+    await pause(baudProbeRevertMs);
+    await reopen(originalBaud);
+    const reopened = await openNtnUpgradeSession(port, input, {
+      log,
+      pause,
+      windowSize,
+      allowReuse: true
+    });
+    return { session: reopened.session, boosted: false, originalBaud, activeBaud: originalBaud };
+  }
+}
+
 export class NtnUpgradeSession {
-  constructor(port, input) {
+  constructor(port, input, { windowSize = 1, allowReuse = false } = {}) {
     this.port = port;
     this.input = input;
+    this.windowSize = Math.max(1, Math.min(3, Number(windowSize) || 1));
+    this.allowReuse = Boolean(allowReuse);
     const [session] = crypto.getRandomValues(new Uint32Array(1));
     this.session = session || 1;
     this.sequence = 0;
@@ -336,6 +403,12 @@ export class NtnUpgradeSession {
   status() { return this.request(CMD.STATUS); }
   close() { return this.request(CMD.CLOSE); }
 
+  setBaud(baudRate) {
+    const payload = new Uint8Array(4);
+    new DataView(payload.buffer).setUint32(0, baudRate);
+    return this.request(CMD.SET_BAUD, payload);
+  }
+
   async wait(onProgress) {
     const expires = Date.now() + 35 * 60 * 1000;
     while (Date.now() < expires) {
@@ -345,7 +418,7 @@ export class NtnUpgradeSession {
         if (status.error) throw deviceError(status.error);
         return status;
       }
-      await new Promise(resolve => setTimeout(resolve, 750));
+      await new Promise(resolve => setTimeout(resolve, 450));
     }
     throw new Error("等待 NTN 操作完成超时，请重新连接查询状态");
   }
@@ -356,52 +429,148 @@ export class NtnUpgradeSession {
     if (status.phase !== 1) throw new Error("缺少 BootROM 检测结果");
   }
 
-  async stageBlock(payload, expectedOffset, profile, total) {
+  async confirmCommittedData(dataSequence, payload, expectedOffset, rawProfile, rawTotal, compressed,
+    stateless = false) {
+    const matchesCommit = status => status.state === 1 && status.phase === 2 &&
+      status.profile === rawProfile && status.total === rawTotal && !status.error &&
+      (compressed ? status.dataSeq === (dataSequence & 0xffff) : status.done === expectedOffset);
+
+    const statusSequence = stateless ? 0xffffffff : ++this.sequence;
+    const queryStatus = () => this.exchange(statusSequence, CMD.STATUS);
+    let status;
+    try {
+      status = await queryStatus();
+    } catch (error) {
+      if (!(error instanceof NtnResponseTimeout)) throw error;
+      try {
+        await this.exchange(dataSequence, CMD.DATA, payload, true);
+      } catch (retryError) {
+        if (!(retryError instanceof NtnResponseTimeout)) throw retryError;
+      }
+      status = await queryStatus();
+    }
+    if (!matchesCommit(status)) {
+      try {
+        status = await this.exchange(dataSequence, CMD.DATA, payload, true);
+      } catch (retryError) {
+        if (!(retryError instanceof NtnResponseTimeout)) throw retryError;
+        status = stateless ? await queryStatus() : await this.request(CMD.STATUS);
+      }
+    }
+    if (!matchesCommit(status)) {
+      throw new Error(`MCU 缓存状态不匹配 · 已确认 ${status.done} B，预期 ${expectedOffset} B`);
+    }
+    return status;
+  }
+
+  async stageBlock(payload, expectedOffset, rawProfile, rawTotal, compressed = false) {
     const dataSequence = ++this.sequence;
     try {
       return await this.exchange(dataSequence, CMD.DATA, payload);
     } catch (error) {
       if (!(error instanceof NtnResponseTimeout)) throw error;
     }
-
-    // The previous block may already be stored even though its ACK never arrived.
-    const statusSequence = ++this.sequence;
-    let status;
-    try {
-      status = await this.exchange(statusSequence, CMD.STATUS);
-    } catch (error) {
-      if (!(error instanceof NtnResponseTimeout)) throw error;
-      // If neither request reached the MCU, replay the original bytes at the original
-      // sequence. Always confirm the status sequence before sending a different block.
-      try {
-        await this.exchange(dataSequence, CMD.DATA, payload, true);
-      } catch (retryError) {
-        if (!(retryError instanceof NtnResponseTimeout)) throw retryError;
-      }
-      status = await this.exchange(statusSequence, CMD.STATUS);
-    }
-    if (status.state !== 1 || status.phase !== 2 || status.profile !== profile ||
-        status.total !== total || status.done !== expectedOffset || status.error) {
-      throw new Error(`MCU 缓存状态不匹配 · 已确认 ${status.done} B，预期 ${expectedOffset} B`);
-    }
-    return status;
+    return this.confirmCommittedData(dataSequence, payload, expectedOffset, rawProfile, rawTotal, compressed, false);
   }
 
-  async stage({ image, profile, manifest }, onProgress) {
+  async stageWindowed(image, rawProfile, rawTotal, compressed, onProgress) {
+    const maxData = NUPG_MAX_PAYLOAD - 4;
+    const totalWire = image.length;
+    let nextOffset = 0;
+    const inFlight = [];
+
+    while (nextOffset < totalWire || inFlight.length > 0) {
+      while (nextOffset < totalWire && inFlight.length < this.windowSize) {
+        const part = image.subarray(nextOffset, nextOffset + maxData);
+        const payload = new Uint8Array(4 + part.length);
+        new DataView(payload.buffer).setUint32(0, nextOffset);
+        payload.set(part, 4);
+        const seq = ++this.sequence;
+        const expectedOffset = nextOffset + part.length;
+        const wireBytes = encodeNupgFrame({ type: CMD.DATA, session: this.session, sequence: seq, payload });
+        await this.port.write(wireBytes);
+        inFlight.push({ seq, payload, expectedOffset });
+        nextOffset = expectedOffset;
+      }
+
+      const response = await readFrame(this.input, Date.now() + 1800);
+      if (response && response.session === this.session) {
+        const status = parseStatus(response);
+        if (response.type === 0x81) throw deviceError(status.error);
+        if (response.type === 0x80) {
+          const idx = inFlight.findIndex(item => item.seq === response.sequence);
+          if (idx >= 0) {
+            const confirmed = inFlight[idx];
+            inFlight.splice(0, idx + 1);
+            if (!compressed && status.done !== confirmed.expectedOffset) {
+              throw new Error("MCU 返回的缓存偏移不匹配");
+            }
+            onProgress(status);
+            continue;
+          }
+        }
+      }
+
+      /* Timeout or out-of-window reply: deterministically confirm or replay every in-flight frame in order. */
+      const pending = inFlight.splice(0, inFlight.length);
+      for (const item of pending) {
+        let status;
+        try {
+          status = await this.exchange(item.seq, CMD.DATA, item.payload);
+        } catch (error) {
+          if (!(error instanceof NtnResponseTimeout)) throw error;
+          status = await this.confirmCommittedData(item.seq, item.payload, item.expectedOffset,
+            rawProfile, rawTotal, compressed, true);
+        }
+        if (!compressed && status.done !== item.expectedOffset) {
+          throw new Error("MCU 返回的缓存偏移不匹配");
+        }
+        onProgress(status);
+      }
+    }
+  }
+
+  async tryReuseCache({ baseProfile, manifest }, onProgress) {
+    if (!this.allowReuse || !manifest || !baseProfile) return false;
+    const payload = new Uint8Array(1 + manifest.length);
+    payload[0] = baseProfile;
+    payload.set(manifest, 1);
+    const ack = await this.request(CMD.REUSE, payload);
+    if (!ack.busy) return false;
+    const status = await this.wait(onProgress);
+    return status.state === NTN_STATE.READY;
+  }
+
+  async stage({ image, profile, baseProfile, rawLength, compressed = false, manifest }, onProgress) {
+    const storedProfile = baseProfile ?? (profile & ~deflateFlag);
+    const rawTotal = rawLength ?? image.length;
+
+    if (await this.tryReuseCache({ baseProfile: storedProfile, manifest }, onProgress)) {
+      return;
+    }
+
     const begin = new Uint8Array(1 + (manifest?.length ?? 0));
     begin[0] = profile;
     if (manifest) begin.set(manifest, 1);
     await this.request(CMD.BEGIN, begin);
-    const maxData = NUPG_MAX_PAYLOAD - 4;
-    for (let offset = 0; offset < image.length; offset += maxData) {
-      const part = image.subarray(offset, offset + maxData);
-      const payload = new Uint8Array(4 + part.length);
-      new DataView(payload.buffer).setUint32(0, offset);
-      payload.set(part, 4);
-      const status = await this.stageBlock(payload, offset + part.length, profile, image.length);
-      if (status.done !== offset + part.length) throw new Error("MCU 返回的缓存偏移不匹配");
-      onProgress(status);
+
+    if (this.windowSize > 1) {
+      await this.stageWindowed(image, storedProfile, rawTotal, compressed, onProgress);
+    } else {
+      const maxData = NUPG_MAX_PAYLOAD - 4;
+      for (let offset = 0; offset < image.length; offset += maxData) {
+        const part = image.subarray(offset, offset + maxData);
+        const payload = new Uint8Array(4 + part.length);
+        new DataView(payload.buffer).setUint32(0, offset);
+        payload.set(part, 4);
+        const status = await this.stageBlock(payload, offset + part.length, storedProfile, rawTotal, compressed);
+        if (!compressed && status.done !== offset + part.length) {
+          throw new Error("MCU 返回的缓存偏移不匹配");
+        }
+        onProgress(status);
+      }
     }
+
     await this.request(CMD.FINISH);
     const status = await this.wait(onProgress);
     if (status.state !== NTN_STATE.READY) throw new Error("缓存尚未进入 READY");

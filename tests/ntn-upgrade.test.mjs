@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { inflateRawSync } from "node:zlib";
 import { decodeNupgFrame, encodeNupgFrame } from "../src/ntn-upgrade-wire.js";
-import { NtnUpgradeSession, compileCa034Nv, openNtnUpgradeSession, prepareNtnPackage, queryNtnCapability } from "../src/ntn-upgrade.js";
+import { NtnUpgradeSession, compileCa034Nv, negotiateNtnSessionBaud, openNtnUpgradeSession, prepareNtnPackage, queryNtnCapability } from "../src/ntn-upgrade.js";
 
 function mockDevice({ total = 0, dropDataRequests = 0, dropDataReplies = 0 } = {}) {
   const replies = [];
@@ -197,4 +198,203 @@ test("NV page compiler reproduces U32 saturation, XOR and zero padding", () => {
   assert.deepEqual(payload.subarray(0, 4), Uint8Array.of(255, 255, 255, 127));
   assert.equal(payload[422], 127);
   assert.ok(payload.subarray(423).every(byte => byte === 0));
+});
+
+test("wire 4 compresses firmware, streams a 3-frame window, and recovers lost window ACKs", async () => {
+  const version = "V00_R005_CA035";
+  const body = new Uint8Array(8192);
+  for (let i = 0; i < body.length; i += 1) body[i] = (i & 31) ^ 0x5a;
+  const e31 = new File([body, version], "SHARK-NTN_E31_CHIP_ST1000_V00-R005-CA035_20261202.bin");
+  const dsp = new File(["DSP0", new Uint8Array(2048)], "SHARK-NTN_DSP_CHIP_ST1000_V00-R005-CA035_20261202.bin");
+  const pkg = await prepareNtnPackage({ E31: e31, DSP: dsp }, 4);
+  assert.equal(pkg.compressed, true);
+  assert.equal(pkg.profile, 0x63);
+  assert.equal(pkg.baseProfile, 0x23);
+  assert.ok(pkg.image.length < pkg.rawLength);
+
+  const replies = [];
+  const wireReceived = [];
+  const history = new Map();
+  let lastSeq = 0, lastDataSeq = 0, state = 0, phase = 0, storedProfile = 0, busy = 0;
+  let droppedOnce = false;
+  const input = { byte: async () => replies.shift() ?? -1 };
+  const port = {
+    async write(packet) {
+      const frame = decodeNupgFrame(packet);
+      if (history.has(frame.sequence)) {
+        replies.push(...history.get(frame.sequence));
+        return;
+      }
+      if (frame.sequence !== lastSeq + 1) return;
+      if (frame.type === 12) busy = 0;
+      if (frame.type === 2) {
+        state = 1;
+        phase = 2;
+        storedProfile = frame.payload[0] & ~0x40;
+      }
+      if (frame.type === 5) {
+        assert.equal(new DataView(frame.payload.buffer, frame.payload.byteOffset).getUint32(0), wireReceived.length);
+        wireReceived.push(...frame.payload.subarray(4));
+        lastDataSeq = frame.sequence & 0xffff;
+      }
+      if (frame.type === 7) state = 2;
+      const payload = new Uint8Array(16);
+      payload.set([state, busy, phase, 0, storedProfile, 1, lastDataSeq >> 8, lastDataSeq & 0xff]);
+      new DataView(payload.buffer).setUint32(8, state === 2 ? pkg.rawLength : wireReceived.length);
+      new DataView(payload.buffer).setUint32(12, pkg.rawLength);
+      const reply = encodeNupgFrame({ ...frame, type: 0x80, payload });
+      lastSeq = frame.sequence;
+      history.set(frame.sequence, reply);
+      if (frame.type === 5 && !droppedOnce) {
+        droppedOnce = true;
+        return;
+      }
+      replies.push(...reply);
+    }
+  };
+  const session = new NtnUpgradeSession(port, input, { windowSize: 3, allowReuse: true });
+  await session.stage(pkg, () => {});
+  const restored = inflateRawSync(Buffer.from(wireReceived));
+  assert.equal(restored.length, pkg.rawLength);
+  assert.equal(restored.includes(Buffer.from(version)), true);
+});
+
+test("reuses matching verified NOR cache without re-uploading blocks", async () => {
+  const version = "V00_R005_CA035";
+  const e31 = new File([new Uint8Array(512), version], "SHARK-NTN_E31_CHIP_ST1000_V00-R005-CA035_20261202.bin");
+  const dsp = new File(["DSP0", new Uint8Array(128)], "SHARK-NTN_DSP_CHIP_ST1000_V00-R005-CA035_20261202.bin");
+  const pkg = await prepareNtnPackage({ E31: e31, DSP: dsp }, 4);
+  const replies = [];
+  const seenTypes = [];
+  const input = { byte: async () => replies.shift() ?? -1 };
+  const port = {
+    async write(packet) {
+      const frame = decodeNupgFrame(packet);
+      seenTypes.push(frame.type);
+      const payload = new Uint8Array(16);
+      if (frame.type === 12) payload.set([2, 1, 2, 0, pkg.baseProfile]);
+      else payload.set([2, 0, 2, 0, pkg.baseProfile]);
+      new DataView(payload.buffer).setUint32(8, pkg.rawLength);
+      new DataView(payload.buffer).setUint32(12, pkg.rawLength);
+      replies.push(...encodeNupgFrame({ ...frame, type: 0x80, payload }));
+    }
+  };
+  const session = new NtnUpgradeSession(port, input, { windowSize: 3, allowReuse: true });
+  await session.stage(pkg, () => {});
+  assert.equal(seenTypes.includes(12), true);
+  assert.equal(seenTypes.includes(2), false);
+  assert.equal(seenTypes.includes(5), false);
+});
+
+test("negotiates 230400 session baud and automatically falls back to 115200 on probe failure", async () => {
+  const makeEnv = failHighBaud => {
+    const replies = [];
+    const reopens = [];
+    let baudRate = 115200;
+    const port = {
+      get baudRate() { return baudRate; },
+      async write(bytes) {
+        if (bytes[0] === 65) return;
+        const frame = decodeNupgFrame(bytes);
+        if (baudRate === 230400 && failHighBaud) return;
+        const payload = new Uint8Array(16);
+        replies.push(...encodeNupgFrame({ ...frame, type: 0x80, payload }));
+      }
+    };
+    const input = {
+      byte: async () => replies.shift() ?? -1,
+      line: async (_t, match) => {
+        const line = "+MCUNTNUPG:READY,1";
+        if (match(line)) return line;
+        throw new Error("等待设备响应超时");
+      }
+    };
+    const reopen = async next => { baudRate = next; reopens.push(next); };
+    return { port, input, reopen, reopens };
+  };
+
+  const okEnv = makeEnv(false);
+  const okOpen = await openNtnUpgradeSession(okEnv.port, okEnv.input, { pause: async () => {}, windowSize: 3 });
+  const boosted = await negotiateNtnSessionBaud(okOpen.session, okEnv.port, okEnv.input,
+    { wire: 4, max_baud: 230400, window: 3 }, { reopen: okEnv.reopen, pause: async () => {} });
+  assert.equal(boosted.boosted, true);
+  assert.equal(boosted.activeBaud, 230400);
+  assert.deepEqual(okEnv.reopens, [230400]);
+
+  const fbEnv = makeEnv(true);
+  const fbOpen = await openNtnUpgradeSession(fbEnv.port, fbEnv.input, { pause: async () => {}, windowSize: 2 });
+  const fallback = await negotiateNtnSessionBaud(fbOpen.session, fbEnv.port, fbEnv.input,
+    { wire: 4, max_baud: 230400, window: 2 }, { reopen: fbEnv.reopen, pause: async () => {} });
+  assert.equal(fallback.boosted, false);
+  assert.equal(fallback.activeBaud, 115200);
+  assert.deepEqual(fbEnv.reopens, [230400, 115200]);
+});
+
+test("recovers from dropped pipelined request frame via confirmCommittedData without sequence deadlock", async () => {
+  const version = "V00_R005_CA033";
+  const e31 = new File([new Uint8Array(6144).map((_, i) => (i * 17) & 0xff), version],
+    "SHARK-NTN_E31_CHIP_ST1000_V00-R005-CA033_20261010.bin");
+  const pkg = await prepareNtnPackage({ E31: e31 }, 4, { compress: false });
+  const replies = [];
+  const history = new Map();
+  let lastSeq = 0;
+  let state = 0;
+  let phase = 0;
+  let storedProfile = 0;
+  let done = 0;
+  let dropCount = 0;
+  const origNow = Date.now;
+  let fakeNow = origNow();
+  Date.now = () => fakeNow;
+  try {
+    const input = {
+      byte: async () => {
+        if (replies.length) return replies.shift();
+        fakeNow += 2000;
+        return -1;
+      }
+    };
+    const port = {
+      async write(packet) {
+        if (packet.length < 22) return;
+        const frame = decodeNupgFrame(packet);
+        if (history.has(frame.sequence)) {
+          replies.push(...history.get(frame.sequence));
+          return;
+        }
+        /* Simulate 7 consecutive drops of the first pipelined DATA frame (initial + 6 exchange retries)
+         * so stageWindowed is forced into confirmCommittedData while sequence is ahead. */
+        if (frame.type === 5 && frame.sequence === 2 && dropCount < 7) {
+          dropCount += 1;
+          return;
+        }
+        if (frame.sequence !== lastSeq + 1 && frame.type !== 1) return;
+        if (frame.type === 2) {
+          state = 1;
+          phase = 2;
+          storedProfile = frame.payload[0];
+        }
+        if (frame.type === 5 && frame.sequence === lastSeq + 1) {
+          done += frame.payload.length - 4;
+        }
+        if (frame.type === 7 && frame.sequence === lastSeq + 1) state = 2;
+        const payload = new Uint8Array(16);
+        payload.set([state, 0, phase, 0, storedProfile, 0, 0, 0]);
+        new DataView(payload.buffer).setUint32(8, done);
+        new DataView(payload.buffer).setUint32(12, pkg.rawLength);
+        const reply = encodeNupgFrame({ ...frame, type: 0x80, payload });
+        if (frame.sequence === lastSeq + 1) {
+          lastSeq = frame.sequence;
+          history.set(frame.sequence, reply);
+        }
+        replies.push(...reply);
+      }
+    };
+    const session = new NtnUpgradeSession(port, input, { windowSize: 2 });
+    session.writeFrame = async bytes => port.write(bytes);
+    await session.stage(pkg, () => {});
+    assert.equal(done, pkg.rawLength);
+  } finally {
+    Date.now = origNow;
+  }
 });
