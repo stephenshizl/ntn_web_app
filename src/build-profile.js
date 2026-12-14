@@ -1,0 +1,157 @@
+// Copyright (c) 2026, youyoutech.
+// SPDX-License-Identifier: Apache-2.0
+export const FACTORY_BUILD = true;
+
+const GATE_EN = {
+  "🔒 工厂测试": "🔒 Factory Test",
+  "工厂测试工位授权验证": "Factory Station Authorization",
+  "请输入本工位配置的授权口令解锁并加载工厂测试模块：": "Enter the station password to unlock and load the factory test module:",
+  "工位口令": "Station Password",
+  "请输入授权口令": "Enter station password",
+  "取消": "Cancel",
+  "验证并进入": "Verify & Load",
+  "口令不能为空": "Password is required",
+  "口令错误": "Incorrect password",
+  "连续输错次数过多，已临时冻结": "Too many failed attempts; temporarily locked"
+};
+
+export function loadFactoryModule() {
+  return Promise.resolve({
+    initFactoryTest(bridge) {
+      if (typeof document === "undefined") return null;
+      const slot = document.getElementById("factoryEntrySlot");
+      const mainConsole = document.getElementById("mainConsoleView");
+      if (!slot || !mainConsole) return null;
+
+      const getLang = () => (document.getElementById("languageSelect")?.value === "en" ? "en" : "zh");
+      const tr = zh => (getLang() === "en" ? (GATE_EN[zh] ?? zh) : zh);
+      let loadedController = null;
+      let lockoutTimer = null;
+
+      slot.hidden = false;
+      const entryBtn = document.createElement("button");
+      entryBtn.id = "factoryEntryButton";
+      entryBtn.type = "button";
+      entryBtn.style.cssText = "padding:6px 12px;border-radius:999px;border:1px solid #1d4ed8;background:#eff6ff;color:#1e40af;font-weight:700;cursor:pointer;";
+      entryBtn.textContent = tr("🔒 工厂测试");
+      slot.replaceChildren(entryBtn);
+
+      const dialog = document.createElement("dialog");
+      dialog.id = "factoryServerAuthDialog";
+      dialog.style.cssText = "border:none;border-radius:12px;padding:0;max-width:420px;width:92vw;box-shadow:0 20px 40px rgba(15,23,42,0.28);";
+      dialog.innerHTML = `
+        <div style="padding:16px 20px;border-bottom:1px solid #e2e8f0;background:#f8fafc;border-radius:12px 12px 0 0">
+          <h2 id="fGateTitle" style="margin:0;font-size:17px;color:#0f172a"></h2>
+        </div>
+        <form id="fGateForm" method="dialog" style="padding:18px 20px;display:grid;gap:12px">
+          <p id="fGateDesc" style="margin:0;font-size:14px;color:#334e68"></p>
+          <label style="display:grid;gap:6px;font-weight:600;font-size:13px">
+            <span id="fGatePwdLabel"></span>
+            <input id="fGatePwdInput" type="password" autocomplete="off" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px">
+          </label>
+          <p id="fGateMsg" hidden style="margin:0;font-size:13px;color:#b83222;font-weight:600"></p>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+            <button id="fGateCancel" type="button" class="ghost"></button>
+            <button id="fGateSubmit" type="submit" class="primary"></button>
+          </div>
+        </form>
+      `;
+      document.body.appendChild(dialog);
+
+      const syncLabels = () => {
+        entryBtn.textContent = tr("🔒 工厂测试");
+        dialog.querySelector("#fGateTitle").textContent = tr("工厂测试工位授权验证");
+        dialog.querySelector("#fGateDesc").textContent = tr("请输入本工位配置的授权口令解锁并加载工厂测试模块：");
+        dialog.querySelector("#fGatePwdLabel").textContent = tr("工位口令");
+        dialog.querySelector("#fGatePwdInput").placeholder = tr("请输入授权口令");
+        dialog.querySelector("#fGateCancel").textContent = tr("取消");
+        dialog.querySelector("#fGateSubmit").textContent = tr("验证并进入");
+      };
+      syncLabels();
+      document.getElementById("languageSelect")?.addEventListener("change", syncLabels);
+
+      const showError = text => {
+        const msg = dialog.querySelector("#fGateMsg");
+        msg.hidden = false;
+        msg.textContent = text;
+      };
+
+      entryBtn.addEventListener("click", async () => {
+        if (bridge.isConsoleBusy?.()) {
+          window.alert("当前配置台正在执行升级或串口查询，请等待完成后再进入工厂测试。");
+          return;
+        }
+        if (loadedController?.isUnlocked?.()) {
+          loadedController.openView();
+          return;
+        }
+        dialog.querySelector("#fGatePwdInput").value = "";
+        dialog.querySelector("#fGateMsg").hidden = true;
+        dialog.querySelector("#fGateSubmit").disabled = false;
+        try {
+          const st = await fetch("/api/station-auth/status", { cache: "no-store" }).then(r => r.json());
+          if (!st.provisioned) {
+            showError("本工位尚未配置授权口令 (缺少 station-auth.local.json)，请先运行工位初始化脚本。");
+            dialog.querySelector("#fGateSubmit").disabled = true;
+          } else if (st.locked) {
+            showError(`${tr("连续输错次数过多，已临时冻结")} (${st.remainingSeconds}s)`);
+            dialog.querySelector("#fGateSubmit").disabled = true;
+          }
+        } catch {
+          // Fall back to direct login attempt below.
+        }
+        dialog.showModal();
+        dialog.querySelector("#fGatePwdInput").focus();
+      });
+
+      dialog.querySelector("#fGateCancel").addEventListener("click", () => {
+        if (lockoutTimer) clearInterval(lockoutTimer);
+        dialog.close();
+      });
+
+      dialog.querySelector("#fGateForm").addEventListener("submit", async event => {
+        event.preventDefault();
+        const pwd = dialog.querySelector("#fGatePwdInput").value;
+        dialog.querySelector("#fGatePwdInput").value = "";
+        if (!pwd) {
+          showError(tr("口令不能为空"));
+          return;
+        }
+        try {
+          const resp = await fetch("/api/station-auth/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ password: pwd })
+          });
+          const body = await resp.json().catch(() => ({}));
+          if (!resp.ok || !body.ok) {
+            if (resp.status === 503) {
+              showError(body.message || "工位尚未配置授权口令");
+            } else if (body.locked || resp.status === 429) {
+              showError(`${tr("连续输错次数过多，已临时冻结")} (${body.remainingSeconds ?? 60}s)`);
+            } else {
+              showError(`${tr("口令错误")}（剩余尝试次数：${body.attemptsLeft ?? "?"}）`);
+            }
+            return;
+          }
+          dialog.close();
+          const mod = await import("./factory-test.js");
+          if (!loadedController) {
+            loadedController = mod.initFactoryTest(bridge, {
+              preAuthorized: true,
+              mountEntryButton: false,
+              onServerLogout: () => fetch("/api/station-auth/logout", { method: "POST" }).catch(() => {})
+            });
+          } else {
+            loadedController.unlockFromServer();
+          }
+          loadedController?.openView?.();
+        } catch (err) {
+          showError(`加载工厂测试模块失败: ${err?.message ?? err}`);
+        }
+      });
+
+      return { gateMounted: true };
+    }
+  });
+}

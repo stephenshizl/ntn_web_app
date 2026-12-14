@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "start": "node serve.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "pack:factory": "node scripts/pack-release.mjs factory",
+    "pack:customer": "node scripts/pack-release.mjs customer"
   }
 }
 

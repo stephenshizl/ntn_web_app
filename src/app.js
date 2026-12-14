@@ -1,4 +1,5 @@
 import { SerialClient } from "./serial-client.js";
+import { FACTORY_BUILD, loadFactoryModule } from "./build-profile.js";
 import { initI18n, t } from "./i18n.js";
 import { inspectMcuPackage, OtaInput, sendMcuPackage } from "./mcu-ota.js";
 import { NTN_STATE, openNtnUpgradeSession, prepareNtnPackage, queryNtnCapability } from "./ntn-upgrade.js";
@@ -35,6 +36,7 @@ let otaInput = null;
 let otaCanCancel = false;
 let otaBinaryTransfer = false;
 let otaReopening = false;
+let extensionExclusive = false;
 
 function setBadge(element, text, kind = "") {
   element.textContent = t(text);
@@ -455,6 +457,7 @@ client.addEventListener("rx", event => {
     return;
   }
   appendLog("RX", event.detail);
+  if (extensionExclusive) return;
   consumeText(event.detail);
 });
 client.addEventListener("error", event => {
@@ -1024,6 +1027,42 @@ function init() {
   navigator.serial?.addEventListener("disconnect", event => {
     if (event.port === client.port) void client.disconnect();
   });
+  if (typeof FACTORY_BUILD !== "undefined" && FACTORY_BUILD && typeof loadFactoryModule === "function") {
+    void loadFactoryModule().then(mod => mod?.initFactoryTest?.({
+      client,
+      appendLog,
+      appendSystem,
+      isConsoleBusy: () => Boolean(
+        otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight
+      ),
+      onEnterExclusive: () => {
+        stopNetworkRefresh();
+        stopBtNamePoll();
+        resetQuery();
+        clearPendingBaud();
+        clearPendingMaintenance();
+        commandInFlight = false;
+        textStream = "";
+        extensionExclusive = true;
+      },
+      onExitExclusive: () => {
+        extensionExclusive = false;
+        commandInFlight = false;
+        textStream = "";
+        setControls(client.connected);
+      },
+      syncWorkMode: mode => {
+        if (mode === 0 || mode === 1) {
+          effectiveMode = mode;
+          byId("modeValue").textContent = mode === 0 ? t("模式0 · AT透传") : t("模式1 · RAW上行");
+          if (mode === 0) {
+            clearPendingMaintenance();
+            setBadge(byId("maintenanceBadge"), "RAW/普通模式");
+          }
+        }
+      }
+    })).catch(() => {});
+  }
 }
 
 init();

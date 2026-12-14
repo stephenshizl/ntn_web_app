@@ -15,6 +15,7 @@
       <p class="subtitle">通过USB转RS232完成配置、状态检查、模式1维护和原始数据联调。</p>
     </div>
     <div class="hero-status">
+      <span id="factoryEntrySlot" hidden></span>
       <button id="userGuideButton" class="guide-open">使用说明</button>
       <label class="language-select">Language<select id="languageSelect" aria-label="Language"><option value="zh">中文</option><option value="en">English</option></select></label>
       <span id="supportBadge" class="badge badge-warn">检测浏览器…</span>
@@ -43,7 +44,7 @@
     </div>
   </dialog>
 
-  <main class="layout">
+  <main id="mainConsoleView" class="layout">
     <section class="panel connection-panel">
       <div class="panel-title">
         <div><span class="step">01</span><h2>串口连接</h2></div>

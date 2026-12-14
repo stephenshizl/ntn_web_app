@@ -6,13 +6,17 @@ import argparse
 import errno
 import functools
 import http.server
+import importlib.util
 import pathlib
 import sys
 import threading
+import urllib.parse
 import webbrowser
 
 
 class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
+    station_gate = None
+
     # Windows may register .js as text/plain.  With nosniff enabled, Chromium
     # then refuses to execute the ES module and no page controls are bound.
     extensions_map = {
@@ -21,6 +25,33 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         ".mjs": "text/javascript",
         ".css": "text/css",
     }
+
+    def _clean_path(self) -> str:
+        return urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+
+    def _blocked_internal(self, pathname: str) -> bool:
+        if pathname.endswith(".local.json") or pathname in ("/station-gate.mjs", "/station_gate.py"):
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+        return False
+
+    def do_GET(self) -> None:
+        pathname = self._clean_path()
+        if self.station_gate is not None and self.station_gate.handle_request(self, "GET", pathname):
+            return
+        if self._blocked_internal(pathname):
+            return
+        super().do_GET()
+
+    def do_POST(self) -> None:
+        pathname = self._clean_path()
+        if self.station_gate is not None and self.station_gate.handle_request(self, "POST", pathname):
+            return
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def end_headers(self) -> None:
         self.send_header("Cache-Control", "no-store")
@@ -41,6 +72,13 @@ def main() -> None:
     if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("--port 必须在 0 到 65535 之间")
     root = pathlib.Path(__file__).resolve().parent
+    gate_file = root / "station_gate.py"
+    if gate_file.is_file():
+        spec = importlib.util.spec_from_file_location("station_gate", str(gate_file))
+        if spec and spec.loader:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            NoCacheHandler.station_gate = mod.StationGate(root)
     handler = functools.partial(NoCacheHandler, directory=str(root))
     ports = (18787, 18788, 0) if args.port is None else (args.port,)
     for port in ports:

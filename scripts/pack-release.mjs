@@ -1,0 +1,188 @@
+// Copyright (c) 2026, youyoutech.
+// SPDX-License-Identifier: Apache-2.0
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
+
+const ROOT_RUNTIME_FILES = [
+  "styles.css",
+  "serve.mjs",
+  "start_server.py",
+  "start.bat",
+  "start.ps1"
+];
+
+const SRC_COMMON_FILES = [
+  "src/app.js",
+  "src/i18n.js",
+  "src/mcu-ota.js",
+  "src/ntn-upgrade-wire.js",
+  "src/ntn-upgrade.js",
+  "src/protocol.js",
+  "src/release-hex.js",
+  "src/serial-client.js"
+];
+
+const SRC_FACTORY_FILES = [
+  "src/factory-test.js",
+  "src/factory-test.css",
+  "station-gate.mjs",
+  "station_gate.py"
+];
+
+export const CUSTOMER_FORBIDDEN_PATTERNS = [
+  "factory-test",
+  "factoryEntrySlot",
+  "factoryAuthDialog",
+  "factoryServerAuthDialog",
+  "factoryBtPhoneDialog",
+  "MCUFLASHTEST",
+  "NTN_INSTRUMENT_CONFIG",
+  "DEFAULT_AUTH_VERIFIER",
+  "station-auth.local.json",
+  "6d64e1afcf8de232b917c6d0b80fcea9",
+  "0d1289eed4924ad9797bbec1266c9a4356aad8c77c1e1b8c61b7c54f0c1072aa"
+];
+
+function buildProfileSource(isFactory) {
+  if (isFactory) {
+    return [
+      "// Copyright (c) 2026, youyoutech.",
+      "// SPDX-License-Identifier: Apache-2.0",
+      "export const FACTORY_BUILD = true;",
+      "",
+      "export function loadFactoryModule() {",
+      '  return import("./factory-test.js");',
+      "}",
+      ""
+    ].join("\n");
+  }
+  return [
+    "// Copyright (c) 2026, youyoutech.",
+    "// SPDX-License-Identifier: Apache-2.0",
+    "export const FACTORY_BUILD = false;",
+    "",
+    "export function loadFactoryModule() {",
+    "  return Promise.resolve(null);",
+    "}",
+    ""
+  ].join("\n");
+}
+
+async function listFilesRecursive(dir) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...await listFilesRecursive(full));
+    } else if (entry.isFile()) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+export async function verifyCustomerNoLeak(customerDir) {
+  const files = await listFilesRecursive(customerDir);
+  if (files.length === 0) {
+    throw new Error(`客户版输出目录为空: ${customerDir}`);
+  }
+  for (const fullPath of files) {
+    const rel = relative(customerDir, fullPath).replace(/\\/g, "/");
+    if (/factory/i.test(rel) || /\.test\.m?js$/i.test(rel) || rel.startsWith("tests/") || rel.startsWith("scripts/")) {
+      throw new Error(`Leak Guard 阻断：客户发布包存在禁止文件 ${rel}`);
+    }
+    const content = await readFile(fullPath, "utf8");
+    for (const token of CUSTOMER_FORBIDDEN_PATTERNS) {
+      if (content.includes(token)) {
+        throw new Error(`Leak Guard 阻断：客户发布包文件 ${rel} 检出工厂特征串 "${token}"`);
+      }
+    }
+  }
+  return files.map(f => relative(customerDir, f).replace(/\\/g, "/")).sort();
+}
+
+export async function packRelease(target, options = {}) {
+  if (target !== "factory" && target !== "customer") {
+    throw new Error(`未知打包目标 "${target}"，仅支持 "factory" 或 "customer"`);
+  }
+  const repoRoot = options.repoRoot ?? REPO_ROOT;
+  const distRoot = options.distRoot ?? join(repoRoot, "dist");
+  const isFactory = target === "factory";
+  const outDir = join(distRoot, isFactory ? "ntn-pc-factory" : "ntn-pc-customer");
+
+  await rm(outDir, { recursive: true, force: true });
+  await mkdir(join(outDir, "src"), { recursive: true });
+
+  for (const rel of [...ROOT_RUNTIME_FILES, ...SRC_COMMON_FILES]) {
+    const dest = join(outDir, rel);
+    await mkdir(dirname(dest), { recursive: true });
+    await copyFile(join(repoRoot, rel), dest);
+  }
+
+  let html = await readFile(join(repoRoot, "index.html"), "utf8");
+  if (!isFactory) {
+    html = html.replace(/^[ \t]*<span id="factoryEntrySlot" hidden><\/span>\r?\n/m, "");
+  }
+  await writeFile(join(outDir, "index.html"), html, "utf8");
+
+  const pkgRaw = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
+  const releasePkg = {
+    name: isFactory ? `${pkgRaw.name}-factory` : pkgRaw.name,
+    version: pkgRaw.version,
+    private: true,
+    type: "module",
+    scripts: {
+      start: "node serve.mjs"
+    }
+  };
+  await writeFile(join(outDir, "package.json"), `${JSON.stringify(releasePkg, null, 2)}\n`, "utf8");
+
+  if (isFactory) {
+    await copyFile(join(repoRoot, "src", "build-profile.js"), join(outDir, "src", "build-profile.js"));
+    await copyFile(
+      join(repoRoot, "scripts", "provision-station-auth.mjs"),
+      join(outDir, "provision-station-auth.mjs")
+    );
+    for (const rel of SRC_FACTORY_FILES) {
+      const dest = join(outDir, rel);
+      await mkdir(dirname(dest), { recursive: true });
+      await copyFile(join(repoRoot, rel), dest);
+    }
+  } else {
+    await writeFile(join(outDir, "src", "build-profile.js"), buildProfileSource(false), "utf8");
+  }
+
+  let verifiedFiles;
+  if (!isFactory) {
+    verifiedFiles = await verifyCustomerNoLeak(outDir);
+  } else {
+    const files = await listFilesRecursive(outDir);
+    verifiedFiles = files.map(f => relative(outDir, f).replace(/\\/g, "/")).sort();
+  }
+
+  return { target, outDir, files: verifiedFiles };
+}
+
+async function main() {
+  const arg = (process.argv[2] ?? "").trim().toLowerCase();
+  const targets = arg === "all" ? ["factory", "customer"] : [arg];
+  if (!arg || !targets.every(t => t === "factory" || t === "customer")) {
+    process.stderr.write("用法: node scripts/pack-release.mjs <factory|customer|all>\n");
+    process.exit(1);
+  }
+  for (const target of targets) {
+    const result = await packRelease(target);
+    process.stdout.write(`[pack:${result.target}] 输出完成 -> ${result.outDir} (${result.files.length} files)\n`);
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(error => {
+    process.stderr.write(`${error.message ?? error}\n`);
+    process.exit(1);
+  });
+}
