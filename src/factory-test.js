@@ -400,9 +400,100 @@ export function parseCeregQueryStat(lines) {
 }
 
 export function isValidBtMac(mac) {
-  const text = String(mac ?? "").trim().toUpperCase();
+  if (typeof mac !== "string") return false;
+  const text = mac.trim().toUpperCase();
   if (!/^[0-9A-F]{2}(:[0-9A-F]{2}){5}$/.test(text)) return false;
   return text !== "00:00:00:00:00:00" && text !== "FF:FF:FF:FF:FF:FF";
+}
+
+export function isValidMcuUid(uid) {
+  if (typeof uid !== "string") return false;
+  const text = uid.trim().toUpperCase();
+  return /^[0-9A-F]{24}$/.test(text);
+}
+
+export function parseBtReqId16(val) {
+  return typeof val === "number" && Number.isInteger(val) && val >= 1 && val <= 65535
+    ? val
+    : null;
+}
+
+function isFreshBtAge(val, maxMs = 3000) {
+  return typeof val === "number" && Number.isFinite(val) && val >= 0 && val <= maxMs;
+}
+
+export function validateBtActivePollIdent(ident, opts = {}) {
+  const {
+    maxAgeMs = 3000,
+    prevReplyId = null,
+    expectedMac = null
+  } = opts;
+  if (!ident || typeof ident !== "object") {
+    return { ok: false, failureClass: RESULT_CATEGORY.DUT_TEST_FAIL, reason: "缺少有效蓝牙轮询 JSON 载荷" };
+  }
+  if (ident.poll_ok !== true) {
+    if (ident.poll_ok === undefined) {
+      return {
+        ok: false,
+        failureClass: RESULT_CATEGORY.DUT_TEST_FAIL,
+        reason: "MCU 蓝牙主动 POLL 响应缺少 poll_ok=true 证明（疑似旧固件或缓存回包），拒绝放行"
+      };
+    }
+    return {
+      ok: false,
+      failureClass: RESULT_CATEGORY.DUT_TEST_FAIL,
+      reason: `MCU 主动 POLL 未收到本轮匹配 UART4 应答 (poll_ok=${JSON.stringify(ident.poll_ok)}, result=${ident.poll_result || "未知"})`
+    };
+  }
+  const pollReqId = parseBtReqId16(ident.poll_req_id);
+  const pollReplyId = parseBtReqId16(ident.poll_reply_id);
+  const replyId = parseBtReqId16(ident.reply_id);
+  if (pollReqId === null || pollReplyId === null || replyId === null || pollReqId !== pollReplyId || replyId !== pollReplyId) {
+    return {
+      ok: false,
+      failureClass: RESULT_CATEGORY.DUT_TEST_FAIL,
+      reason: `蓝牙 POLL 请求/应答编号不匹配或无效 (req=${JSON.stringify(ident.poll_req_id)}, poll_reply=${JSON.stringify(ident.poll_reply_id)}, reply=${JSON.stringify(ident.reply_id)})`
+    };
+  }
+  if (ident.poll_result !== "OK") {
+    return {
+      ok: false,
+      failureClass: RESULT_CATEGORY.DUT_TEST_FAIL,
+      reason: `蓝牙 POLL 结果非 OK (${JSON.stringify(ident.poll_result)})`
+    };
+  }
+  if (ident.link_version !== 1 || ident.state === "LINK_TIMEOUT" || !isFreshBtAge(ident.reply_age_ms, maxAgeMs)) {
+    return {
+      ok: false,
+      failureClass: RESULT_CATEGORY.DUT_TEST_FAIL,
+      reason: `蓝牙 UART4 链路离线或状态超龄 (link=${ident.link_version}, state=${ident.state || "空"}, age=${ident.reply_age_ms ?? "空"})，拒绝凭缓存 MAC 放行`
+    };
+  }
+  if (!isValidBtMac(ident.mac)) {
+    const macDesc = typeof ident.mac === "string" ? (ident.mac.trim() || "空") : JSON.stringify(ident.mac);
+    return {
+      ok: false,
+      failureClass: RESULT_CATEGORY.DUT_TEST_FAIL,
+      reason: `回读蓝牙 MAC 缺失或格式/类型非法 (${macDesc})，拒绝继续或放行`
+    };
+  }
+  const cleanMac = ident.mac.trim().toUpperCase();
+  if (expectedMac && cleanMac !== expectedMac.trim().toUpperCase()) {
+    return {
+      ok: false,
+      swappedMac: cleanMac,
+      failureClass: RESULT_CATEGORY.ROUND_ABORTED,
+      reason: `蓝牙 MAC 变化 (${expectedMac} -> ${cleanMac})`
+    };
+  }
+  if (prevReplyId !== null && prevReplyId !== undefined && replyId === prevReplyId) {
+    return {
+      ok: false,
+      failureClass: RESULT_CATEGORY.DUT_TEST_FAIL,
+      reason: `蓝牙 POLL 未取得新的 UART4 应答编号 (reply_id=${replyId})，疑似链路未刷新`
+    };
+  }
+  return { ok: true, replyId, mac: cleanMac };
 }
 
 function viewToUint8Array(dataViewOrBuf) {
@@ -680,7 +771,7 @@ function createInitialItemState() {
       elapsedMs: 0,
       diagnosis: "",
       subchecks: [
-        { key: "uart2", label: "UART2 当轮双向探测 ($CFGSYS*1B)", value: "—", status: "wait" },
+        { key: "uart2", label: "UART2 当轮双向探测 (NPL指令)", value: "—", status: "wait" },
         { key: "stream", label: "校验和有效导航帧流 (nmea_ok)", value: "—", status: "wait" },
         { key: "fix", label: "新鲜卫星定位状态", value: "—", status: "wait" }
       ]
@@ -763,6 +854,16 @@ export function computeOverallResult(items, running = false, options = {}) {
       state: "failed",
       verdict: "STATION_NOT_READY",
       resultCategory: RESULT_CATEGORY.STATION_NOT_READY,
+      passCount,
+      total: list.length,
+      failedTitles: failedItems.map(item => item.title)
+    };
+  }
+  if (roundCategory === RESULT_CATEGORY.DUT_TEST_FAIL) {
+    return {
+      state: "failed",
+      verdict: "FAILED",
+      resultCategory: RESULT_CATEGORY.DUT_TEST_FAIL,
       passCount,
       total: list.length,
       failedTitles: failedItems.map(item => item.title)
@@ -1130,7 +1231,7 @@ export class FactoryTestEngine {
       expectPrefix: "+MCUSN",
       timeoutMs: 1500
     });
-    if (!verRes.ok || !verRes.json || !verRes.json.uid || !snRes.ok || !snRes.json) {
+    if (!verRes.ok || !verRes.json || !snRes.ok || !snRes.json) {
       throw makeClassifiedError(
         "读取设备硅片 UID / 版本 / SN 失败（固件缺少 uid 字段或串口响应异常）",
         RESULT_CATEGORY.DUT_TEST_FAIL
@@ -1143,7 +1244,14 @@ export class FactoryTestEngine {
     }).catch(() => null);
 
     if (guardSeq !== this.roundSeq) return;
-    const uid = String(verRes.json.uid ?? "").trim().toUpperCase();
+    if (!isValidMcuUid(verRes.json.uid)) {
+      const uidDesc = typeof verRes.json.uid === "string" ? (verRes.json.uid.trim() || "空") : JSON.stringify(verRes.json.uid);
+      throw makeClassifiedError(
+        `读取设备硅片 UID 格式非法或类型无效 (${uidDesc})，要求 24 位十六进制字符串`,
+        RESULT_CATEGORY.DUT_TEST_FAIL
+      );
+    }
+    const uid = verRes.json.uid.trim().toUpperCase();
     const deviceSn = String(snRes.json.sn ?? "");
     this.dutFingerprint = {
       roundToken: this.roundToken,
@@ -1151,6 +1259,7 @@ export class FactoryTestEngine {
       bootId: verRes.json.boot_id,
       deviceSn,
       btMac: "",
+      btReplyId: null,
       ntnImei: ""
     };
     this.summary.mcuUid = uid;
@@ -1178,51 +1287,94 @@ export class FactoryTestEngine {
     }
 
     const liveRound = String(rndRes.json?.round ?? "");
-    const liveUid = String(verRes.json?.uid ?? "").trim().toUpperCase();
+    const rawLiveUid = verRes.json?.uid;
     const liveBoot = verRes.json?.boot_id;
     const liveSn = String(snRes.json?.sn ?? "");
 
+    if (!isValidMcuUid(rawLiveUid)) {
+      const uidDesc = typeof rawLiveUid === "string" ? (rawLiveUid.trim() || "空") : JSON.stringify(rawLiveUid);
+      throw makeClassifiedError(
+        `${stageLabel}检测到硅片 UID 格式非法或类型无效 (${uidDesc})：要求 24 位十六进制字符串`,
+        RESULT_CATEGORY.DUT_TEST_FAIL
+      );
+    }
+    const liveUid = rawLiveUid.trim().toUpperCase();
     if (liveUid !== fp.uid) {
       this.sealCurrentRound("DUT_UID_SWAPPED");
       throw makeClassifiedError(
         `${stageLabel}检测到硅片 UID 变化 (${fp.uid} -> ${liveUid || "空"})：已封存上一板并清空结果，请对新板执行完整全测`,
-        RESULT_CATEGORY.ROUND_ABORTED
+        RESULT_CATEGORY.ROUND_ABORTED,
+        "ROUND_SEALED"
       );
     }
     if (liveRound !== fp.roundToken || liveBoot !== fp.bootId) {
       this.sealCurrentRound("DUT_REBOOT_DETECTED");
       throw makeClassifiedError(
         `${stageLabel}检测到 MCU RAM 轮次标记丢失或复位 (${fp.roundToken} -> ${liveRound || "空"})：单板曾发生重启，已封存本轮并作废继承资格`,
-        RESULT_CATEGORY.ROUND_ABORTED
+        RESULT_CATEGORY.ROUND_ABORTED,
+        "ROUND_SEALED"
       );
     }
     if (liveSn !== fp.deviceSn) {
       this.sealCurrentRound("DUT_SN_CHANGED");
       throw makeClassifiedError(
         `${stageLabel}检测到设备 SN 变化 (${fp.deviceSn} -> ${liveSn})：已封存旧轮次`,
-        RESULT_CATEGORY.ROUND_ABORTED
+        RESULT_CATEGORY.ROUND_ABORTED,
+        "ROUND_SEALED"
       );
     }
-    if (fp.btMac) {
-      const btRes = await this.queryBtIdent(false);
-      if (isValidBtMac(btRes.mac) && btRes.mac.toUpperCase() !== fp.btMac.toUpperCase()) {
-        this.sealCurrentRound("DUT_BTMAC_CHANGED");
-        throw makeClassifiedError(
-          `${stageLabel}检测到蓝牙 MAC 变化 (${fp.btMac} -> ${btRes.mac})：已封存旧轮次`,
-          RESULT_CATEGORY.ROUND_ABORTED
-        );
-      }
-    }
     if (modeRes.json?.effective !== 0) {
-      this.mode0Locked = false;
-      throw makeClassifiedError(`${stageLabel}时终端未保持在模式 0`, RESULT_CATEGORY.DUT_TEST_FAIL);
+      this.sealCurrentRound("MODE0_LOST");
+      throw makeClassifiedError(
+        `${stageLabel}时终端未保持在模式 0 (effective=${modeRes.json?.effective})：已封存旧轮并作废继承资格`,
+        RESULT_CATEGORY.ROUND_ABORTED,
+        "ROUND_SEALED"
+      );
     }
     if (this.shippingPolicy === "require_mode0_persisted") {
       if (modeRes.json?.saved !== 0 || modeRes.json?.persisted !== true) {
-        this.shippingModeStatus = "PERSIST_FAILED";
-        throw makeClassifiedError(`${stageLabel}核查出货模式 0 持久化未成立`, RESULT_CATEGORY.DUT_TEST_FAIL);
+        this.sealCurrentRound("MODE0_PERSIST_LOST");
+        throw makeClassifiedError(
+          `${stageLabel}核查出货模式 0 持久化未成立 (saved=${modeRes.json?.saved}, persisted=${modeRes.json?.persisted})：已封存旧轮并作废继承资格`,
+          RESULT_CATEGORY.ROUND_ABORTED,
+          "ROUND_SEALED"
+        );
       }
       this.shippingModeStatus = "VERIFIED_MODE0_PERSISTED";
+    }
+    if (fp.btMac || this.items.bt.status === "pass") {
+      if (!isValidBtMac(fp.btMac)) {
+        throw makeClassifiedError(
+          `${stageLabel}检测到蓝牙项已通过但缺少有效绑定 MAC`,
+          RESULT_CATEGORY.DUT_TEST_FAIL
+        );
+      }
+      let btRes;
+      try {
+        btRes = await this.queryBtIdent(true);
+      } catch (btErr) {
+        throw makeClassifiedError(
+          `${stageLabel}时主动 POLL 蓝牙状态失败：${btErr?.message ?? btErr}`,
+          RESULT_CATEGORY.DUT_TEST_FAIL
+        );
+      }
+      const pollCheck = validateBtActivePollIdent(btRes, {
+        maxAgeMs: 3000,
+        prevReplyId: fp.btReplyId,
+        expectedMac: fp.btMac
+      });
+      if (!pollCheck.ok) {
+        if (pollCheck.swappedMac) {
+          this.sealCurrentRound("DUT_BTMAC_CHANGED");
+          throw makeClassifiedError(
+            `${stageLabel}检测到蓝牙 MAC 变化 (${fp.btMac} -> ${pollCheck.swappedMac})：已封存旧轮次`,
+            RESULT_CATEGORY.ROUND_ABORTED,
+            "ROUND_SEALED"
+          );
+        }
+        throw makeClassifiedError(`${stageLabel}时${pollCheck.reason}`, pollCheck.failureClass);
+      }
+      fp.btReplyId = pollCheck.replyId;
     }
     return true;
   }
@@ -1271,7 +1423,7 @@ export class FactoryTestEngine {
     this.onUpdate();
 
     try {
-      if (needsNewRound || !this.mode0Locked) {
+      if (needsNewRound) {
         try {
           const modeRes = await this.ensureMode0(activeSeq);
           if (activeSeq !== this.roundSeq) return this.computeResult();
@@ -1295,6 +1447,14 @@ export class FactoryTestEngine {
           return this.computeResult();
         }
       } else {
+        if (!this.mode0Locked || !this.dutFingerprint) {
+          this.sealCurrentRound("ROUND_STATE_INVALID");
+          throw makeClassifiedError(
+            "当前轮次模式锁定或身份绑定已失效，已封存旧轮并作废局部重测资格",
+            RESULT_CATEGORY.ROUND_ABORTED,
+            "ROUND_SEALED"
+          );
+        }
         // Partial retest: MUST prove same round, same UID, no reboot BEFORE running or keeping old PASSes!
         await this.verifySameRoundAndDut("局部重测前身份复核");
       }
@@ -1319,11 +1479,18 @@ export class FactoryTestEngine {
         }
       }
     } catch (err) {
-      if (activeSeq === this.roundSeq) {
+      if (err?.code === "ROUND_SEALED") {
+        this.roundCategory = RESULT_CATEGORY.ROUND_ABORTED;
+        this.recordRoundEvidence("ABORT", err.message ?? "检测到换板或复位，已封存上一轮并作废继承资格");
+      } else if (activeSeq === this.roundSeq) {
+        this.signoffVerified = false;
         this.roundCategory = err.failureClass ?? RESULT_CATEGORY.ROUND_ABORTED;
+        if (err?.message) {
+          this.recordRoundEvidence("ABORT", err.message);
+        }
       }
     } finally {
-      if (activeSeq === this.roundSeq) {
+      if (activeSeq === this.roundSeq || this.roundCategory === RESULT_CATEGORY.ROUND_ABORTED) {
         this.totalElapsedMs = Math.max(1, this.now() - batchStart);
       }
       this.running = false;
@@ -1356,6 +1523,9 @@ export class FactoryTestEngine {
         item.failureClass = RESULT_CATEGORY.PASS;
       }
     } catch (error) {
+      if (error?.code === "ROUND_SEALED") {
+        throw error;
+      }
       if (guardSeq !== this.roundSeq) return;
       const cat = error.code === "ABORTED" || error.code === "DISCONNECTED"
         ? RESULT_CATEGORY.ROUND_ABORTED
@@ -1411,11 +1581,14 @@ export class FactoryTestEngine {
       );
     }
 
-    const uid1 = String(ver1.json.uid ?? "").trim().toUpperCase();
-    const uid2 = String(ver2.json.uid ?? "").trim().toUpperCase();
+    const rawUid1 = ver1.json.uid;
+    const rawUid2 = ver2.json.uid;
+    const uid1 = isValidMcuUid(rawUid1) ? rawUid1.trim().toUpperCase() : "";
+    const uid2 = isValidMcuUid(rawUid2) ? rawUid2.trim().toUpperCase() : "";
     const deviceSn = String(snRes.json.sn ?? "");
     const sameIdentity =
       Boolean(uid1) &&
+      Boolean(uid2) &&
       uid1 === uid2 &&
       (!this.dutFingerprint?.uid || uid1 === this.dutFingerprint.uid) &&
       ver1.json.boot_id === ver2.json.boot_id &&
@@ -1423,8 +1596,10 @@ export class FactoryTestEngine {
       ver1.json.fw === ver2.json.fw;
 
     if (!sameIdentity) {
-      this.setSubcheck("rs232", "identity", "fail", `UID/boot_id 异常 (${uid1} -> ${uid2})`, guardSeq);
-      throw makeClassifiedError("测试期间检测到硅片 UID 不一致、固件缺少 UID 或发生复位", RESULT_CATEGORY.DUT_TEST_FAIL);
+      const uid1Desc = uid1 || (typeof rawUid1 === "string" ? (rawUid1.trim() || "空") : JSON.stringify(rawUid1));
+      const uid2Desc = uid2 || (typeof rawUid2 === "string" ? (rawUid2.trim() || "空") : JSON.stringify(rawUid2));
+      this.setSubcheck("rs232", "identity", "fail", `UID/boot_id 异常 (${uid1Desc} -> ${uid2Desc})`, guardSeq);
+      throw makeClassifiedError("测试期间检测到硅片 UID 非法(非24位HEX字符串)、不一致、缺失或发生复位", RESULT_CATEGORY.DUT_TEST_FAIL);
     }
 
     const expectedSn = String(this.expectedSn ?? "").trim();
@@ -1472,7 +1647,7 @@ export class FactoryTestEngine {
       "uart2",
       probeOk ? "pass" : "fail",
       probeOk
-        ? `$CFGSYS*1B 当轮应答正常 (${probeRes.json.reply} · ${probeRes.json.rtt_ms}ms)`
+        ? `当轮双向应答正常 (${probeRes.json.reply} · ${probeRes.json.rtt_ms}ms)`
         : `双向探测失败 (stage=${probeRes.json?.stage ?? "NO_REPLY"})`,
       guardSeq
     );
@@ -1480,7 +1655,7 @@ export class FactoryTestEngine {
       this.setSubcheck("gnss", "stream", "fail", "因 UART2 双向探测失败终止", guardSeq);
       this.setSubcheck("gnss", "fix", "fail", "因 UART2 双向探测失败跳过等待", guardSeq);
       throw makeClassifiedError(
-        "UM220 当轮 $CFGSYS*1B 双向握手失败（检查 GPS 供电及 PA3(TX)/PA4(RX) 焊接）",
+        "UM220 当轮 UART2 双向握手失败（检查 GPS 供电及 PA3(TX)/PA4(RX) 焊接）",
         RESULT_CATEGORY.DUT_TEST_FAIL
       );
     }
@@ -1551,7 +1726,7 @@ export class FactoryTestEngine {
     const lon = (latest.lon_e7 / 1e7).toFixed(5);
     this.setSubcheck("gnss", "fix", "pass", `已定位 sats=${latest.sats} (${lat}, ${lon})`, guardSeq);
     item.status = "pass";
-    item.diagnosis = "UM220 当轮 $CFGSYS*1B 双向通信、校验和帧流与新鲜卫星定位全部通过";
+    item.diagnosis = "UM220 当轮 UART2 双向通信、校验和帧流与新鲜卫星定位全部通过";
   }
 
   async ensureNtnAwakeAndEchoOff(guardSeq) {
@@ -1714,7 +1889,7 @@ export class FactoryTestEngine {
 
     const bandVal = parsePrefixedValue(bandQ.lines, cfg.keepBand.prefix);
     const earfcnVal = parsePrefixedValue(earfcnQ.lines, cfg.keepEarfcn.prefix);
-    if (!bandVal || !earfcnVal || !/^\d+(,\d+)*$/.test(bandVal) || !/^\d+(,\d+){2}$/.test(earfcnVal)) {
+    if (!bandVal || !earfcnVal || !/^\d+(,\d+)*$/.test(bandVal) || !/^\d+(,\d+){0,2}$/.test(earfcnVal)) {
       this.setSubcheck("ntn", "rf", "fail", `响应格式错误 (BAND=${bandVal ?? "空"}, EARFCN=${earfcnVal ?? "空"})`, guardSeq);
       throw makeClassifiedError(
         `NTN 频段/频点响应格式非法 (BAND=${bandVal ?? "空"}, EARFCN=${earfcnVal ?? "空"})，未执行任何写参`,
@@ -1804,7 +1979,8 @@ export class FactoryTestEngine {
       timeoutMs: activePoll ? 2500 : 1500
     });
     if (!res.ok || !res.json) {
-      throw makeClassifiedError(`读取 ${cmd} 失败`, RESULT_CATEGORY.DUT_TEST_FAIL);
+      const detail = res.json?.poll_result ? ` (${res.json.poll_result})` : "";
+      throw makeClassifiedError(`读取 ${cmd} 失败${detail}`, RESULT_CATEGORY.DUT_TEST_FAIL);
     }
     return res.json;
   }
@@ -1861,25 +2037,28 @@ export class FactoryTestEngine {
       }
     }
 
-    const uart4Ok = ident.link_version === 1 && Number(ident.reply_age_ms) <= 3000 && isValidBtMac(ident.mac);
+    const uart4Check = validateBtActivePollIdent(ident, { maxAgeMs: 3000 });
+    const uart4Ok = uart4Check.ok;
     this.setSubcheck(
       "bt",
       "uart4",
       uart4Ok ? "pass" : "fail",
       uart4Ok
         ? `在线 (age=${ident.reply_age_ms}ms · MAC ${ident.mac})`
-        : `异常 (link=${ident.link_version ?? 0}, MAC=${ident.mac || "无"})`,
+        : `异常 (${uart4Check.reason})`,
       guardSeq
     );
     if (!uart4Ok) {
-      throw makeClassifiedError("MCU 与蓝牙芯片 UART4 (PB6/PB7) NTNL 通信失败或 MAC 无效", RESULT_CATEGORY.DUT_TEST_FAIL);
+      throw makeClassifiedError(`MCU 与蓝牙芯片 UART4 (PB6/PB7) 主动 POLL 未通过：${uart4Check.reason}`, RESULT_CATEGORY.DUT_TEST_FAIL);
     }
 
+    const cleanBtMac = uart4Check.mac;
     if (this.dutFingerprint) {
-      if (this.dutFingerprint.btMac && this.dutFingerprint.btMac.toUpperCase() !== ident.mac.toUpperCase()) {
+      if (this.dutFingerprint.btMac && this.dutFingerprint.btMac.toUpperCase() !== cleanBtMac) {
         throw makeClassifiedError("蓝牙 MAC 与本轮首次绑定不一致", RESULT_CATEGORY.ROUND_ABORTED);
       }
-      this.dutFingerprint.btMac = ident.mac;
+      this.dutFingerprint.btMac = cleanBtMac;
+      this.dutFingerprint.btReplyId = uart4Check.replyId;
     }
 
     const appliedName = String(ident.applied ?? "").trim();
@@ -1926,19 +2105,32 @@ export class FactoryTestEngine {
       strategy: this.btStrategy,
       phoneVerifyLevel: this.btStrategy === "phone_token" ? "DATA_TRANSACTION" : this.phoneVerifyLevel,
       initialAe10Hex: String(ident.ae10 ?? "").toUpperCase(),
-      initialReplyId: Number(ident.reply_id ?? 0),
+      initialReplyId: ident.reply_id,
+      requireActivePollProof: true,
       phonePollMs: this.btPhonePollMs,
       phoneTimeoutMs: this.btPhoneTimeoutMs,
       isAborted: () => this.runner.aborted || guardSeq !== this.roundSeq,
       isRoundStale: () => guardSeq !== this.roundSeq,
       sleep: ms => this.sleepAbortable(ms, guardSeq),
+      now: () => this.now(),
       pollMcuIdentFresh: () => this.queryBtIdent(true),
       pollMcuIdent: () => this.queryBtIdent(false)
     });
 
     if (guardSeq !== this.roundSeq) return;
+    if (this.dutFingerprint && parseBtReqId16(airRes.lastReplyId) !== null) {
+      this.dutFingerprint.btReplyId = airRes.lastReplyId;
+    }
     this.setSubcheck("bt", "air", airRes.ok ? "pass" : "fail", airRes.summary, guardSeq);
     if (!airRes.ok) {
+      if (airRes.swappedMac) {
+        this.sealCurrentRound("DUT_BTMAC_CHANGED");
+        throw makeClassifiedError(
+          airRes.error || `蓝牙空口期间检测到蓝牙 MAC 变化 (${airRes.swappedMac})：已封存旧轮次`,
+          RESULT_CATEGORY.ROUND_ABORTED,
+          "ROUND_SEALED"
+        );
+      }
       throw makeClassifiedError(
         airRes.error || airRes.summary || "蓝牙空中连接验证失败",
         airRes.failureClass ?? RESULT_CATEGORY.DUT_TEST_FAIL
@@ -2098,7 +2290,22 @@ export class FactoryTestEngine {
 
   async verifyAndExportCurrentReport(evidenceLogs = null) {
     if (this.computeResult().verdict === "OK") {
-      await this.verifySameRoundAndDut("导出当前在线合格报告前复核");
+      try {
+        await this.verifySameRoundAndDut("导出当前在线合格报告前复核");
+      } catch (err) {
+        this.signoffVerified = false;
+        if (err?.code === "ROUND_SEALED") {
+          this.roundCategory = RESULT_CATEGORY.ROUND_ABORTED;
+          this.recordRoundEvidence("ABORT", err.message ?? "导出前复核检测到换板或复位，已封存上一轮");
+        } else {
+          this.roundCategory = err?.failureClass ?? RESULT_CATEGORY.DUT_TEST_FAIL;
+          if (err?.message) {
+            this.recordRoundEvidence("ABORT", err.message);
+          }
+        }
+        this.onUpdate();
+        throw err;
+      }
     }
     return this.toReportObject(evidenceLogs);
   }
@@ -2181,6 +2388,14 @@ export function createBrowserBluetoothConnector(uiHooks) {
 
     async verifyWithPcWebBluetooth(ctx) {
       let device = null;
+      const isPcAborted = () => Boolean(ctx.isAborted?.() || ctx.isRoundStale?.());
+      const makePcAbortedResult = () => ({
+        ok: false,
+        mode: "PC_BLE",
+        failureClass: RESULT_CATEGORY.ROUND_ABORTED,
+        summary: "蓝牙校验期间本轮已中止",
+        error: "蓝牙校验期间测试中止或轮次失效"
+      });
       try {
         try {
           device = await this.requestTargetDevice(ctx.targetName);
@@ -2208,6 +2423,9 @@ export function createBrowserBluetoothConnector(uiHooks) {
         }
 
         // Evidence 1: Exact selected device name (plus 0x2A00 full readback if OS permits 0x1800)
+        if (isPcAborted()) {
+          return makePcAbortedResult();
+        }
         if (!device || device.name !== ctx.targetName) {
           return {
             ok: false,
@@ -2219,6 +2437,9 @@ export function createBrowserBluetoothConnector(uiHooks) {
         }
 
         const server = await device.gatt.connect();
+        if (isPcAborted()) {
+          return makePcAbortedResult();
+        }
 
         try {
           const gapService = await server.getPrimaryService(0x1800);
@@ -2237,20 +2458,35 @@ export function createBrowserBluetoothConnector(uiHooks) {
         } catch {
           // Windows Web Bluetooth may block Generic Access 0x1800; Evidence 2+3+4 below are strictly mandatory.
         }
+        if (isPcAborted()) {
+          return makePcAbortedResult();
+        }
 
         // Evidence 2: Mandatory 0xAE10 4-byte random token write + all-4-bytes exact GATT readback
         const { bytes: tokenBytes, hex: tokenHex } = randomNonTrivial4Bytes(ctx.initialAe10Hex);
         let echoBytes;
         try {
           const transService = await server.getPrimaryService(0xae30);
+          if (isPcAborted()) {
+            return makePcAbortedResult();
+          }
           const rwChar = await transService.getCharacteristic(0xae10);
+          if (isPcAborted()) {
+            return makePcAbortedResult();
+          }
           if (typeof rwChar.writeValueWithResponse === "function") {
             await rwChar.writeValueWithResponse(tokenBytes);
           } else {
             await rwChar.writeValue(tokenBytes);
           }
+          if (isPcAborted()) {
+            return makePcAbortedResult();
+          }
           const echoView = await rwChar.readValue();
           echoBytes = viewToUint8Array(echoView);
+          if (isPcAborted()) {
+            return makePcAbortedResult();
+          }
         } catch (gattErr) {
           return {
             ok: false,
@@ -2277,21 +2513,40 @@ export function createBrowserBluetoothConnector(uiHooks) {
           };
         }
 
-        // Evidence 3 & 4: Fresh post-write UART4 NTNL_INFO_EXT query on current RS232 DUT must show BLE bit (0x02) AND exact 4B token!
+        // Evidence 3 & 4: Fresh post-write UART4 NTNL_INFO_EXT query on current RS232 DUT must show explicit ae10_supported=true, BLE bit (0x02), strict 16-bit non-zero distinct reply IDs, AND exact 4B token!
+        const initReplyId = parseBtReqId16(ctx.initialReplyId);
         const pollFn = ctx.pollMcuIdentFresh ?? ctx.pollMcuIdent;
         let lastIdent = null;
         for (let i = 0; i < 3; i += 1) {
-          if (ctx.isAborted?.() || ctx.isRoundStale?.()) {
-            return {
-              ok: false,
-              mode: "PC_BLE",
-              failureClass: RESULT_CATEGORY.ROUND_ABORTED,
-              summary: "蓝牙校验期间本轮已中止",
-              error: "蓝牙校验期间测试中止或轮次失效"
-            };
+          if (isPcAborted()) {
+            return makePcAbortedResult();
           }
           const ident = await pollFn();
+          if (isPcAborted()) {
+            return makePcAbortedResult();
+          }
           lastIdent = ident;
+          if (ctx.requireActivePollProof || ident.poll_ok !== undefined) {
+            const proof = validateBtActivePollIdent(ident, {
+              maxAgeMs: 2000,
+              prevReplyId: initReplyId,
+              expectedMac: ctx.targetMac
+            });
+            if (!proof.ok) {
+              if (proof.swappedMac) {
+                return {
+                  ok: false,
+                  mode: "PC_BLE",
+                  failureClass: RESULT_CATEGORY.ROUND_ABORTED,
+                  swappedMac: proof.swappedMac,
+                  summary: "蓝牙校验期间检测到 MAC 变化",
+                  error: `PC 蓝牙校验检测到${proof.reason}，已封存当前轮次`
+                };
+              }
+              await ctx.sleep(300);
+              continue;
+            }
+          }
           if (ident.ae10_supported === false) {
             return {
               ok: false,
@@ -2301,26 +2556,53 @@ export function createBrowserBluetoothConnector(uiHooks) {
               error: "当前 AC63 蓝牙固件不支持 NTNL_INFO_EXT 4B 令牌回传，请烧录候选蓝牙固件"
             };
           }
+          const ae10Supported = ident.ae10_supported === true;
           const flags = Number(ident.conn_flags ?? 0);
-          const freshAge = Number(ident.reply_age_ms ?? 999999) <= 2000;
-          const freshReq = !ctx.initialReplyId || !ident.reply_id || Number(ident.reply_id) !== Number(ctx.initialReplyId);
+          const freshAge = isFreshBtAge(ident.reply_age_ms, 2000);
+          const curReplyId = parseBtReqId16(ident.reply_id);
+          const freshReq = initReplyId !== null && curReplyId !== null && curReplyId !== initReplyId;
           const bleBitActive = ident.connected === true && (flags & 0x02) !== 0;
           const mcuTokenHex = String(ident.ae10 ?? "").trim().toUpperCase();
 
-          if (bleBitActive && freshAge && freshReq && mcuTokenHex === tokenHex) {
+          if (ae10Supported && bleBitActive && freshAge && freshReq && mcuTokenHex === tokenHex) {
+            if (isPcAborted()) {
+              return makePcAbortedResult();
+            }
             return {
               ok: true,
               mode: "PC_BLE",
               verifyLevel: "PC_BLE_4B_CROSSLINK",
+              lastReplyId: curReplyId,
               summary: `本机蓝牙同板四证闭环通过 (BLE flags=${flags} · 令牌 ${tokenHex})`
             };
           }
           await ctx.sleep(300);
         }
 
-        const failDetail = !lastIdent || lastIdent.connected !== true || ((Number(lastIdent.conn_flags ?? 0) & 0x02) === 0)
-          ? `当前串口单板未上报 BLE 连接态 (connected=${lastIdent?.connected}, flags=${lastIdent?.conn_flags ?? 0})，疑似连到同名邻板`
-          : `跨链路令牌不匹配 (空口写入 ${tokenHex} ≠ 当前串口单板读回 ${lastIdent?.ae10 || "空"})，疑似连错邻板`;
+        let failDetail;
+        if (lastIdent && (ctx.requireActivePollProof || lastIdent.poll_ok !== undefined)) {
+          const proof = validateBtActivePollIdent(lastIdent, {
+            maxAgeMs: 2000,
+            prevReplyId: initReplyId,
+            expectedMac: ctx.targetMac
+          });
+          if (!proof.ok) failDetail = proof.reason;
+        }
+        if (failDetail) {
+          // Keep detailed active POLL rejection message.
+        } else if (!lastIdent || lastIdent.ae10_supported !== true) {
+          failDetail = `当前串口单板未明确上报 ae10_supported=true 能力位 (${lastIdent?.ae10_supported})，拒绝采信空口回环`;
+        } else if (initReplyId === null) {
+          failDetail = `起始蓝牙轮询请求编号类型或范围无效 (initialReplyId=${JSON.stringify(ctx.initialReplyId)})，要求 1..65535 整数`;
+        } else if (parseBtReqId16(lastIdent.reply_id) === null || lastIdent.reply_id === initReplyId) {
+          failDetail = `写令牌后串口轮询未取得有效的 1..65535 新 reply_id (init=${initReplyId}, last=${JSON.stringify(lastIdent.reply_id)})`;
+        } else if (lastIdent.connected !== true || ((Number(lastIdent.conn_flags ?? 0) & 0x02) === 0)) {
+          failDetail = `当前串口单板未上报 BLE 连接态 (connected=${lastIdent.connected}, flags=${lastIdent.conn_flags ?? 0})，疑似连到同名邻板`;
+        } else if (!isFreshBtAge(lastIdent.reply_age_ms, 2000)) {
+          failDetail = `当前串口单板蓝牙状态已过期 (reply_age_ms=${lastIdent.reply_age_ms ?? "空"})`;
+        } else {
+          failDetail = `跨链路令牌不匹配 (空口写入 ${tokenHex} ≠ 当前串口单板读回 ${lastIdent.ae10 || "空"})，疑似连错邻板`;
+        }
         return {
           ok: false,
           mode: "PC_BLE",
@@ -2329,6 +2611,9 @@ export function createBrowserBluetoothConnector(uiHooks) {
           error: failDetail
         };
       } catch (error) {
+        if (isPcAborted()) {
+          return makePcAbortedResult();
+        }
         const isNotFound = error?.name === "NotFoundError";
         const msg = isNotFound
           ? `未搜索到目标蓝牙 ${ctx.targetName} 或人工取消了浏览器设备选择框`
@@ -2352,6 +2637,25 @@ export function createBrowserBluetoothConnector(uiHooks) {
     async verifyWithPhoneAssist(ctx) {
       let userAborted = false;
       const requireDataTx = ctx.phoneVerifyLevel === "DATA_TRANSACTION";
+      let lastPollId = parseBtReqId16(ctx.initialReplyId);
+      if (ctx.requireActivePollProof && lastPollId === null) {
+        return {
+          ok: false,
+          mode: "PHONE_ASSIST",
+          failureClass: RESULT_CATEGORY.DUT_TEST_FAIL,
+          summary: "起始蓝牙 POLL 请求编号无效",
+          error: `手机辅助前起始请求编号类型或范围无效 (initialReplyId=${JSON.stringify(ctx.initialReplyId)})，要求 1..65535 整数`
+        };
+      }
+      const nowFn = ctx.now ?? (() => Date.now());
+      const isAbortedNow = () => Boolean(userAborted || ctx.isAborted?.() || ctx.isRoundStale?.());
+      const makeAbortResult = () => ({
+        ok: false,
+        mode: "PHONE_ASSIST",
+        failureClass: RESULT_CATEGORY.ROUND_ABORTED,
+        summary: "已人工中止手机蓝牙连接等待",
+        error: "测试员中止了手机辅助蓝牙连接测试"
+      });
       const challengeHex = randomNonTrivial4Bytes(ctx.initialAe10Hex).hex;
       uiHooks.openPhoneDialog({
         targetName: ctx.targetName,
@@ -2364,45 +2668,103 @@ export function createBrowserBluetoothConnector(uiHooks) {
       });
 
       const pollFn = ctx.pollMcuIdentFresh ?? ctx.pollMcuIdent;
-      const deadline = Date.now() + ctx.phoneTimeoutMs;
+      const deadline = nowFn() + ctx.phoneTimeoutMs;
       try {
-        while (Date.now() < deadline) {
-          if (userAborted || ctx.isAborted?.() || ctx.isRoundStale?.()) {
-            return {
-              ok: false,
-              mode: "PHONE_ASSIST",
-              failureClass: RESULT_CATEGORY.ROUND_ABORTED,
-              summary: "已人工中止手机蓝牙连接等待",
-              error: "测试员中止了手机辅助蓝牙连接测试"
-            };
+        while (nowFn() < deadline) {
+          if (isAbortedNow()) {
+            return makeAbortResult();
           }
-          const remSec = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+          const remSec = Math.max(0, Math.ceil((deadline - nowFn()) / 1000));
           uiHooks.updatePhoneDialogCountdown(remSec);
-          const ident = await pollFn();
+          let ident;
+          try {
+            ident = await pollFn();
+          } catch (pollErr) {
+            if (isAbortedNow()) {
+              return makeAbortResult();
+            }
+            throw pollErr;
+          }
+          if (isAbortedNow()) {
+            return makeAbortResult();
+          }
+          if (nowFn() >= deadline) {
+            break;
+          }
+          let checkedReplyId = parseBtReqId16(ident?.reply_id);
+          if (ctx.requireActivePollProof || ident?.poll_ok !== undefined) {
+            const proof = validateBtActivePollIdent(ident, {
+              maxAgeMs: 2000,
+              prevReplyId: lastPollId,
+              expectedMac: ctx.targetMac
+            });
+            if (!proof.ok) {
+              if (proof.swappedMac) {
+                return {
+                  ok: false,
+                  mode: "PHONE_ASSIST",
+                  failureClass: RESULT_CATEGORY.ROUND_ABORTED,
+                  swappedMac: proof.swappedMac,
+                  summary: "手机辅助等待期间检测到蓝牙 MAC 变化",
+                  error: `手机辅助校验检测到${proof.reason}，已中止并封存当前轮次`
+                };
+              }
+              return {
+                ok: false,
+                mode: "PHONE_ASSIST",
+                failureClass: proof.failureClass,
+                summary: "手机辅助主动 POLL 校验未通过",
+                error: proof.reason
+              };
+            }
+            lastPollId = proof.replyId;
+            checkedReplyId = proof.replyId;
+          }
           const flags = Number(ident.conn_flags ?? 0);
-          const fresh = Number(ident.reply_age_ms ?? 999999) <= 2000;
+          const fresh = isFreshBtAge(ident.reply_age_ms, 2000);
           if (ident.connected === true && flags > 0 && fresh) {
             const proto = (flags & 1) && (flags & 2) ? "SPP+BLE" : (flags & 1) ? "SPP" : "BLE";
             if (!requireDataTx) {
+              if (isAbortedNow()) {
+                return makeAbortResult();
+              }
               return {
                 ok: true,
                 mode: "PHONE_ASSIST",
                 verifyLevel: "PHONE_LINK_ONLY",
+                lastReplyId: checkedReplyId,
                 summary: `手机蓝牙连接已确认 (${proto} 连接跳变 · 未执行空口数据事务)`
               };
             }
             const ae10Match = ident.ae10_supported === true && String(ident.ae10 ?? "").toUpperCase() === challengeHex;
             const sppMatch = String(ident.ctrl_token ?? "").toUpperCase() === challengeHex;
             if (ae10Match || sppMatch) {
+              if (isAbortedNow()) {
+                return makeAbortResult();
+              }
               return {
                 ok: true,
                 mode: "PHONE_ASSIST",
                 verifyLevel: "PHONE_DATA_VERIFIED",
+                lastReplyId: checkedReplyId,
                 summary: `手机已连接且 8 位令牌数据事务已确认 (${ae10Match ? "BLE 0xAE10" : "SPP CTRL2"} · ${challengeHex})`
               };
             }
           }
-          await ctx.sleep(ctx.phonePollMs);
+          try {
+            await ctx.sleep(ctx.phonePollMs);
+          } catch (sleepErr) {
+            if (isAbortedNow()) {
+              return makeAbortResult();
+            }
+            throw sleepErr;
+          }
+          if (isAbortedNow()) {
+            return makeAbortResult();
+          }
+        }
+        if (isAbortedNow()) {
+          return makeAbortResult();
         }
         return {
           ok: false,
