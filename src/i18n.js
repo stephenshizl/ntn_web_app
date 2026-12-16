@@ -285,7 +285,85 @@ const zhToEn = {
   "MCU 本地命令 (TYPE=0x01 · 如 AT+MCUCAP? / AT+MCUAPN?)": "MCU local command (TYPE=0x01 · e.g., AT+MCUCAP? / AT+MCUAPN?)",
   "NTN 模组原始 AT 命令 (TYPE=0x03 · 如 ATI / AT+CGMR / AT+CSQ)": "NTN module raw AT command (TYPE=0x03 · e.g., ATI / AT+CGMR / AT+CSQ)",
   "电脑连接设备的蓝牙：未连接有线串口（无法自动识别当前串口设备，请人工确认要连接的蓝牙）": "PC-connected device Bluetooth: wired serial disconnected (cannot auto-identify wired board; confirm target manually).",
-  "未连接有线串口。请扫描附近 NTN 蓝牙，或使用浏览器选择器人工选板。": "Wired serial disconnected. Scan nearby NTN Bluetooth devices or select manually in the browser dialog."
+  "未连接有线串口。请扫描附近 NTN 蓝牙，或使用浏览器选择器人工选板。": "Wired serial disconnected. Scan nearby NTN Bluetooth devices or select manually in the browser dialog.",
+  "正在准备 NTN 操作": "Preparing the NTN operation",
+  "正在建立 MCU 升级会话": "Opening the MCU upgrade session",
+  "正在查询 MCU 的 NTN 升级能力": "Checking MCU support for NTN updates",
+  "查询 MCU 的 NTN 升级能力失败 · 未收到完整 AT+MCUNTNUPG? 回复": "Could not read a complete AT+MCUNTNUPG? response",
+  "进入 MCU 的 NTN 升级会话失败 · 未收到有效的协议状态": "Could not open the MCU upgrade session: no valid protocol status",
+  "等待上一条 NTN 升级会话释放": "Waiting for the previous NTN upgrade session to expire",
+  "未收到完整 READY，正在用协议状态确认会话": "Incomplete READY reply; checking the upgrade protocol state",
+  "使用当前串口波特率": "Using current serial baud rate",
+  "MCU 解压内存不足，正在回退为原始格式": "Insufficient MCU inflate memory; falling back to raw upload",
+  "升级会话已临时提速至 230400 bps": "Upgrade session temporarily boosted to 230400 bps",
+  "230400 bps 链路自检未通过，正在自动回退至原波特率": "230400 bps link check did not pass; falling back to the original baud rate",
+  "进入 BootROM 并检测读回": "Entering BootROM and checking readback",
+  "校验或上传 NOR 缓存": "Uploading or checking NOR cache",
+  "安装与读回 E31": "Writing and verifying E31",
+  "安装与读回 DSP": "Writing and verifying DSP",
+  "安装与读回二级 Boot": "Writing and verifying secondary boot",
+  "安装与读回 NV": "Writing and verifying NV",
+  "提交与读回分区表": "Committing and verifying partition table",
+  "重启并查询 NTN 版本": "Rebooting and checking the NTN version",
+  "BootROM B5.0 与 E31 非零地址读回通过": "BootROM B5.0 and nonzero E31 address readback passed",
+  "NTN 安装完成，版本检查通过": "NTN installation complete, version check passed",
+  "NTN 操作失败": "NTN operation failed",
+  "配置已生效并保存至 Flash": "Settings applied and saved to flash",
+  "配置已临时生效，重启后失效": "Settings applied for this session only",
+  "自检未完成，请确认连接和固件支持": "Self-test incomplete; check the connection and firmware support",
+  "外置 NOR": "External NOR",
+  "离线存储": "Offline storage",
+  "初始化或分区异常": "Initialization or partition fault",
+  "可用": "Available",
+  "不可用": "Unavailable",
+  "检测到存储异常": "Storage issue detected",
+  "存储检查通过": "Storage checks passed",
+  "配置": "Configuration",
+  "已加载保存配置": "Saved settings loaded",
+  "未加载保存配置": "Saved settings not loaded",
+  "NTN 入网": "NTN registration",
+  "NTN 最近错误码": "Last NTN error code",
+  "外置 NOR 初始化失败，终端正尝试启动片内固件": "External NOR failed to initialize; booting the on-chip application",
+  "外置 NOR 初始化失败，终端停在 BL2": "External NOR failed to initialize; terminal stopped in BL2",
+  "请先在模式0下查询运行状态；模式1请使用蓝牙App": "First query Runtime status in Mode 0; use Bluetooth in Mode 1",
+  "当前为模式1，请使用蓝牙App查询NTN和SIM状态": "The device is in Mode 1; use Bluetooth to query NTN and SIM status",
+  "当前通道忙，请稍后查询": "Channel busy; query again later",
+  "查询失败，状态未知": "Query failed; status unknown",
+  "未入网": "Not registered",
+  "已入网（本地）": "Registered (home)",
+  "入网被拒": "Registration denied",
+  "入网状态未知": "Registration unknown",
+  "已入网（漫游）": "Registered (roaming)",
+  "已插卡，SIM就绪": "SIM inserted and ready",
+  "已插卡，需要PIN": "SIM inserted; PIN required",
+  "已插卡，需要PUK": "SIM inserted; PUK required",
+  "已插卡，需要PIN2": "SIM inserted; PIN2 required",
+  "已插卡，需要PUK2": "SIM inserted; PUK2 required",
+  "SIM未就绪（未插卡或不可用）": "SIM not ready (absent or unavailable)",
+  "未插卡": "SIM absent",
+  "查询超时：请检查波特率、连接和模式1维护状态": "Query timed out: check baud rate, connection and Mode 1 maintenance",
+  "请等待当前查询结束": "Wait for the current query to finish",
+  "查询发送失败": "Query could not be sent",
+  "串口已断开，请重新连接并查询": "Serial disconnected. Reconnect and query again",
+  "设备已重启，请重新查询": "Device restarted. Query again",
+  "实际生效": "Effective",
+  "定位有效": "Valid fix",
+  "未定位": "No fix",
+  "时间无效": "Invalid time",
+  "名称请求失败，请检查固件支持和连接状态": "Name request failed: check firmware support and connection",
+  "蓝牙名称格式无效": "Invalid Bluetooth name",
+  "串口已断开，可重新连接已授权串口。": "Serial disconnected. You can reconnect the authorized port.",
+  "请使用选择并连接串口，明确选择目标端口": "Use Select and connect to choose the target port explicitly",
+  "维护状态未知": "Maintenance state unknown",
+  "已有维护操作进行中": "A maintenance operation is already in progress",
+  "维护操作未收到确认，请查询维护入口状态后重试": "Maintenance was not confirmed. Query the maintenance entry status before retrying.",
+  "改速未收到确认，请核对设备实际波特率后重试": "The speed change was not confirmed. Check the device baud rate before retrying.",
+  "正在请求浏览器串口权限，请在弹出的端口列表中选择 USB 转 RS232 对应的 COM 口。": "Requesting browser serial permission. Select the COM port for the USB-to-RS232 adapter in the dialog.",
+  "尚未授权串口。点击“选择并连接串口”后，在浏览器弹窗选择 USB 转 RS232 对应的 COM 口。": "No serial port is authorized yet. Select the USB-to-RS232 COM port in the browser dialog after clicking Select and connect.",
+  "串口意外断开，请检查 USB 连接和 USB 转 RS232 设备。": "The serial port disconnected unexpectedly. Check the USB connection and USB-to-RS232 adapter.",
+  "未选择串口，或浏览器没有发现可选端口。请确认 USB 转 RS232 已在设备管理器中显示为 COM 口。": "No serial port was selected, or the browser found no available port. Confirm that the USB-to-RS232 adapter appears as a COM port in Device Manager.",
+  "浏览器阻止了串口权限。请用 Chrome/Edge 桌面版，并通过 http://127.0.0.1:18787 打开本页面。": "The browser blocked serial permission. Use desktop Chrome or Edge and open this page through http://127.0.0.1:18787.",
+  "串口无法打开，通常是被 VS Code 串口监视器、串口助手等程序占用。请关闭占用程序后重试。": "The serial port cannot be opened. It is usually in use by VS Code Serial Monitor, a terminal program, or another tool. Close it and retry."
 };
 
 const zhToFr = {
@@ -1119,6 +1197,21 @@ function detectBrowserUiLanguage() {
 
 function toChinese(value) {
   if (anyToZh.has(value)) return anyToZh.get(value);
+  const kvMatch = value.match(/^([^:]+): (.+)$/);
+  if (kvMatch) {
+    const zhKey = anyToZh.get(kvMatch[1]) ?? kvMatch[1];
+    const zhVal = anyToZh.get(kvMatch[2]) ?? kvMatch[2];
+    if (zhKey !== kvMatch[1] || zhVal !== kvMatch[2]) {
+      return `${zhKey}: ${zhVal}`;
+    }
+  }
+  const dotMatch = value.match(/^(.+) · (.+)$/);
+  if (dotMatch) {
+    const zhRight = anyToZh.get(dotMatch[2]);
+    if (zhRight) {
+      return `${dotMatch[1]} · ${zhRight}`;
+    }
+  }
   return value
     .replace(/^(\d+) · (Connected|Connecté|Подключено|Conectado|متصل)$/, "$1 · 已连接")
     .replace(/^Serial connected\. Current settings: (.+), 8N1, no flow control\.$/, "串口已连接，当前参数：$1、8N1、无流控。")
@@ -1229,6 +1322,14 @@ export function t(zh) {
       ar: `تمت مصادقة BLE (${ver})`
     };
     return tpl[language] || tpl.en;
+  }
+  const kvZhMatch = zh.match(/^(外置 NOR|离线存储|配置|GNSS|NTN 入网|NTN 最近错误码): (.+)$/);
+  if (kvZhMatch) {
+    return `${t(kvZhMatch[1])}: ${t(kvZhMatch[2])}`;
+  }
+  const dotZhMatch = zh.match(/^(.+) · (查询成功|等待设备应答|设备返回错误|查询超时：请检查波特率、连接和模式1维护状态|查询发送失败)$/);
+  if (dotZhMatch) {
+    return `${dotZhMatch[1]} · ${t(dotZhMatch[2])}`;
   }
   const originHintMatch = zh.match(/^当前安全源: (.+) \(端口变更后需重新授权浏览器设备\)$/);
   if (originHintMatch) {
