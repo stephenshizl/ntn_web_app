@@ -12,9 +12,21 @@ export class SerialClient extends EventTarget {
 
   static isSupported() { return typeof navigator !== "undefined" && "serial" in navigator; }
 
+  static isBluetoothPort(port) {
+    const info = typeof port?.getInfo === "function" ? port.getInfo() : null;
+    return Boolean(info && info.bluetoothServiceClassId !== undefined && info.bluetoothServiceClassId !== null);
+  }
+
+  static assertNotBluetoothPort(port) {
+    if (SerialClient.isBluetoothPort(port)) {
+      throw new Error("检测到经典蓝牙虚拟串口，有线配置台已拦截打开（0 字节发送）。蓝牙连接请切换至【蓝牙无线控制台】，有线连接请重新选择 USB 转 RS232 端口");
+    }
+  }
+
   async chooseAndConnect(baudRate) {
     if (!SerialClient.isSupported()) throw new Error("当前浏览器不支持Web Serial");
     const port = await navigator.serial.requestPort();
+    SerialClient.assertNotBluetoothPort(port);
     await this.open(port, baudRate);
   }
 
@@ -22,10 +34,12 @@ export class SerialClient extends EventTarget {
     if (!SerialClient.isSupported()) throw new Error("当前浏览器不支持Web Serial");
     const ports = await navigator.serial.getPorts();
     if (ports.length !== 1) throw new Error("请使用选择并连接串口，明确选择目标端口");
+    SerialClient.assertNotBluetoothPort(ports[0]);
     await this.open(ports[0], baudRate);
   }
 
   async open(port, baudRate) {
+    SerialClient.assertNotBluetoothPort(port);
     if (this.connected) await this.disconnect(false);
     this.port = port;
     this.baudRate = Number(baudRate);

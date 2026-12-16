@@ -178,6 +178,10 @@ test("双目标白名单打包裁剪与仓库外干净目录双启动路径 (Nod
         assert.equal((await fetch(`${srv.url}/`)).status, 200);
         assert.equal((await fetch(`${srv.url}/src/app.js`)).status, 200);
         assert.equal((await fetch(`${srv.url}/src/factory-test.js`)).status, 404);
+        const scanRes = await fetch(`${srv.url}/api/bt/scan?ms=800`);
+        assert.equal(scanRes.status, 200);
+        const scanJson = await scanRes.json();
+        assert.equal(Array.isArray(scanJson.devices), true);
       } finally {
         await srv.stop();
       }

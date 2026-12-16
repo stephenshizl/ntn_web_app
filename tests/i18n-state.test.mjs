@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFile} from 'node:fs/promises';
+import {
+  UN_GUIDE_LANGUAGES,
+  USER_GUIDE_CONTENT,
+  detectBrowserGuideLanguage,
+  initUserGuide
+} from '../src/user-guide.js';
 
 test('language switching translates in place and preserves serial log and form values',async()=>{
   let reloads=0;
@@ -31,3 +37,63 @@ test('language switching translates in place and preserves serial log and form v
   assert.equal(nodes[2].nodeValue,'使用说明');
   assert.equal(nodes[1].nodeValue,'19200 · 已连接');
 });
+
+test('user guide supports all 6 UN official languages, follows browser default, and includes BLE/SPP sections', () => {
+  assert.deepEqual(
+    UN_GUIDE_LANGUAGES.map(l => l.code),
+    ['zh', 'en', 'fr', 'ru', 'es', 'ar']
+  );
+
+  for (const meta of UN_GUIDE_LANGUAGES) {
+    const content = USER_GUIDE_CONTENT[meta.code];
+    assert.ok(content, `missing guide content for ${meta.code}`);
+    assert.equal(content.sections.length, 8, `${meta.code} should have 8 sections`);
+    const fullText = content.sections.map(s => s.heading + ' ' + s.paragraphs.join(' ')).join(' ');
+    assert.match(fullText, /BLE/i, `${meta.code} must document BLE firmware upgrade`);
+    assert.match(fullText, /SPP/i, `${meta.code} must document Classic Bluetooth SPP`);
+  }
+
+  assert.equal(detectBrowserGuideLanguage({ languages: ['zh-CN', 'en'] }), 'zh');
+  assert.equal(detectBrowserGuideLanguage({ languages: ['fr-FR', 'en'] }), 'fr');
+  assert.equal(detectBrowserGuideLanguage({ languages: ['ru-RU'] }), 'ru');
+  assert.equal(detectBrowserGuideLanguage({ languages: ['es-MX'] }), 'es');
+  assert.equal(detectBrowserGuideLanguage({ languages: ['ar-SA'] }), 'ar');
+  assert.equal(detectBrowserGuideLanguage({ language: 'en-GB' }), 'en');
+  assert.equal(detectBrowserGuideLanguage({ languages: ['de-DE'] }), 'en');
+
+  const els = new Map();
+  const makeEl = id => {
+    if (!els.has(id)) {
+      els.set(id, {
+        id,
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        lang: '',
+        dir: '',
+        handlers: {},
+        addEventListener(type, fn) { this.handlers[type] = fn; }
+      });
+    }
+    return els.get(id);
+  };
+  const doc = { getElementById: id => makeEl(id) };
+  const store = new Map();
+  const storage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+
+  const guide = initUserGuide({ doc, nav: { languages: ['fr-FR'] }, storage });
+  assert.equal(guide.getLanguage(), 'fr');
+  assert.equal(makeEl('userGuideTitle').textContent, "Guide d'utilisation");
+  assert.equal(makeEl('userGuideDialog').dir, 'ltr');
+  assert.equal(makeEl('userGuideLangSelect').value, 'fr');
+
+  makeEl('userGuideLangSelect').value = 'ar';
+  makeEl('userGuideLangSelect').handlers.change();
+  assert.equal(guide.getLanguage(), 'ar');
+  assert.equal(makeEl('userGuideDialog').dir, 'rtl');
+  assert.equal(makeEl('userGuideDialog').lang, 'ar');
+  assert.equal(makeEl('userGuideTitle').textContent, 'دليل الاستخدام');
+  assert.match(makeEl('userGuideContent').innerHTML, /B1/);
+  assert.match(makeEl('userGuideContent').innerHTML, /B2/);
+});
+

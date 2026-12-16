@@ -1,6 +1,8 @@
 import { SerialClient } from "./serial-client.js";
 import { FACTORY_BUILD, loadFactoryModule } from "./build-profile.js";
+import { initBluetoothPage } from "./bt-page.js";
 import { initI18n, t } from "./i18n.js";
+import { initUserGuide } from "./user-guide.js";
 import { inspectMcuPackage, OtaInput, sendMcuPackage } from "./mcu-ota.js";
 import { NTN_STATE, openNtnUpgradeSession, prepareNtnPackage, queryNtnCapability } from "./ntn-upgrade.js";
 import { extractReleaseApp } from "./release-hex.js";
@@ -37,6 +39,44 @@ let otaCanCancel = false;
 let otaBinaryTransfer = false;
 let otaReopening = false;
 let extensionExclusive = false;
+let wiredViewVisible = true;
+let btPageController = null;
+const wiredBtContext = {
+  connected: false,
+  portLabel: "",
+  baudRate: 0,
+  appliedName: "",
+  desiredName: "",
+  btState: "",
+  mac: "",
+  terminalSn: "",
+  modemSn: "",
+  imei: "",
+  updatedAt: ""
+};
+
+function pushWiredBtContext() {
+  btPageController?.setWiredSerialContext?.({ ...wiredBtContext });
+}
+
+function clearWiredBtIdentity() {
+  Object.assign(wiredBtContext, {
+    appliedName: "",
+    desiredName: "",
+    btState: "",
+    mac: "",
+    terminalSn: "",
+    modemSn: "",
+    imei: "",
+    updatedAt: ""
+  });
+  pushWiredBtContext();
+}
+
+function resetWiredBtContext() {
+  Object.assign(wiredBtContext, { connected: false, portLabel: "", baudRate: 0 });
+  clearWiredBtIdentity();
+}
 
 function setBadge(element, text, kind = "") {
   element.textContent = t(text);
@@ -146,6 +186,7 @@ function beginMaintenance(action) {
 function resetQuery(message = "点击快捷查询查看设备应答") {
   if (queryTimer !== null) clearTimeout(queryTimer);
   queryTimer = null;
+  pendingQuery?.onComplete?.(null);
   pendingQuery = null;
   byId("queryMessage").textContent = t(message);
   byId("queryMessage").className = "";
@@ -164,10 +205,10 @@ function resetTelemetry() {
   }
 }
 
-async function queryAt(command) {
+async function queryAt(command, onComplete) {
   if (pendingQuery) throw new Error("请等待当前查询结束");
   const prefix = command.replace(/^AT/, "").replace(/\?$/, "");
-  pendingQuery = { command, prefix: prefix === "+MCUQUEUE" ? "+MCUSTAT" : prefix, matched: false, lines: [] };
+  pendingQuery = { command, prefix: prefix === "+MCUQUEUE" ? "+MCUSTAT" : prefix, matched: false, lines: [], onComplete };
   if (command === "AT+MCUSELFTEST?") renderSelfTest("等待设备应答");
   byId("queryResponse").textContent = "—";
   byId("queryMessage").textContent = `${command} · ${t("等待设备应答")}`;
@@ -175,6 +216,7 @@ async function queryAt(command) {
   queryTimer = setTimeout(() => {
     if (pendingQuery?.command === "AT+MCUSTAT?") pendingModemAfterMode = null;
     if (pendingQuery) finishQueryStatus(pendingQuery, false);
+    pendingQuery?.onComplete?.(null);
     pendingQuery = null;
     queryTimer = null;
     byId("queryMessage").textContent = t("查询超时：请检查波特率、连接和模式1维护状态");
@@ -283,6 +325,10 @@ function updateQueryResponse(line) {
     clearTimeout(queryTimer);
     queryTimer = null;
     const lines = pendingQuery.lines;
+    pendingQuery.onComplete?.(completedOk ? pendingQuery.data : null);
+    if (completedCommand === "AT+MCUBTNAME?" && completedOk && pendingQuery.data) {
+      updateWiredBtIdentity(pendingQuery.data);
+    }
     pendingQuery = null;
     byId("queryResponse").textContent = lines.join("\n");
     continueModemQueryAfterMode(completedCommand, completedOk);
@@ -346,6 +392,15 @@ function showBootDiagnostic(line) {
   }
 }
 
+function updateWiredBtIdentity(btName) {
+  wiredBtContext.appliedName = String(btName.applied ?? "").trim();
+  wiredBtContext.desiredName = String(btName.desired ?? "").trim();
+  wiredBtContext.btState = String(btName.state ?? "").trim();
+  wiredBtContext.mac = String(btName.mac ?? "").trim();
+  wiredBtContext.updatedAt = new Date().toISOString();
+  pushWiredBtContext();
+}
+
 function processLine(rawLine) {
   const line = rawLine.trim();
   if (!line) return;
@@ -355,6 +410,7 @@ function processLine(rawLine) {
     commandInFlight = false;
     resetQuery("设备已重启，请重新查询");
     resetTelemetry();
+    clearWiredBtIdentity();
     clearPendingBaud();
     clearPendingMaintenance();
     setBadge(byId("maintenanceBadge"), "维护状态未知");
@@ -366,7 +422,14 @@ function processLine(rawLine) {
     if (btName.state==="APPLIED" || btName.state==="SAVE_FAILED" || btName.state==="INVALID_NAME") stopBtNamePoll();
   }
   const identity=extractJsonResponse(line,"+MCUBTIDENT");
-  if (identity) byId("btNameIdentity").textContent=`Terminal SN: ${identity.terminal_sn}\nModem SN: ${identity.modem_sn}\nIMEI: ${identity.imei}`;
+  if (identity) {
+    byId("btNameIdentity").textContent=`Terminal SN: ${identity.terminal_sn}\nModem SN: ${identity.modem_sn}\nIMEI: ${identity.imei}`;
+    wiredBtContext.terminalSn = String(identity.terminal_sn ?? "").trim();
+    wiredBtContext.modemSn = String(identity.modem_sn ?? "").trim();
+    wiredBtContext.imei = String(identity.imei ?? "").trim();
+    wiredBtContext.updatedAt = new Date().toISOString();
+    pushWiredBtContext();
+  }
   const pending = extractJsonResponse(line, "+MCUPENDING");
   const applied = extractJsonResponse(line, "+MCUAPPLY");
   const baud = extractJsonResponse(line, "+MCURS232");
@@ -428,8 +491,15 @@ function consumeText(bytes) {
   lines.forEach(processLine);
 }
 
+function guardNoBluetoothConflict(actionName = "有线串口操作") {
+  if (btPageController?.isBusy?.()) {
+    throw new Error(`蓝牙无线控制台当前有未完成事务（握手/固件升级/Loader等待/待回读或业务指令），为避免同终端冲突，请等待其完成或退出后再执行${actionName}`);
+  }
+}
+
 async function sendBytes(bytes, note = "") {
   if (otaInput) throw new Error("固件升级正在使用串口");
+  guardNoBluetoothConflict("有线串口指令发送");
   commandInFlight = true;
   try { await client.write(bytes); }
   catch (error) { commandInFlight = false; throw error; }
@@ -476,7 +546,22 @@ client.addEventListener("state", event => {
     byId("portInfo").textContent = identity;
     appendSystem(`串口已连接：${state.baudRate} 8N1`);
     setConnectionMessage(`已连接 ${identity}，当前串口参数：${state.baudRate}、8N1、无流控。`, "ok");
+    Object.assign(wiredBtContext, {
+      connected: true,
+      portLabel: identity,
+      baudRate: Number(state.baudRate) || 0,
+      appliedName: "",
+      desiredName: "",
+      btState: "",
+      mac: "",
+      terminalSn: "",
+      modemSn: "",
+      imei: "",
+      updatedAt: ""
+    });
+    pushWiredBtContext();
   } else {
+    resetWiredBtContext();
     commandInFlight = false;
     stopBtNamePoll();
     byId("btNameState").textContent=t("连接后查询名称");
@@ -504,8 +589,9 @@ client.addEventListener("state", event => {
 });
 
 async function upgradeNtn(action) {
+  guardNoBluetoothConflict("有线 NTN 固件升级");
   if (!client.connected) throw new Error("请先连接串口");
-  if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching) {
+  if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight) {
     throw new Error("串口有操作正在执行");
   }
   if (effectiveMode === 1 && !maintenanceConfirmed) throw new Error("模式 1 请先进入维护模式");
@@ -626,13 +712,14 @@ function ntnSelectedFiles() {
 }
 
 async function upgradeMcu(recovery) {
+  guardNoBluetoothConflict("有线 MCU 固件升级");
   const file = byId("mcuOtaFile").files[0];
   const isHex = file?.name.toLowerCase().endsWith(".hex");
   if (!file || file.size > (isHex ? 2 * 1024 * 1024 : 0x5c000))
     throw new Error("请选择整机 HEX 或 App 签名 BIN");
   const image = isHex ? extractReleaseApp(await file.text()) : new Uint8Array(await file.arrayBuffer());
   inspectMcuPackage(image);
-  if (otaInput || pendingBaud || pendingMaintenance) throw new Error("串口有操作正在执行");
+  if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight) throw new Error("串口有操作正在执行");
 
   const progress = byId("mcuOtaProgress");
   const status = byId("mcuOtaStatus");
@@ -861,6 +948,10 @@ function init() {
   byId("userGuideButton").addEventListener("click", () => byId("userGuideDialog").showModal());
   byId("userGuideClose").addEventListener("click", () => byId("userGuideDialog").close());
   initI18n();
+  const userGuide = typeof initUserGuide === "function" ? initUserGuide() : null;
+  byId("languageSelect")?.addEventListener("change", () => {
+    userGuide?.setLanguage(byId("languageSelect").value, { persist: true });
+  });
   const supported = SerialClient.isSupported();
   if (supported) {
     setBadge(byId("supportBadge"), "Web Serial可用", "ok");
@@ -890,19 +981,21 @@ function init() {
     }
     byId("networkAutoRefresh").checked = true;
     networkRefreshTimer = setInterval(() => {
-      if (!client.connected || document.hidden || effectiveMode !== 0 || commandInFlight || pendingQuery || pendingMaintenance || pendingBaud || baudSwitching || btNamePoll) return;
+      if (!wiredViewVisible || !client.connected || document.hidden || effectiveMode !== 0 || commandInFlight || pendingQuery || pendingMaintenance || pendingBaud || baudSwitching || btNamePoll) return;
       void runAction(() => queryModemStatus(false));
     }, 5000);
     if (!pendingQuery) void runAction(() => queryModemStatus(false));
   });
 
   byId("connectButton").addEventListener("click", () => runAction(async () => {
+    guardNoBluetoothConflict("有线串口连接");
     const baud = Number(byId("baudSelect").value);
     setConnectionMessage("正在请求浏览器串口权限，请在弹出的端口列表中选择 USB 转 RS232 对应的 COM 口。", "info");
     await client.chooseAndConnect(baud);
     localStorage.setItem("ntn.pc.baud", String(baud));
   }, { connection: true }));
   byId("connectAuthorizedButton").addEventListener("click", () => runAction(async () => {
+    guardNoBluetoothConflict("有线已授权串口连接");
     const baud = Number(byId("baudSelect").value);
     await client.connectAuthorized(baud);
     localStorage.setItem("ntn.pc.baud", String(baud));
@@ -1027,13 +1120,36 @@ function init() {
   navigator.serial?.addEventListener("disconnect", event => {
     if (event.port === client.port) void client.disconnect();
   });
+  if (typeof initBluetoothPage === "function") {
+    btPageController = initBluetoothPage({
+      isWiredBusy: () => Boolean(
+        extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight
+      ),
+      queryWiredBtContext: async () => {
+        if (!client.connected) throw new Error("当前未连接有线串口");
+        if (extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight) {
+          throw new Error("当前有线串口正忙，请稍后读取");
+        }
+        stopBtNamePoll();
+        clearWiredBtIdentity();
+        const data = await new Promise((resolve, reject) => {
+          queryAt("AT+MCUBTNAME?", resolve).catch(reject);
+        });
+        if (!data || !client.connected) throw new Error("未收到当前串口设备完整的蓝牙名称应答");
+      },
+      onViewSwitch: showWired => {
+        wiredViewVisible = Boolean(showWired);
+      }
+    });
+    pushWiredBtContext();
+  }
   if (typeof FACTORY_BUILD !== "undefined" && FACTORY_BUILD && typeof loadFactoryModule === "function") {
     void loadFactoryModule().then(mod => mod?.initFactoryTest?.({
       client,
       appendLog,
       appendSystem,
       isConsoleBusy: () => Boolean(
-        otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight
+        otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight || btPageController?.isBusy?.()
       ),
       onEnterExclusive: () => {
         stopNetworkRefresh();
@@ -1044,11 +1160,15 @@ function init() {
         commandInFlight = false;
         textStream = "";
         extensionExclusive = true;
+        wiredViewVisible = false;
+        btPageController?.setExternalExclusive?.(true);
       },
       onExitExclusive: () => {
         extensionExclusive = false;
+        wiredViewVisible = true;
         commandInFlight = false;
         textStream = "";
+        btPageController?.setExternalExclusive?.(false);
         setControls(client.connected);
       },
       syncWorkMode: mode => {

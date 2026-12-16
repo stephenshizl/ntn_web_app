@@ -137,7 +137,50 @@ const zhToEn = {
   "串口意外断开，请检查 USB 连接和 USB 转 RS232 设备。": "The serial port disconnected unexpectedly. Check the USB connection and USB-to-RS232 adapter.",
   "未选择串口，或浏览器没有发现可选端口。请确认 USB 转 RS232 已在设备管理器中显示为 COM 口。": "No serial port was selected, or the browser found no available port. Confirm that the USB-to-RS232 adapter appears as a COM port in Device Manager.",
   "浏览器阻止了串口权限。请用 Chrome/Edge 桌面版，并通过 http://127.0.0.1:18787 打开本页面。": "The browser blocked serial permission. Use desktop Chrome or Edge and open this page through http://127.0.0.1:18787.",
-  "串口无法打开，通常是被 VS Code 串口监视器、串口助手等程序占用。请关闭占用程序后重试。": "The serial port cannot be opened. It is usually in use by VS Code Serial Monitor, a terminal program, or another tool. Close it and retry."
+  "串口无法打开，通常是被 VS Code 串口监视器、串口助手等程序占用。请关闭占用程序后重试。": "The serial port cannot be opened. It is usually in use by VS Code Serial Monitor, a terminal program, or another tool. Close it and retry.",
+  "有线串口配置台": "Wired Serial Console",
+  "蓝牙无线控制台": "Bluetooth Wireless Console",
+  "本地安全上下文": "Local Secure Context",
+  "蓝牙芯片固件升级 (AC6323A · BLE 直连)": "Bluetooth Chip Firmware Update (AC6323A · Direct BLE)",
+  "BLE 未连接": "BLE disconnected",
+  "选择 BLE 设备并读取蓝牙版本": "Select BLE device & read version",
+  "断开 BLE": "Disconnect BLE",
+  "选择蓝牙 .ufw 固件包": "Select Bluetooth .ufw firmware",
+  "开始升级蓝牙固件 (.ufw)": "Start Bluetooth update (.ufw)",
+  "导出 BLE 实机验收记录": "Export BLE acceptance evidence",
+  "阶段 2：选择升级引导器 (Loader) 继续写入": "Stage 2: Select recovery Loader to continue",
+  "升级后重连核验新版本": "Reconnect & verify new version",
+  "BLE 固件传输进度": "BLE firmware transfer progress",
+  "经典蓝牙 SPP 终端业务连接": "Classic Bluetooth SPP Terminal Link",
+  "业务蓝牙未连接": "Business SPP disconnected",
+  "连接已配对蓝牙终端 (标准 SPP)": "Connect paired terminal (Standard SPP)",
+  "兼容模式：系统蓝牙传出 COM 口": "Compat: OS Bluetooth Outgoing COM",
+  "取消握手": "Cancel handshake",
+  "断开业务蓝牙": "Disconnect SPP",
+  "终端版本、状态与终端设备自检": "Terminal Version, Status & Self-Test",
+  "查询 MCU 版本": "Query MCU version",
+  "查询运行状态": "Query runtime status",
+  "运行终端设备自检": "Run terminal self-test",
+  "蓝牙名称与终端身份": "Bluetooth Name & Terminal Identity",
+  "查询名称与身份": "Query name & identity",
+  "刷新模组身份": "Refresh module identity",
+  "终端 GNSS 定位与 UTC 授时": "Terminal GNSS & UTC Time",
+  "刷新定位与时间": "Refresh GNSS & UTC",
+  "仅查 UTC 时间": "Query UTC only",
+  "每 5 秒自动刷新定位": "Refresh GNSS every 5s",
+  "NTN 卫星入网与 SIM 状态": "NTN Satellite Registration & SIM",
+  "查询 NTN 入网": "Query NTN registration",
+  "查询 SIM 状态": "Query SIM status",
+  "网络状态每 5 秒自动刷新": "Auto-refresh network every 5s",
+  "终端参数设置（顺序写入并逐项回读核验）": "Terminal Settings (Sequential Write & Readback)",
+  "读取终端设置": "Read terminal settings",
+  "保存并回读核验": "Save & verify readback",
+  "写入 RS232 波特率": "Write RS232 baud rate",
+  "双目标手工 AT 调试 (CTRL2)": "Dual-Target Manual AT (CTRL2)",
+  "发送至 MCU": "Send to MCU",
+  "发送至 NTN 模组": "Send to NTN module",
+  "可选：导入发布清单 (.json)": "Optional: Import release manifest (.json)",
+  "蓝牙协议帧与事件日志": "Bluetooth CTRL2 Frame & Event Log"
 };
 
 const storageKey = "ntn.pc.language";
@@ -162,7 +205,7 @@ function applyLanguage() {
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
   for (const node of nodes) {
-    if (node.parentElement?.closest("#serialLog, #rawLog, #queryResponse, textarea, script, style")) continue;
+    if (node.parentElement?.closest("#serialLog, #rawLog, #queryResponse, #btCtrl2Log, #btNameDetailVal, #btLocalReplyBox, #btNtnReplyBox, #btSelfTestResult, #userGuideDialog, textarea, script, style")) continue;
     const value = node.nodeValue;
     const trimmed = value.trim();
     const zh = toChinese(trimmed);
@@ -174,9 +217,22 @@ function applyLanguage() {
   });
 }
 
+function detectBrowserUiLanguage() {
+  const langs = Array.isArray(navigator.languages) && navigator.languages.length > 0
+    ? navigator.languages
+    : [navigator.language];
+  for (const raw of langs) {
+    const token = String(raw ?? "").trim().toLowerCase();
+    if (!token) continue;
+    if (token.startsWith("zh")) return "zh";
+    return "en";
+  }
+  return "zh";
+}
+
 export function initI18n() {
   const saved = localStorage.getItem(storageKey);
-  language = saved === "zh" || saved === "en" ? saved : (navigator.language?.toLowerCase().startsWith("zh") ? "zh" : "en");
+  language = saved === "zh" || saved === "en" ? saved : detectBrowserUiLanguage();
   const selector = document.getElementById("languageSelect");
   selector.value = language;
   selector.addEventListener("change", () => {

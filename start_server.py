@@ -7,11 +7,50 @@ import errno
 import functools
 import http.server
 import importlib.util
+import json
 import pathlib
+import subprocess
 import sys
 import threading
 import urllib.parse
 import webbrowser
+
+
+_BT_SCAN_LOCK = threading.Lock()
+
+
+def run_host_bt_scan(root: pathlib.Path, duration_ms: int = 2000) -> dict:
+    clamped = max(800, min(4500, int(duration_ms or 2000)))
+    scan_script = root / "winrt-bt-scan.ps1"
+    if sys.platform != "win32" or not scan_script.is_file():
+        return {"supported": False, "platform": sys.platform, "error": "host_scan_unavailable", "devices": []}
+    with _BT_SCAN_LOCK:
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(scan_script),
+                    "-DurationMs",
+                    str(clamped),
+                ],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=9,
+            )
+            raw = (proc.stdout or "").strip()
+            if raw:
+                return json.loads(raw)
+            return {"supported": False, "platform": sys.platform, "error": (proc.stderr or "empty_scan_output").strip(), "devices": []}
+        except Exception as exc:
+            return {"supported": False, "platform": sys.platform, "error": str(exc), "devices": []}
 
 
 class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
@@ -40,6 +79,19 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         pathname = self._clean_path()
         if self.station_gate is not None and self.station_gate.handle_request(self, "GET", pathname):
+            return
+        if pathname == "/api/bt/scan":
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            try:
+                ms = int(qs.get("ms", ["2000"])[0])
+            except ValueError:
+                ms = 2000
+            payload = json.dumps(run_host_bt_scan(pathlib.Path(self.directory), ms), ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
             return
         if self._blocked_internal(pathname):
             return

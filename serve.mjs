@@ -1,6 +1,7 @@
 // Copyright (c) 2026, youyoutech.
 // SPDX-License-Identifier: Apache-2.0
 import { createServer } from "node:http";
+import { execFile } from "node:child_process";
 import { createReadStream, existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
@@ -15,15 +16,59 @@ const stationGate = existsSync(gatePath)
   ? (await import(pathToFileURL(gatePath).href)).createStationGate(root)
   : null;
 
+let inFlightBtScan = null;
+function runHostBtScan(durationMs = 2000) {
+  if (inFlightBtScan) return inFlightBtScan;
+  const clamped = Math.max(800, Math.min(4500, Number(durationMs) || 2000));
+  const scanScript = join(root, "winrt-bt-scan.ps1");
+  inFlightBtScan = new Promise(resolveScan => {
+    if (process.platform !== "win32" || !existsSync(scanScript)) {
+      resolveScan({ supported: false, platform: process.platform, error: "host_scan_unavailable", devices: [] });
+      return;
+    }
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scanScript, "-DurationMs", String(clamped)],
+      { cwd: root, timeout: 9000, windowsHide: true },
+      (err, stdout) => {
+        if (err && !stdout?.trim()) {
+          resolveScan({ supported: false, platform: process.platform, error: String(err.message || err), devices: [] });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(String(stdout || "").trim());
+          resolveScan(parsed);
+        } catch (parseErr) {
+          resolveScan({ supported: false, platform: process.platform, error: `invalid_scan_json: ${parseErr.message}`, devices: [] });
+        }
+      }
+    );
+  }).finally(() => {
+    inFlightBtScan = null;
+  });
+  return inFlightBtScan;
+}
+
 createServer(async (request, response) => {
+  let reqUrl;
   let pathname;
   try {
-    pathname = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
+    reqUrl = new URL(request.url, "http://localhost");
+    pathname = decodeURIComponent(reqUrl.pathname);
   } catch {
     response.writeHead(400).end();
     return;
   }
   if (stationGate && await stationGate.handleRequest(request, response, pathname)) {
+    return;
+  }
+  if (pathname === "/api/bt/scan" && request.method === "GET") {
+    const result = await runHostBtScan(reqUrl.searchParams.get("ms"));
+    response.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store"
+    });
+    response.end(JSON.stringify(result));
     return;
   }
   if (pathname.endsWith(".local.json") || pathname === "/station-gate.mjs" || pathname === "/station_gate.py") {

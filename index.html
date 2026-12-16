@@ -25,26 +25,51 @@
   </header>
 
   <dialog id="userGuideDialog" aria-labelledby="userGuideTitle">
-    <header class="guide-header"><h2 id="userGuideTitle">使用说明</h2><button id="userGuideClose" autofocus>关闭说明</button></header>
-    <div class="guide-content">
-      <h3>1. 打开网页并连接串口</h3>
-      <p>运行本工程start.bat或start.ps1，从本地服务地址打开页面。使用桌面版Chrome或Edge，选择实际波特率，点击“选择并连接串口”，在浏览器弹窗中选择USB转RS232对应的端口。本次测试板为COM6、19200、8N1、无流控；请以设备实际设置为准。若端口被占用，先关闭其他串口工具。</p>
-      <h3>2. 验证MCU和NTN通信</h3>
-      <p>先点击“固件版本”和“运行状态”，预期返回MCU信息及OK。模式0下，在串口终端发送ATI或AT，选择CRLF行尾，预期返回NTN模块信息或OK。MCU命令示例为AT+MCUVER?，NTN命令示例为ATI；网页的“固件版本”查询的是MCU版本。</p>
-      <h3>3. 读取配置，再填写实际服务器</h3>
-      <p>可在串口终端发送AT+MCUHOST?、AT+MCUPORT?和AT+MCUMODE?读取MCU已保存的参数。服务器未配置时由用户填写实际IPv4或域名，不含http://；远端UDP端口为1–65535，本地端口0表示自动。点击对应写入按钮，并检查设备返回的确认；再次查询核对。浏览器输入框中的值不代表已保存到设备。</p>
-      <h3>4. 选择模式与模式1维护</h3>
-      <p>模式0为AT透传，将RS232 AT指令转发至NTN。模式1为数据终端，将RS232原始数据打包发送UDP。模式1下需要配置时，先停止连续输入，执行“+++维护宏”，等待设备确认进入维护，再查询或写入配置；完成后点击“退出维护”。不能形成串口静默时，请使用Android蓝牙配置。</p>
-      <h3>5. 蓝牙名称与定位</h3>
-      <p>在蓝牙名称区域查询名称和身份，按MAC识别设备。手动名称限1–31位ASCII字母、数字、下划线或连字符；DEFERRED表示已保存、断开蓝牙后生效。定位信息来自终端GNSS；未接天线时无定位或无效时间属于预期，不能把零坐标当作有效位置。</p>
-      <h3>6. 蓝牙升级请使用Android App</h3>
-      <p>当前网页用于串口配置，不提供蓝牙OTA入口。请在Android App中选择正确的蓝牙MAC与蓝牙.ufw固件，保持供电、蓝牙和App运行；升级完成后重新连接并读取蓝牙版本。MCU和NTN固件使用各自的升级流程。</p>
-      <h3>7. 无SIM测试与故障记录</h3>
-      <p>无SIM可测试串口连接、MCU本地AT、NTN基本AT、参数配置、蓝牙通信和App蓝牙OTA；网络注册和卫星UDP送达需要后续验证。ERROR时先检查指令目标、格式、设备忙或超时信息；断线先检查供电、线缆、波特率和端口占用。保留原始收发内容，点击“导出日志”用于排查。打开或关闭本说明不会发送串口数据。</p>
+    <header class="guide-header">
+      <h2 id="userGuideTitle">使用说明</h2>
+      <div class="guide-header-actions">
+        <label class="guide-lang-select"><span id="userGuideLangLabel">说明语言</span>
+          <select id="userGuideLangSelect" aria-label="Guide language">
+            <option value="zh">中文</option>
+            <option value="en">English</option>
+            <option value="fr">Français</option>
+            <option value="ru">Русский</option>
+            <option value="es">Español</option>
+            <option value="ar">العربية</option>
+          </select>
+        </label>
+        <button id="userGuideClose" autofocus>关闭说明</button>
+      </div>
+    </header>
+    <div id="userGuideContent" class="guide-content">
+      <h3>1. 打开网页与浏览器要求</h3>
+      <p>运行本工程 start.bat 或 start.ps1，通过本地安全地址在桌面版 Chrome 或 Edge（117+）打开页面。顶部可在「有线串口配置台」与「蓝牙无线控制台」之间切换；操作无线前请先断开有线串口。</p>
+      <h3>2. 有线串口连接与基础通信验证</h3>
+      <p>选择设备实际波特率（8N1、无流控），点击「选择并连接串口」并选择 USB 转 RS232 端口；点击「固件版本」「运行状态」验证 MCU 通信，模式 0 下可发送 ATI 或 AT（CRLF）验证 NTN 模组。</p>
+      <h3>3. 参数配置、模式 0 / 模式 1 维护与设备自检</h3>
+      <p>先读取已保存参数，再填写服务器、端口、APN、DNS、设备 SN、资产上报与 RAW 分块，以设备返回 OK 和再次查询为准。模式 1 配置前需执行「+++ 维护宏」并在完成后退出维护。</p>
+      <h3>4. 蓝牙名称、设备身份与 GNSS 定位</h3>
+      <p>查询蓝牙名称、MAC 与身份，按 MAC 区分多台设备；手动名称限 1–31 位 ASCII 字母、数字、下划线或连字符。定位和 UTC 来自 GNSS，未接天线时无定位属正常。</p>
+      <h3>5. PC 网页蓝牙固件升级（B1 · BLE 直连，无需电脑配对）</h3>
+      <p>B1 通过电脑 BLE 直连 AC6323A，无需 Windows 系统配对。升级前请拔掉 RS232 并断开手机蓝牙；多台设备可扫描区分「电脑连接设备的蓝牙」与「其他Ntn蓝牙」。选择 .ufw 固件与可选 .json 清单，按提示完成阶段 2 Loader 接力及重启后核验新版本。</p>
+      <h3>6. PC 网页经典蓝牙业务连接（B2 · 经典蓝牙 SPP，需先在电脑配对）</h3>
+      <p>首次使用请先在 Windows「设置 → 蓝牙和其他设备」配对目标终端（如 NTN-Terminal-&lt;IMEI&gt;），再点击「连接已配对蓝牙终端 (标准 SPP)」或「兼容模式：系统蓝牙传出 COM 口」连接，支持 B3–B8 全套终端业务查询与配置。</p>
+      <h3>7. MCU 固件升级与 NTN 模组升级（有线串口）</h3>
+      <p>有线串口配置台支持 MCU（.hex）及 NTN 模组（E31 / DSP / 二级 Boot / NV）升级；E31 与 DSP 需同版本配套，勾选 NV 会替换模组现有配置。</p>
+      <h3>8. 无 SIM 测试与常见故障排查</h3>
+      <p>无 SIM 时可验证串口、基础 AT、参数保存、BLE 蓝牙升级与 SPP 业务连接。遇 BLE 扫不到请排查占用并重启终端；遇 SPP 找不到请确认已在 Windows 配对或改用兼容模式 / Edge / Chrome。打开或关闭本说明不发送任何数据。</p>
     </div>
   </dialog>
 
-  <main id="mainConsoleView" class="layout">
+  <nav id="consoleViewNav" class="view-nav" aria-label="控制台模式切换">
+    <div class="view-tabs" role="tablist">
+      <button id="tabWiredConsoleBtn" type="button" class="view-tab active" role="tab" aria-selected="true">有线串口配置台</button>
+      <button id="tabBluetoothConsoleBtn" type="button" class="view-tab" role="tab" aria-selected="false">蓝牙无线控制台</button>
+    </div>
+    <span id="viewOriginHint" class="view-origin-hint">本地安全上下文</span>
+  </nav>
+
+  <main id="mainConsoleView" class="layout with-view-nav">
     <section class="panel connection-panel">
       <div class="panel-title">
         <div><span class="step">01</span><h2>串口连接</h2></div>
@@ -244,6 +269,8 @@
     </section>
     </div>
   </main>
+
+  <section id="bluetoothConsoleView" class="layout with-view-nav bt-console" hidden aria-label="蓝牙无线控制台"></section>
 
   <footer>NTN终端 PC Web Serial · P0演示版 · 浏览器表单值不代表设备已保存</footer>
   <script type="module" src="./src/app.js"></script>

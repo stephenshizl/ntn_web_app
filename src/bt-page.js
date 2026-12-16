@@ -1,0 +1,2135 @@
+// Copyright (c) 2026, youyoutech.
+// SPDX-License-Identifier: Apache-2.0
+
+import {
+  GNSS_UNKNOWN_AGE,
+  extractPrefixedJson,
+  extractPrefixedLine,
+  modemRegistrationLabel,
+  modemSimLabel,
+  normalizeAtCommand,
+  parseEndpointPort,
+  parseGnssReading,
+  parseModemRegistration,
+  parseModemSim,
+  parseTimeReading,
+  shouldRefreshModem,
+  validEndpointHost
+} from "./ctrl2-codec.js";
+import { BtSppClient, hasCtrl2LocalOk } from "./bt-spp-client.js";
+import { BtBleOtaController, evaluateBleCandidateSelection, normalizeMac } from "./bt-ble-ota.js";
+
+const BT_NAME_PATTERN = /^[A-Za-z0-9_-]{1,31}$/;
+const SETTINGS_READ_SEQ = ["AT+MCUMODE?", "AT+MCUHOST?", "AT+MCUPORT?", "AT+MCURS232?"];
+
+function escapeHtml(text) {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatClock(ms = Date.now()) {
+  const d = new Date(ms);
+  return d.toTimeString().slice(0, 8);
+}
+
+function formatAgeSec(ageMs) {
+  if (ageMs == null || ageMs === GNSS_UNKNOWN_AGE) return "—";
+  return `${(ageMs / 1000).toFixed(1)} s`;
+}
+
+export function classifyPersistFlag(obj) {
+  if (!obj || typeof obj !== "object") return "unknown";
+  if (obj.persisted === false || obj.volatile === true) return "volatile";
+  if (obj.persisted === true) return "persisted";
+  return "unknown";
+}
+
+export function verifyMcuLocalWriteReply(command, replyText) {
+  const cleanCmd = normalizeAtCommand(command, { isLocal: true });
+  const rawTrimmed = String(replyText ?? "").trim();
+  if (!hasCtrl2LocalOk(replyText)) {
+    const err = new Error(`${cleanCmd} 写入未成功：${rawTrimmed || "未收到完整 OK 终态"}`);
+    err.rawReply = String(replyText ?? "");
+    throw err;
+  }
+  if (!String(replyText ?? "").includes("+MCUAPPLY:")) {
+    const err = new Error(`${cleanCmd} 缺少 +MCUAPPLY 应用确认响应：${rawTrimmed}`);
+    err.rawReply = String(replyText ?? "");
+    throw err;
+  }
+  const applied = extractPrefixedJson(replyText, "+MCUAPPLY:");
+  if (applied?.state !== "APPLIED") {
+    const err = new Error(`${cleanCmd} 未处于 APPLIED 状态 (state=${applied?.state ?? "未知"})`);
+    err.rawReply = String(replyText ?? "");
+    throw err;
+  }
+
+  const eqIdx = cleanCmd.indexOf("=");
+  const key = (eqIdx >= 0 ? cleanCmd.slice(0, eqIdx) : cleanCmd).toUpperCase();
+  const valPart = eqIdx >= 0 ? cleanCmd.slice(eqIdx + 1) : "";
+
+  if (key === "AT+MCUMODE" || key === "AT+SETWORKMODE") {
+    const modeToken = valPart.split(",")[0];
+    const expectedMode = Number(modeToken);
+    if (!Number.isInteger(applied.mode) || Number(applied.mode) !== expectedMode) {
+      throw new Error(`${cleanCmd} 响应模式不匹配 (期望 ${expectedMode}，返回 ${applied.mode ?? "空"})`);
+    }
+  } else if (key === "AT+MCUHOST" || key === "AT+MCUIP") {
+    if (typeof applied.host !== "string" || applied.host !== valPart) {
+      throw new Error(`${cleanCmd} 响应主机地址不匹配 (期望 "${valPart}"，返回 "${applied.host ?? ""}")`);
+    }
+  } else if (key === "AT+MCUPORT") {
+    const [expRemStr, expLocStr] = valPart.split(",");
+    const expRem = Number(expRemStr);
+    const expLoc = Number(expLocStr);
+    if (Number(applied.remote) !== expRem || Number(applied.local) !== expLoc) {
+      throw new Error(
+        `${cleanCmd} 响应端口不匹配 (期望 ${expRem},${expLoc}，返回 ${applied.remote ?? "?"},${applied.local ?? "?"})`
+      );
+    }
+  } else if (key === "AT+MCURS232" || key === "AT+MCUBAUD") {
+    const baudToken = valPart.split(",")[0];
+    const expectedBaud = Number(baudToken);
+    if (Number(applied.baud) !== expectedBaud) {
+      throw new Error(`${cleanCmd} 响应波特率不匹配 (期望 ${expectedBaud}，返回 ${applied.baud ?? "空"})`);
+    }
+  }
+
+  return {
+    command: cleanCmd,
+    applied,
+    persistState: classifyPersistFlag(applied)
+  };
+}
+
+export function buildBluetoothConsoleMarkup() {
+  return `
+    <section class="panel span-2">
+      <div class="panel-title">
+        <div><span class="step">B1</span><h2>蓝牙芯片固件升级 (AC6323A · BLE 直连)</h2></div>
+        <div class="bt-status-strip">
+          <span id="btBleBadge" class="bt-pill">BLE 未连接</span>
+        </div>
+      </div>
+      <p class="hint">此通道通过电脑自身 BLE 直接连接 AC6323A 蓝牙芯片 (服务 0xAE00 / RCSP)，不经过 MCU。实机验收请先拔掉 RS232 串口线并断开手机蓝牙；启动升级前会自动断开下方经典蓝牙 SPP 业务连接。</p>
+
+      <div class="bt-milestones">
+        <div id="btMileAuthCard" class="bt-milestone">
+          <span>步骤 1 · 连接并认证设备</span>
+          <strong id="btMileAuthVal">待连接验证</strong>
+        </div>
+        <div id="btMileModeCard" class="bt-milestone">
+          <span>步骤 2 · 查看当前版本</span>
+          <strong id="btMileModeVal">—</strong>
+        </div>
+        <div id="btMileVerifyCard" class="bt-milestone">
+          <span>步骤 3 · 升级后核验版本</span>
+          <strong id="btMileVerifyVal">待升级后核验</strong>
+        </div>
+      </div>
+
+      <div id="btBleDiscoveryBox" class="bt-discovery-box">
+        <p id="btBleWiredBanner" class="bt-wired-banner disconnected">当前有线串口：未连接（无法自动识别串口设备对应的蓝牙，请人工确认要连接的终端）</p>
+        <div class="toolbar">
+          <button id="btBleConnectBtn" type="button" class="primary">直接连接蓝牙设备</button>
+          <button id="btBleScanBtn" type="button">多台设备：先扫描区分再连接</button>
+          <button id="btBleReadWiredBtn" type="button" class="ghost" disabled>识别当前串口设备蓝牙名</button>
+          <button id="btBleDisconnectBtn" type="button" disabled>断开蓝牙</button>
+        </div>
+        <p id="btBleScanSummary" class="hint" style="margin:0">只有 1 台设备可直接点【直接连接蓝牙设备】；周围有多台 NTN 设备时，点【多台设备：先扫描区分再连接】查看列表并区分当前串口板。</p>
+        <div id="btBleCandidateListWrap" hidden>
+          <div id="btBleCandidateList" class="bt-candidate-list"></div>
+          <div class="toolbar" style="margin-top:8px">
+            <button id="btBleConnectSelectedBtn" type="button" class="primary" disabled>连接上方勾选的设备</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <label style="min-width:240px;flex:1">选择蓝牙固件包 (.ufw)
+          <input id="btBleFileInput" type="file" accept=".ufw">
+        </label>
+        <label style="min-width:220px;flex:1">选择版本清单 (.json，可选)
+          <input id="btBleManifestInput" type="file" accept=".json,application/json">
+        </label>
+        <button id="btBleStartBtn" type="button" class="warn" disabled>开始升级蓝牙固件</button>
+        <button id="btBleExportEvidenceBtn" type="button" class="ghost">导出验收记录</button>
+      </div>
+
+      <p id="btBleFileSummary" class="hint">尚未选择 .ufw 蓝牙固件文件。</p>
+
+      <div id="btBleRelayBox" class="bt-relay-callout" hidden>
+        <strong id="btBleRelayTitle">单备份升级阶段接力 / 重启核验</strong>
+        <p id="btBleRelayDesc" style="margin:0;font-size:13px"></p>
+        <div class="toolbar">
+          <button id="btBleLoaderContinueBtn" type="button" class="warn" hidden>阶段 2：选择升级引导器 (Loader) 继续写入</button>
+          <button id="btBlePostVerifyBtn" type="button" class="primary" hidden>升级后重连核验新版本</button>
+        </div>
+      </div>
+
+      <div class="ntn-progress">
+        <strong>BLE 固件传输进度</strong>
+        <progress id="btBleProgress" max="100" value="0"></progress>
+        <p id="btBleStatus" role="status">等待选择 BLE 蓝牙芯片或导入 .ufw 固件。</p>
+      </div>
+    </section>
+
+    <section class="panel span-2">
+      <div class="panel-title">
+        <div><span class="step">B2</span><h2>经典蓝牙 SPP 终端业务连接</h2></div>
+        <div class="bt-status-strip">
+          <span id="btSppBadge" class="bt-pill">业务蓝牙未连接</span>
+        </div>
+      </div>
+      <p class="hint"><strong>重要：</strong>浏览器无法直接搜索未配对的经典蓝牙。请先在 Windows「设置 → 蓝牙和其他设备」中完成目标终端（如 NTN-Terminal-&lt;IMEI&gt;）的<strong>配对</strong>，再点击下方按钮连接。若标准模式弹窗显示“找不到任何兼容设备”，请确认已在 Windows 完成配对，或改用【兼容模式：系统蓝牙传出 COM 口】/ Edge / Chrome 浏览器。</p>
+      <div class="toolbar">
+        <button id="btSppConnectBtn" type="button" class="primary">连接已配对蓝牙终端 (标准 SPP)</button>
+        <button id="btSppCompatBtn" type="button" class="ghost">兼容模式：系统蓝牙传出 COM 口</button>
+        <button id="btSppCancelBtn" type="button" disabled>取消握手</button>
+        <button id="btSppDisconnectBtn" type="button" disabled>断开业务蓝牙</button>
+      </div>
+      <p id="btSppMessage" class="connection-message info" role="status">未连接经典蓝牙 SPP。连接握手机制为只读查询 AT+MCUVER?（总预算 3 秒分阶段超时保护）。</p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title">
+        <div><span class="step">B3</span><h2>终端版本、状态与终端设备自检</h2></div>
+      </div>
+      <div class="toolbar">
+        <button id="btVerQueryBtn" type="button" disabled>查询 MCU 版本</button>
+        <button id="btStatQueryBtn" type="button" disabled>查询运行状态</button>
+        <button id="btSelfTestBtn" type="button" disabled>运行终端设备自检</button>
+      </div>
+      <div class="telemetry-grid">
+        <article><span>MCU 固件版本</span><strong id="btMcuFwVal">—</strong></article>
+        <article><span>硬件 / Build</span><strong id="btMcuBuildVal">—</strong></article>
+        <article><span>运行模式 / 队列</span><strong id="btRuntimeStatVal">—</strong></article>
+      </div>
+      <div class="query-result">
+        <h3>终端设备自检（范围同手机 App）</h3>
+        <p id="btSelfTestResult" class="bt-pre-box">尚未执行终端自检</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title">
+        <div><span class="step">B4</span><h2>蓝牙名称与终端身份</h2></div>
+      </div>
+      <p id="btNameStateVal" class="hint">连接业务蓝牙后自动读取名称与身份</p>
+      <pre id="btNameDetailVal" class="bt-pre-box">—</pre>
+      <div class="toolbar" style="margin-top:12px">
+        <label style="flex:1;min-width:180px">手动蓝牙名称 (1–31位字母/数字/_/-)
+          <input id="btNameInput" type="text" maxlength="31" placeholder="NTN-SiteA-01">
+        </label>
+        <button id="btNameSetBtn" type="button" disabled>保存手动名称</button>
+      </div>
+      <div class="toolbar" style="margin-top:10px">
+        <button id="btNameQueryBtn" type="button" disabled>查询名称与身份</button>
+        <button id="btNameAutoBtn" type="button" disabled>恢复自动命名</button>
+        <button id="btNameRefreshBtn" type="button" disabled>刷新模组身份</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title">
+        <div><span class="step">B5</span><h2>终端 GNSS 定位与 UTC 授时</h2></div>
+      </div>
+      <div class="toolbar">
+        <button id="btGnssQueryBtn" type="button" disabled>刷新定位与时间</button>
+        <button id="btTimeQueryBtn" type="button" disabled>仅查 UTC 时间</button>
+        <label class="inline-check"><input id="btGnssAutoCheck" type="checkbox" disabled>每 5 秒自动刷新定位</label>
+      </div>
+      <div class="telemetry-grid">
+        <article><span>定位状态</span><strong id="btGnssStatusVal">蓝牙未连接</strong></article>
+        <article><span>纬度 / 经度</span><strong id="btGnssCoordVal">—</strong></article>
+        <article><span>卫星数 / 定位质量</span><strong id="btGnssSatsVal">—</strong></article>
+        <article><span>星座配置</span><strong id="btGnssConstelVal">—</strong></article>
+        <article><span>海拔 / 地面速度</span><strong id="btGnssMotionVal">—</strong></article>
+        <article><span>UTC 时间</span><strong id="btGnssUtcVal">—</strong></article>
+        <article><span>数据龄期 (GNSS / UTC)</span><strong id="btGnssAgeVal">—</strong></article>
+        <article><span>最近刷新时刻</span><strong id="btGnssUpdatedVal">—</strong></article>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title">
+        <div><span class="step">B6</span><h2>NTN 卫星入网与 SIM 状态</h2></div>
+      </div>
+      <div class="toolbar">
+        <button id="btNetQueryBtn" type="button" disabled>查询 NTN 入网</button>
+        <button id="btSimQueryBtn" type="button" disabled>查询 SIM 状态</button>
+        <label class="inline-check"><input id="btNetAutoCheck" type="checkbox" disabled>网络状态每 5 秒自动刷新</label>
+      </div>
+      <p class="hint">通过 CTRL2 NTN 通道发送只读 AT+CEREG? / AT+CPIN?（支持模式 0 与模式 1，单事务超时 65 秒）。</p>
+      <div class="telemetry-grid">
+        <article><span>NTN 注册状态</span><strong id="btNetStatusVal">网络状态未知</strong></article>
+        <article><span>SIM 卡状态</span><strong id="btSimStatusVal">SIM状态未知</strong></article>
+      </div>
+    </section>
+
+    <section class="panel span-2">
+      <div class="panel-title">
+        <div><span class="step">B7</span><h2>终端参数设置（顺序写入并逐项回读核验）</h2></div>
+        <span id="btSettingsStatusVal" class="muted">未连接</span>
+      </div>
+      <p id="btSettingsSummaryVal" class="connection-message info">尚未读取终端设置（蓝牙通道在模式 1 连续串口采集中亦可免 +++ 静默读写配置）。</p>
+      <p id="btSettingsVolatileBanner" class="bt-volatile-banner" hidden>注意：设备报告当前配置仅在 RAM 临时生效（persisted=false），断电重启后将恢复为 Flash 保存值！</p>
+
+      <div class="config-grid" style="margin-top:14px">
+        <div class="config-card">
+          <h3>工作模式 (AT+MCUMODE)</h3>
+          <div class="bt-mode-switch">
+            <button id="btMode0Btn" type="button" class="bt-mode-btn" disabled>模式 0 · AT 透传</button>
+            <button id="btMode1Btn" type="button" class="bt-mode-btn" disabled>模式 1 · 数据终端</button>
+          </div>
+          <p id="btModeDetailVal" class="hint">运行生效 (effective): — · 掉电保存 (saved): — · 持久化 (persisted): —</p>
+        </div>
+
+        <div class="config-card">
+          <h3>UDP 目标服务器 (HOST &amp; PORT)</h3>
+          <label>域名或 IPv4 地址
+            <input id="btHostInput" type="text" placeholder="example.com">
+          </label>
+          <div class="two-cols">
+            <label>远端端口 (1–65535)
+              <input id="btRemotePortInput" type="number" min="1" max="65535" placeholder="8000">
+            </label>
+            <label>本地端口 (0=自动)
+              <input id="btLocalPortInput" type="number" min="0" max="65535" value="0">
+            </label>
+          </div>
+          <div class="toolbar">
+            <button id="btSettingsReadBtn" type="button" disabled>读取终端设置</button>
+            <button id="btSettingsSaveBtn" type="button" class="primary" disabled>保存并回读核验</button>
+          </div>
+        </div>
+
+        <div class="config-card">
+          <h3>有线 RS232 串口波特率</h3>
+          <p id="btRs232CurrentVal" class="hint">当前 RS232 波特率：未知</p>
+          <label>目标波特率 (8N1)
+            <select id="btBaudSelect">
+              <option value="9600">9600</option>
+              <option value="19200">19200</option>
+              <option value="38400">38400</option>
+              <option value="57600">57600</option>
+              <option value="115200" selected>115200</option>
+            </select>
+          </label>
+          <button id="btBaudSetBtn" type="button" disabled>写入 RS232 波特率</button>
+          <p id="btBaudWriteNotice" class="hint" hidden></p>
+        </div>
+      </div>
+    </section>
+
+    <div class="terminal-log-grid span-2">
+      <section class="panel">
+        <div class="panel-title">
+          <div><span class="step">B8</span><h2>双目标手工 AT 调试 (CTRL2)</h2></div>
+        </div>
+        <label>MCU 本地命令 (TYPE=0x01 · 如 AT+MCUCAP? / AT+MCUAPN?)
+          <input id="btLocalAtInput" type="text" placeholder="AT+MCUVER?">
+        </label>
+        <div class="toolbar" style="margin:8px 0 8px">
+          <button id="btSendLocalBtn" type="button" class="primary" disabled>发送至 MCU</button>
+        </div>
+        <pre id="btLocalReplyBox" class="bt-pre-box" style="margin-bottom:14px">等待发送 MCU 本地指令…</pre>
+
+        <label>NTN 模组原始 AT 命令 (TYPE=0x03 · 如 ATI / AT+CGMR / AT+CSQ)
+          <input id="btNtnAtInput" type="text" placeholder="ATI">
+        </label>
+        <div class="toolbar" style="margin-top:8px">
+          <button id="btSendNtnBtn" type="button" disabled>发送至 NTN 模组</button>
+        </div>
+        <pre id="btNtnReplyBox" class="bt-pre-box">等待发送 NTN 模组指令…</pre>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">
+          <div><span class="step">B9</span><h2>蓝牙协议帧与事件日志</h2></div>
+          <div class="toolbar compact">
+            <button id="btClearLogBtn" type="button" class="ghost">清空</button>
+          </div>
+        </div>
+        <pre id="btCtrl2Log">等待蓝牙连接…\n</pre>
+      </section>
+    </div>
+  `;
+}
+
+export class BluetoothPageController {
+  constructor({
+    doc = typeof document !== "undefined" ? document : null,
+    win = typeof window !== "undefined" ? window : null,
+    sppClient,
+    bleOta,
+    isWiredBusy = () => false,
+    queryWiredBtContext = null,
+    onViewSwitch = () => {},
+    confirmDialog,
+    alertDialog
+  } = {}) {
+    this.doc = doc;
+    this.win = win;
+    this.isWiredBusy = isWiredBusy;
+    this.queryWiredBtContext = queryWiredBtContext;
+    this.onViewSwitch = onViewSwitch;
+    this.confirmDialog = confirmDialog ?? (msg => (this.win?.confirm ? this.win.confirm(msg) : false));
+    this.alertDialog = alertDialog ?? (msg => this.win?.alert?.(msg));
+
+    this.currentSppMac = "";
+    this.handoffSppSnapshot = null;
+    this.uiFileImportSeq = 0;
+    this.wiredSerialContext = {
+      connected: false,
+      portLabel: "",
+      baudRate: 0,
+      appliedName: "",
+      desiredName: "",
+      btState: "",
+      mac: "",
+      terminalSn: "",
+      modemSn: "",
+      imei: "",
+      updatedAt: ""
+    };
+    this.bleScanCandidates = [];
+    this.bleSelectionEval = null;
+    this.selectedCandidateKey = "";
+    this.confirmedTargetSelection = null;
+    this.scanningBle = false;
+
+    this.spp = sppClient ?? new BtSppClient({
+      assertNoExternalConflict: action => this.guardNoWiredConflict(action)
+    });
+    this.ble = bleOta ?? new BtBleOtaController({
+      assertNoExternalConflict: action => this.guardNoWiredConflict(action),
+      beforeBleSession: async () => {
+        if (this.spp.isConnected() || this.spp.handshaking) {
+          if (this.spp.isConnected() && this.currentSppMac) {
+            this.handoffSppSnapshot = Object.freeze({
+              mac: this.currentSppMac,
+              fromEpoch: this.spp.epoch,
+              capturedAt: new Date().toISOString()
+            });
+          }
+          this.appendBtLog("BLE OTA 启动前自动排空并断开经典蓝牙 SPP 业务连接");
+          await this.spp.drainAndDisconnect("ble_ota_preempt");
+        }
+      }
+    });
+
+    this.visible = false;
+    this.externalExclusive = false;
+    this.confirmingAction = false;
+    this.settingsBusy = false;
+    this.modemBusy = false;
+    this.gnssBusy = false;
+    this.selfTestBusy = false;
+    this.lastGnssRefreshMs = 0;
+    this.lastModemQueryMs = 0;
+    this.lastNameQueryMs = 0;
+    this.namePollActive = false;
+    this.gnssReading = null;
+    this.timeReading = null;
+    this.gnssFailed = false;
+    this.timeFailed = false;
+    this.gnssUpdatedWallMs = 0;
+    this.tickTimer = null;
+  }
+
+  byId(id) {
+    return this.doc?.getElementById(id) ?? null;
+  }
+
+  isBleSessionBusy() {
+    if (typeof this.ble?.isSessionActive === "function") {
+      return Boolean(this.ble.isSessionActive());
+    }
+    return Boolean(
+      this.ble?.updating ||
+      this.ble?.phase === "connecting" ||
+      this.ble?.phase === "authenticating" ||
+      this.ble?.phase === "awaiting_loader_gesture" ||
+      this.ble?.phase === "awaiting_post_reboot_verify"
+    );
+  }
+
+  isBusy() {
+    return Boolean(
+      this.isBleSessionBusy() ||
+      this.spp.isBusy() ||
+      this.confirmingAction ||
+      this.settingsBusy ||
+      this.modemBusy ||
+      this.gnssBusy ||
+      this.selfTestBusy
+    );
+  }
+
+  getExpectedBleTargetMac() {
+    const selection = this.confirmedTargetSelection;
+    if (selection?.deviceId && selection.deviceId === this.ble.deviceInfo?.deviceId) {
+      return "";
+    }
+    return this.currentSppMac || this.handoffSppSnapshot?.mac || "";
+  }
+
+  mount() {
+    if (!this.doc) return this;
+    const container = this.byId("bluetoothConsoleView");
+    if (!container) return this;
+
+    if (!this.doc.getElementById("btPageStylesheet")) {
+      const link = this.doc.createElement?.("link");
+      if (link && this.doc.head?.appendChild) {
+        link.id = "btPageStylesheet";
+        link.rel = "stylesheet";
+        link.href = "./src/bt-page.css";
+        this.doc.head.appendChild(link);
+      }
+    }
+
+    container.innerHTML = buildBluetoothConsoleMarkup();
+    const originEl = this.byId("viewOriginHint");
+    if (originEl && this.win?.location?.origin) {
+      originEl.textContent = `当前安全源: ${this.win.location.origin}（端口变更后需重新授权浏览器设备）`;
+    }
+
+    this.bindViewTabs();
+    this.bindBleEvents();
+    this.bindSppEvents();
+    this.renderBleDiscoveryPanel();
+    this.syncControls();
+    return this;
+  }
+
+  bindViewTabs() {
+    const wiredTab = this.byId("tabWiredConsoleBtn");
+    const btTab = this.byId("tabBluetoothConsoleBtn");
+    wiredTab?.addEventListener("click", () => this.switchView(false));
+    btTab?.addEventListener("click", () => this.switchView(true));
+  }
+
+  switchView(showBluetooth) {
+    if (this.externalExclusive) return;
+    this.visible = Boolean(showBluetooth);
+    const mainView = this.byId("mainConsoleView");
+    const btView = this.byId("bluetoothConsoleView");
+    const wiredTab = this.byId("tabWiredConsoleBtn");
+    const btTab = this.byId("tabBluetoothConsoleBtn");
+
+    if (mainView) mainView.hidden = this.visible;
+    if (btView) btView.hidden = !this.visible;
+    if (wiredTab) {
+      wiredTab.classList.toggle("active", !this.visible);
+      wiredTab.setAttribute?.("aria-selected", String(!this.visible));
+    }
+    if (btTab) {
+      btTab.classList.toggle("active", this.visible);
+      btTab.setAttribute?.("aria-selected", String(this.visible));
+    }
+
+    if (this.visible) {
+      this.startBackgroundTick();
+    } else {
+      this.stopBackgroundTick();
+    }
+    this.onViewSwitch(!this.visible);
+    this.renderGnss();
+  }
+
+  setExternalExclusive(exclusive) {
+    this.externalExclusive = Boolean(exclusive);
+    const nav = this.byId("consoleViewNav");
+    const btView = this.byId("bluetoothConsoleView");
+    if (this.externalExclusive) {
+      this.visible = false;
+      this.stopBackgroundTick();
+      if (nav) nav.hidden = true;
+      if (btView) btView.hidden = true;
+    } else if (nav) {
+      nav.hidden = false;
+      this.switchView(false);
+    }
+  }
+
+  startBackgroundTick() {
+    if (this.tickTimer) return;
+    this.tickTimer = setInterval(() => this.onTick(), 1000);
+  }
+
+  stopBackgroundTick() {
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+  }
+
+  onTick() {
+    if (!this.visible || this.externalExclusive || this.doc?.hidden) return;
+    const now = Date.now();
+
+    if (this.spp.isConnected() && !this.isBleSessionBusy() && !this.isWiredBusy()) {
+      if (
+        this.byId("btGnssAutoCheck")?.checked &&
+        !this.gnssBusy &&
+        !this.spp.pendingLocal &&
+        !this.settingsBusy &&
+        !this.selfTestBusy &&
+        now - this.lastGnssRefreshMs >= 5000
+      ) {
+        void this.refreshGnssAndTime();
+      }
+
+      if (
+        this.namePollActive &&
+        !this.spp.pendingLocal &&
+        !this.settingsBusy &&
+        !this.selfTestBusy &&
+        now - this.lastNameQueryMs >= 2000
+      ) {
+        void this.queryBtNameOnly();
+      }
+
+      const idleForModem = !this.modemBusy && !this.spp.pendingNtn && !this.settingsBusy && !this.isBleSessionBusy();
+      if (
+        shouldRefreshModem({
+          enabled: Boolean(this.byId("btNetAutoCheck")?.checked),
+          connected: this.spp.isConnected(),
+          foreground: !this.doc?.hidden,
+          pageVisible: this.visible,
+          idle: idleForModem,
+          nowMs: now,
+          lastQueryMs: this.lastModemQueryMs
+        })
+      ) {
+        void this.queryModemStatus(false);
+      }
+    }
+
+    this.renderGnss(now);
+  }
+
+  appendBtLog(text) {
+    const logEl = this.byId("btCtrl2Log");
+    if (!logEl) return;
+    logEl.textContent += `[${formatClock()}]  ${text}\n`;
+    if (logEl.textContent.length > 100000) {
+      logEl.textContent = logEl.textContent.slice(-80000);
+    }
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  setWiredSerialContext(ctx = null) {
+    const previous = this.wiredSerialContext;
+    const connected = Boolean(ctx?.connected);
+    this.wiredSerialContext = {
+      connected,
+      portLabel: connected ? String(ctx?.portLabel ?? "").trim() : "",
+      baudRate: connected ? Number(ctx?.baudRate) || 0 : 0,
+      appliedName: connected ? String(ctx?.appliedName ?? "").trim() : "",
+      desiredName: connected ? String(ctx?.desiredName ?? "").trim() : "",
+      btState: connected ? String(ctx?.btState ?? "").trim() : "",
+      mac: connected ? normalizeMac(ctx?.mac) : "",
+      terminalSn: connected ? String(ctx?.terminalSn ?? "").trim() : "",
+      modemSn: connected ? String(ctx?.modemSn ?? "").trim() : "",
+      imei: connected ? String(ctx?.imei ?? "").trim() : "",
+      updatedAt: connected ? String(ctx?.updatedAt ?? "").trim() : ""
+    };
+
+    if (this.bleScanCandidates.length > 0) {
+      const evalRes = evaluateBleCandidateSelection({
+        wiredSerial: this.wiredSerialContext,
+        candidates: this.bleScanCandidates
+      });
+      this.bleSelectionEval = evalRes;
+      this.bleScanCandidates = evalRes.annotatedCandidates;
+      const wiredChanged = previous.connected !== connected ||
+        previous.mac !== this.wiredSerialContext.mac ||
+        previous.appliedName !== this.wiredSerialContext.appliedName;
+      if (wiredChanged || !this.bleScanCandidates.some(c => c.candidateKey === this.selectedCandidateKey)) {
+        this.selectedCandidateKey = "";
+      }
+    } else if (!connected && this.bleSelectionEval?.reason === "single_wired_match") {
+      this.bleSelectionEval = null;
+    }
+
+    this.renderBleDiscoveryPanel();
+    this.syncControls();
+  }
+
+  getWiredBluetoothDisplayName() {
+    if (!this.wiredSerialContext?.connected) return "";
+    return this.wiredSerialContext.appliedName;
+  }
+
+  renderBleDiscoveryPanel() {
+    const banner = this.byId("btBleWiredBanner");
+    const summaryEl = this.byId("btBleScanSummary");
+    const wrap = this.byId("btBleCandidateListWrap");
+    const listEl = this.byId("btBleCandidateList");
+    const w = this.wiredSerialContext;
+    const wiredName = this.getWiredBluetoothDisplayName();
+
+    if (banner) {
+      if (!w.connected) {
+        banner.textContent = "电脑连接设备的蓝牙：未连接有线串口（无法自动识别当前串口设备，请人工确认要连接的蓝牙）";
+        banner.className = "bt-wired-banner disconnected";
+      } else if (wiredName || w.mac) {
+        const parts = [];
+        if (wiredName) parts.push(`${wiredName}`);
+        if (w.desiredName && w.desiredName !== wiredName) parts.push(`配置名：${w.desiredName}`);
+        if (w.mac) parts.push(`MAC：${w.mac}`);
+        if (w.terminalSn) parts.push(`SN：${w.terminalSn}`);
+        banner.textContent = `★ 电脑连接设备的蓝牙：${parts.join(" · ")}`;
+        banner.className = "bt-wired-banner connected";
+      } else {
+        banner.textContent = `已连接有线串口（${w.portLabel || "COM口"}），尚未读到该设备的蓝牙名 — 请点击【识别当前串口设备蓝牙名】或扫描。`;
+        banner.className = "bt-wired-banner";
+      }
+    }
+
+    if (summaryEl) {
+      if (this.bleSelectionEval?.message) {
+        summaryEl.textContent = this.bleSelectionEval.message;
+      } else if (!w.connected) {
+        summaryEl.textContent = "未连接有线串口。请扫描附近 NTN 蓝牙，或使用浏览器选择器人工选板。";
+      } else {
+        summaryEl.textContent = wiredName
+          ? `当前串口设备蓝牙为【${wiredName}】。扫描后可确认该设备，也可另选其他 NTN。`
+          : "已连接有线串口，点击【读取当前串口设备蓝牙名】或直接扫描附近 NTN 蓝牙。";
+      }
+    }
+
+    if (wrap) {
+      wrap.hidden = this.bleScanCandidates.length === 0;
+    }
+
+    if (listEl) {
+      if (this.bleScanCandidates.length === 0) {
+        listEl.innerHTML = "";
+      } else {
+        listEl.innerHTML = this.bleScanCandidates.map(cand => {
+          const checked = cand.candidateKey === this.selectedCandidateKey;
+          const tagClass = cand.isWiredMatch
+            ? "bt-candidate-tag wired"
+            : (w.connected ? "bt-candidate-tag other" : "bt-candidate-tag");
+          const authenticated = this.ble.getAuthenticatedCandidate?.(cand.mac);
+          const verifiedName = authenticated?.deviceName || cand.authenticatedName || "";
+          const fullTitle = (cand.isWiredMatch && wiredName) || cand.classicName ||
+            cand.advertisedName || verifiedName || cand.name;
+          const nameSource = cand.isWiredMatch && wiredName ? "名称来自串口回读"
+            : cand.classicName ? "名称来自 Windows 蓝牙"
+            : cand.advertisedName ? "名称来自 BLE 广播"
+            : verifiedName ? "名称来自已认证的浏览器设备" : "";
+          const details = [
+            cand.mac ? `MAC: ${cand.mac}` : "MAC: 浏览器未暴露",
+            cand.rssi !== null && cand.rssi !== undefined ? `信号: ${cand.rssi} dBm` : "",
+            cand.hasBleAdv ? "本次收到 BLE 广播" : "本次未收到 BLE 广播",
+            nameSource,
+            authenticated ? "当前已认证连接" : (cand.browserAuthorized ? "浏览器已有授权" : "需要浏览器确认")
+          ].filter(Boolean).join(" · ");
+          const roleText = cand.isWiredMatch
+            ? `★ 电脑连接设备的蓝牙（${wiredName || cand.mac}）`
+            : (w.connected ? "其他Ntn蓝牙" : cand.roleLabel);
+          return `
+            <label class="bt-candidate-item ${cand.isWiredMatch ? "wired-match" : ""} ${checked ? "selected" : ""}" data-key="${escapeHtml(cand.candidateKey)}">
+              <span class="bt-candidate-main">
+                <input type="radio" name="btBleCandidate" value="${escapeHtml(cand.candidateKey)}" ${checked ? "checked" : ""}>
+                <span class="bt-candidate-meta">
+                  <strong>${escapeHtml(fullTitle)}</strong>
+                  <span>${escapeHtml(details)}</span>
+                </span>
+              </span>
+              <span class="${tagClass}">${escapeHtml(roleText)}</span>
+            </label>
+          `;
+        }).join("");
+      }
+    }
+  }
+
+  selectCandidateKey(candidateKey) {
+    this.selectedCandidateKey = String(candidateKey ?? "");
+    this.renderBleDiscoveryPanel();
+    this.syncControls();
+  }
+
+  async scanAndMatchNearbyBle() {
+    this.guardNoWiredConflict("扫描附近 NTN 蓝牙");
+    if (this.isBleSessionBusy()) {
+      throw new Error("蓝牙 BLE 升级会话进行中，暂不可重新扫描");
+    }
+    if (this.scanningBle) {
+      throw new Error("正在扫描附近 NTN 蓝牙，请稍候");
+    }
+    this.scanningBle = true;
+    const summaryEl = this.byId("btBleScanSummary");
+    if (summaryEl) summaryEl.textContent = "正在扫描附近 NTN 蓝牙设备并与当前串口核对…";
+    this.syncControls();
+
+    try {
+      if (
+        this.wiredSerialContext.connected &&
+        typeof this.queryWiredBtContext === "function"
+      ) {
+        try {
+          await this.queryWiredBtContext();
+        } catch (error) {
+          this.appendBtLog(`本轮串口蓝牙身份读取失败：${error.message}`);
+        }
+      }
+
+      const scanRes = await this.ble.scanNearbyBleDevices();
+      const evalRes = evaluateBleCandidateSelection({
+        wiredSerial: this.wiredSerialContext,
+        candidates: scanRes.devices
+      });
+      this.bleSelectionEval = evalRes;
+      this.bleScanCandidates = evalRes.annotatedCandidates;
+
+      this.selectedCandidateKey = evalRes.canAutoSelect ? evalRes.matchedCandidate.candidateKey : "";
+
+      this.appendBtLog(
+        `[BLE-SCAN] count=${evalRes.annotatedCandidates.length} reason=${evalRes.reason} wired=${this.getWiredBluetoothDisplayName() || "无"}`
+      );
+      this.renderBleDiscoveryPanel();
+      this.syncControls();
+
+      if (!scanRes.hostSupported && summaryEl) {
+        summaryEl.textContent += " 本机扫描服务不可用，可通过上方浏览器选择器手动选板。";
+      }
+      return evalRes;
+    } finally {
+      this.scanningBle = false;
+      this.syncControls();
+    }
+  }
+
+  buildPostRebootReadbackConfirmer() {
+    return async ({ deviceName, versionDisplay, readbackEdr, readbackBle, firmwareName }) => this.confirmDialog(
+      `【无基准地址恢复后回读隔离核对】\n\n` +
+      `本轮起始于无有效蓝牙地址的引导器，当前回读设备：\n` +
+      `• 设备名称：${deviceName}\n` +
+      `• 回读版本：v${versionDisplay}\n` +
+      `• 回读地址：EDR=${readbackEdr || "空"} / BLE=${readbackBle || "空"}\n` +
+      `• 本轮文件：${firmwareName}\n\n` +
+      `请确认从写入开始直至本次回读选择器全程仅此唯一样机供电且无其他邻板误选（注意：因无同板机器地址证明，此结果仍将保留为“待人工核验”，不会自动标为通过）。`
+    );
+  }
+
+  async connectSelectedCandidate(candidateKey = this.selectedCandidateKey) {
+    this.guardNoWiredConflict("连接选定 NTN 蓝牙");
+    const targetKey = String(candidateKey ?? "").trim();
+    const cand = this.bleScanCandidates.find(c => c.candidateKey === targetKey);
+    if (!cand) {
+      throw new Error("请先在扫描列表中选中一台要连接的 NTN 蓝牙设备");
+    }
+    const wiredName = this.getWiredBluetoothDisplayName();
+    const isOther = cand.roleTag === "other_ntn";
+    const isPostVerify = this.ble.phase === "awaiting_post_reboot_verify" && Boolean(this.ble.activeRound?.sdkCompleted);
+    this.confirmedTargetSelection = null;
+    const info = await this.ble.selectAndConnect({
+      candidate: cand,
+      forPostRebootVerify: isPostVerify,
+      confirmAmbiguousReadback: isPostVerify ? this.buildPostRebootReadbackConfirmer() : undefined
+    });
+    if (!info) return info;
+    this.confirmedTargetSelection = Object.freeze({
+      mode: isOther ? "operator_selected_other_ntn" : (cand.isWiredMatch ? "operator_confirmed_wired_match" : "operator_manual"),
+      deviceId: info.deviceId,
+      name: cand.name,
+      classicName: cand.classicName || "",
+      mac: cand.mac || "",
+      isWiredMatch: Boolean(cand.isWiredMatch),
+      isOtherNtnDevice: isOther,
+      wiredDisplayName: wiredName,
+      confirmedAt: new Date().toISOString()
+    });
+    if (isOther) {
+      this.appendBtLog(
+        `操作员选择连接其他 NTN 蓝牙：${cand.name} (${cand.mac || "无MAC"})；串口设备蓝牙【${wiredName || this.wiredSerialContext.mac}】`
+      );
+    } else if (cand.isWiredMatch) {
+      this.appendBtLog(`操作员确认连接当前串口设备的蓝牙：${cand.name} (${cand.mac || "无MAC"})`);
+    }
+    return info;
+  }
+
+  guardNoWiredConflict(actionName) {
+    if (this.isWiredBusy()) {
+      throw new Error(`有线串口配置台当前正在执行升级、查询或维护事务，为避免同终端冲突，请等待其完成后再执行${actionName}`);
+    }
+  }
+
+  renderBleFileSummary(info) {
+    const summaryEl = this.byId("btBleFileSummary");
+    if (!summaryEl) return;
+    if (!info) {
+      summaryEl.textContent = "尚未选择 .ufw 蓝牙固件文件。";
+      return;
+    }
+    if (info.metadataBound && info.approved) {
+      summaryEl.textContent =
+        `已载入批准固件：${info.name} · 大小：${info.size} B · 目标版本：v${info.expectedVersion || "清单绑定"} ` +
+        `· 产品：${info.product} · 来源：${info.metadataSource} · SHA-256：${info.sha256}`;
+    } else if (info.metadataBound) {
+      summaryEl.textContent =
+        `文件已载入（本地清单声明）：${info.name} · 大小：${info.size} B · 声明目标版本：v${info.expectedVersion || "未知"} ` +
+        `· SHA-256：${info.sha256}（仅用于核对版本声明，非受控批准渠道）`;
+    } else {
+      summaryEl.textContent =
+        `文件已载入：${info.name} · 大小：${info.size} B · SHA-256：${info.sha256}（未绑定发布清单目标版本，升级后无法仅凭本地文件名自动判定版本通过）`;
+    }
+  }
+
+  promptLoaderIsolationConfirmation({
+    entryMode,
+    loaderName,
+    expectedMac,
+    candidateEdr,
+    candidateBle,
+    missingFields = [],
+    firmwareName = "",
+    firmwareSha256 = ""
+  }) {
+    const modeNote = entryMode === "direct_loader_recovery"
+      ? "直接连接单备份恢复引导器启动恢复"
+      : "单备份阶段 2 连接恢复引导器接力";
+    return this.confirmDialog(
+      `【防串板物理隔离确认 · ${modeNote}】\n\n` +
+      `恢复引导器 "${loaderName}" 当前无法通过同类或实测映射地址唯一关联到原目标：\n` +
+      `• 期望目标标识：${expectedMac || "无升级前基准 (刷新后直连恢复)"}\n` +
+      `• 引导器上报标识：EDR=${candidateEdr || "空"} / BLE=${candidateBle || "空"}\n` +
+      `• 缺失标识项：${missingFields.join(", ") || "无同类地址"}\n` +
+      `• 待写入固件包：${firmwareName || "—"} (${firmwareSha256 ? `${firmwareSha256.slice(0, 16)}…` : "—"})\n\n` +
+      `请确认：① 现场周围所有其他同型号终端均已断电隔离，仅保留此唯一待恢复样机供电；② 所选 .ufw 固件包与该样机硬件型号完全配套。\n是否确认继续写入固件？`
+    );
+  }
+
+  bindBleEvents() {
+    this.ble.addEventListener("state", event => {
+      const st = event.detail;
+      const statusEl = this.byId("btBleStatus");
+      if (statusEl && st.message) statusEl.textContent = st.message;
+      const progEl = this.byId("btBleProgress");
+      if (progEl && typeof st.progress === "number") progEl.value = st.progress;
+
+      const isVerifyFail = typeof st.phase === "string" && st.phase.startsWith("verify_");
+
+      const badge = this.byId("btBleBadge");
+      if (badge) {
+        if (st.phase === "verified_complete") {
+          badge.textContent = `BLE 升级已验证 (v${st.verification?.newDisplayVersion ?? st.verification?.newVersion ?? ""})`;
+          badge.className = "bt-pill ok";
+        } else if (st.phase === "verified_unapproved_source") {
+          badge.textContent = `版本吻合·发布来源待确认 (v${st.verification?.newDisplayVersion ?? st.verification?.newVersion ?? ""})`;
+          badge.className = "bt-pill warn";
+        } else if (st.phase === "verified_same_version_reflash") {
+          badge.textContent = `同版本重刷已回读 (v${st.verification?.newDisplayVersion ?? st.verification?.newVersion ?? ""})`;
+          badge.className = "bt-pill warn";
+        } else if (st.phase === "pending_manual_target_verification") {
+          badge.textContent = "待人工核验目标身份";
+          badge.className = "bt-pill warn";
+        } else if (isVerifyFail) {
+          badge.textContent = "升级后回读核验未通过";
+          badge.className = "bt-pill error";
+        } else if (st.updating || st.phase === "awaiting_loader_gesture") {
+          badge.textContent = st.phase === "awaiting_loader_gesture" ? "等待连接 Loader (阶段2)" : "BLE 固件升级中";
+          badge.className = "bt-pill warn";
+        } else if (st.phase === "awaiting_post_reboot_verify") {
+          badge.textContent = "待重连核验新版本";
+          badge.className = "bt-pill warn";
+        } else if (st.ready) {
+          badge.textContent = st.isMandatoryLoader
+            ? "恢复引导器 (Loader) 已就绪"
+            : `BLE 已认证 (${st.deviceInfo?.displayVersion ?? st.deviceInfo?.versionName ?? "未知"})`;
+          badge.className = st.isMandatoryLoader ? "bt-pill warn" : "bt-pill ok";
+        } else if (st.phase === "error" || st.phase === "interrupted_recovery") {
+          badge.textContent = "BLE 升级异常/待恢复";
+          badge.className = "bt-pill error";
+        } else {
+          badge.textContent = "BLE 未连接";
+          badge.className = "bt-pill";
+        }
+      }
+
+      const authCard = this.byId("btMileAuthCard");
+      const authVal = this.byId("btMileAuthVal");
+      if (authVal) {
+        if (
+          st.authVerified ||
+          st.phase === "verified_complete" ||
+          st.phase === "verified_unapproved_source" ||
+          st.phase === "verified_same_version_reflash" ||
+          st.phase === "pending_manual_target_verification"
+        ) {
+          authCard?.classList.add("done");
+          authVal.textContent = "✓ RCSP 设备双向认证通过";
+        } else if (st.phase === "idle" || (st.phase === "error" && !st.authVerified && !st.deviceInfo)) {
+          authCard?.classList.remove("done");
+          authVal.textContent = "待连接验证";
+        }
+      }
+
+      const modeCard = this.byId("btMileModeCard");
+      const modeVal = this.byId("btMileModeVal");
+      if (modeVal) {
+        if (st.deviceInfo) {
+          modeCard?.classList.add("done");
+          const macNote = st.deviceInfo.edrAddr
+            ? ` · EDR ${st.deviceInfo.edrAddr}`
+            : (st.deviceInfo.bleAddr ? ` · BLE ${st.deviceInfo.bleAddr}` : "");
+          modeVal.textContent = st.deviceInfo.isMandatoryUpgrade
+            ? `单备份恢复引导器 (Mandatory Loader)${macNote}`
+            : `正常应用态 ${st.deviceInfo.versionKnown ? `v${st.deviceInfo.displayVersion}` : "未知版本"}${macNote}`;
+        } else if (st.phase === "idle" || st.phase === "error") {
+          modeCard?.classList.remove("done");
+          modeVal.textContent = "—";
+        }
+      }
+
+      const verCard = this.byId("btMileVerifyCard");
+      const verVal = this.byId("btMileVerifyVal");
+      if (verVal) {
+        if (st.phase === "verified_complete" && st.verification) {
+          verCard?.classList.add("done");
+          const macLabel = st.verification.edrAddr || st.verification.bleAddr || "地址未上报";
+          verVal.textContent = `✓ 已回读新版本 v${st.verification.newDisplayVersion || st.verification.newVersion} (${macLabel})`;
+        } else if (st.phase === "verified_unapproved_source" && st.verification) {
+          verCard?.classList.remove("done");
+          const macLabel = st.verification.edrAddr || st.verification.bleAddr || "地址未上报";
+          verVal.textContent = `⚠ 身份与声明版本 v${st.verification.newDisplayVersion || st.verification.newVersion} 已核验 (${macLabel})，发布来源待确认（实验记录）`;
+        } else if (st.phase === "verified_same_version_reflash" && st.verification) {
+          verCard?.classList.remove("done");
+          const macLabel = st.verification.edrAddr || st.verification.bleAddr || "地址未上报";
+          verVal.textContent = `⚠ 同版本重刷 v${st.verification.newDisplayVersion || st.verification.newVersion} (${macLabel})`;
+        } else if (st.phase === "pending_manual_target_verification" && st.verification) {
+          verCard?.classList.remove("done");
+          const macLabel = st.verification.edrAddr || st.verification.bleAddr || "地址未上报";
+          verVal.textContent = `⚠ 版本 v${st.verification.newDisplayVersion || st.verification.newVersion} 符合预期 (${macLabel})，无同板地址证明，待人工核验`;
+        } else if (isVerifyFail) {
+          verCard?.classList.remove("done");
+          verVal.textContent = `✕ ${st.message || "回读核验未通过"}`;
+        } else if (st.phase === "awaiting_post_reboot_verify") {
+          verCard?.classList.remove("done");
+          verVal.textContent = "等待点击【升级后重连核验新版本】";
+        } else if (st.phase === "file_loaded" || st.phase === "ready" || st.phase === "loader_ready" || st.phase === "idle") {
+          verCard?.classList.remove("done");
+          verVal.textContent = "待升级后核验";
+        }
+      }
+
+      const relayBox = this.byId("btBleRelayBox");
+      const relayDesc = this.byId("btBleRelayDesc");
+      const loaderBtn = this.byId("btBleLoaderContinueBtn");
+      const postBtn = this.byId("btBlePostVerifyBtn");
+      const showLoader = st.phase === "awaiting_loader_gesture";
+      const showPost = st.phase === "awaiting_post_reboot_verify" ||
+        ((isVerifyFail || st.phase === "error") && Boolean(this.ble.activeRound?.sdkCompleted) && !this.ble.activeRound?.verification);
+      if (relayBox) relayBox.hidden = !(showLoader || showPost);
+      if (loaderBtn) loaderBtn.hidden = !showLoader;
+      if (postBtn) postBtn.hidden = !showPost;
+      if (relayDesc && (showLoader || showPost)) {
+        relayDesc.textContent = st.message;
+      }
+
+      if (st.firmware) {
+        this.renderBleFileSummary(st.firmware);
+      }
+
+      if (this.bleScanCandidates.length > 0) this.renderBleDiscoveryPanel();
+      this.syncControls();
+    });
+
+    this.ble.addEventListener("evidence", event => {
+      const ev = event.detail;
+      this.appendBtLog(`[BLE-OTA] ${ev.step} ${JSON.stringify(ev)}`);
+    });
+
+    this.byId("btBleConnectBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("蓝牙芯片连接");
+      this.confirmedTargetSelection = null;
+      const isPostVerify = this.ble.phase === "awaiting_post_reboot_verify" && Boolean(this.ble.activeRound?.sdkCompleted);
+      const info = await this.ble.selectAndConnect({
+        forPostRebootVerify: isPostVerify,
+        confirmAmbiguousReadback: isPostVerify ? this.buildPostRebootReadbackConfirmer() : undefined
+      });
+      if (info) {
+        this.confirmedTargetSelection = Object.freeze({
+          mode: "operator_browser_chooser",
+          deviceId: info.deviceId,
+          name: info.deviceName,
+          mac: info.edrAddr || info.bleAddr || "",
+          wiredDisplayName: this.getWiredBluetoothDisplayName(),
+          confirmedAt: new Date().toISOString()
+        });
+      }
+    }, "btBleStatus"));
+
+    this.byId("btBleScanBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      await this.scanAndMatchNearbyBle();
+    }, "btBleStatus"));
+
+    this.byId("btBleReadWiredBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("读取串口设备蓝牙名称");
+      if (!this.wiredSerialContext.connected || typeof this.queryWiredBtContext !== "function") {
+        throw new Error("当前未连接有线串口，无法读取串口设备蓝牙名称");
+      }
+      await this.queryWiredBtContext();
+    }, "btBleStatus"));
+
+    this.byId("btBleCandidateList")?.addEventListener("change", event => {
+      const targetVal = event?.target?.value;
+      if (targetVal) this.selectCandidateKey(targetVal);
+    });
+
+    this.byId("btBleConnectSelectedBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      await this.connectSelectedCandidate();
+    }, "btBleStatus"));
+
+    this.byId("btBleDisconnectBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      if (this.ble.phase === "awaiting_loader_gesture") {
+        const ok = await this.confirmDialog(
+          "当前蓝牙芯片处于单备份恢复引导器等待阶段，中止本轮会话后芯片仍停留在 Loader 态（后续可重新连接 Loader 恢复）。确认退出当前 BLE 会话？"
+        );
+        if (!ok) return;
+      }
+      this.handoffSppSnapshot = null;
+      await this.ble.disconnectGatt("manual", { keepUpgradeSession: false, preserveRound: false });
+    }, "btBleStatus"));
+
+    const resetFileInputForReselect = event => {
+      if (event?.currentTarget) {
+        event.currentTarget.value = "";
+      }
+    };
+
+    this.byId("btBleFileInput")?.addEventListener("click", resetFileInputForReselect);
+    this.byId("btBleFileInput")?.addEventListener("change", event => this.runUiAction(async () => {
+      const file = event.target?.files?.[0];
+      if (!file) return;
+      const myUiSeq = ++this.uiFileImportSeq;
+      this.syncControls();
+      const info = await this.ble.importFirmwareFile(file.name, () => file.arrayBuffer());
+      if (myUiSeq === this.uiFileImportSeq && info) {
+        this.renderBleFileSummary(info);
+      }
+      this.syncControls();
+    }, "btBleStatus"));
+
+    this.byId("btBleManifestInput")?.addEventListener("click", resetFileInputForReselect);
+    this.byId("btBleManifestInput")?.addEventListener("change", event => this.runUiAction(async () => {
+      const file = event.target?.files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const count = this.ble.registerApprovedManifest(parsed);
+      this.appendBtLog(`已导入本地固件清单 ${file.name}（${count} 条版本声明）`);
+      if (this.ble.firmware) {
+        this.renderBleFileSummary(this.ble.publicFirmwareSummary());
+      }
+    }, "btBleStatus"));
+
+    this.byId("btBleStartBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("蓝牙固件升级");
+      if (!this.ble.canStartUpgrade()) return;
+      const dev = this.ble.deviceInfo;
+      const fw = this.ble.firmware;
+      const confirmedSha256 = fw.sha256;
+      const confirmedDeviceId = dev?.deviceId ?? "";
+      const expectedMac = this.getExpectedBleTargetMac();
+      const targetMacLabel = dev?.edrAddr || expectedMac || (dev?.bleAddr ? `BLE:${dev.bleAddr}` : "待核验");
+      const targetVerNote = fw.metadataBound
+        ? `v${fw.expectedVersion || "清单绑定"} (${fw.product} · ${fw.approved ? "批准渠道" : "本地清单声明"})`
+        : "未绑定发布清单（升级后无法自动判定版本通过）";
+
+      this.confirmingAction = true;
+      this.syncControls();
+      let ok = false;
+      try {
+        ok = Boolean(await this.confirmDialog(
+          `确认开始升级 AC6323A 蓝牙芯片固件？\n\n` +
+          `• 目标设备：${dev?.deviceName ?? "—"} (${targetMacLabel})\n` +
+          `• 当前状态：${dev?.isMandatoryUpgrade ? "恢复引导器 (Loader)" : `v${dev?.displayVersion ?? dev?.versionName ?? "未知"}`}\n` +
+          `• 升级文件：${fw.name} (${fw.size} B)\n` +
+          `• 预期目标版本：${targetVerNote}\n` +
+          `• SHA-256：${fw.sha256}\n\n` +
+          `升级期间请保持终端供电稳定，单备份模式将在阶段 1 完成后提示您点击连接升级引导器。`
+        ));
+      } finally {
+        this.confirmingAction = false;
+        this.syncControls();
+      }
+      if (!ok) return;
+      this.guardNoWiredConflict("蓝牙固件升级");
+      await this.ble.startUpgrade({
+        expectedTargetMac: expectedMac,
+        expectedFirmwareSha256: confirmedSha256,
+        expectedDeviceId: confirmedDeviceId,
+        confirmAmbiguousLoader: ctx => this.promptLoaderIsolationConfirmation(ctx)
+      });
+    }, "btBleStatus"));
+
+    this.byId("btBleLoaderContinueBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("连接蓝牙升级引导器");
+      await this.ble.selectAndConnect({
+        forLoaderRelay: true,
+        confirmAmbiguousLoader: ctx => this.promptLoaderIsolationConfirmation(ctx)
+      });
+    }, "btBleStatus"));
+
+    this.byId("btBlePostVerifyBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("升级后蓝牙版本回读");
+      await this.ble.selectAndConnect({
+        forPostRebootVerify: true,
+        confirmAmbiguousReadback: this.buildPostRebootReadbackConfirmer()
+      });
+    }, "btBleStatus"));
+
+    this.byId("btBleExportEvidenceBtn")?.addEventListener("click", () => {
+      const report = this.ble.exportEvidenceReport({
+        currentSppTargetMac: this.currentSppMac || "",
+        handoffSppTargetMac: this.handoffSppSnapshot?.mac || "",
+        wiredSerialBluetooth: { ...this.wiredSerialContext },
+        confirmedBleSelection: this.confirmedTargetSelection
+      });
+      const blob = new Blob([`${JSON.stringify(report, null, 2)}\n`], { type: "application/json;charset=utf-8" });
+      const link = this.doc.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `ntn-ble-ota-evidence-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    });
+  }
+
+  bindSppEvents() {
+    this.spp.addEventListener("state", event => {
+      const st = event.detail;
+      const badge = this.byId("btSppBadge");
+      const msg = this.byId("btSppMessage");
+      if (st.state === "handshaking") {
+        // Clear previous SPP session identity immediately on new connection attempt.
+        this.currentSppMac = "";
+        this.handoffSppSnapshot = null;
+        if (badge) {
+          badge.textContent = "SPP 握手中…";
+          badge.className = "bt-pill warn";
+        }
+        if (msg) {
+          msg.textContent = `正在通过 ${st.portSummary} 执行只读 CTRL2 握手 (AT+MCUVER? / AT+MCUBTIDENT?)，等待终态确认…`;
+          msg.className = "connection-message info";
+        }
+      } else if (st.state === "connected") {
+        if (badge) {
+          badge.textContent = "业务蓝牙 SPP 已连接";
+          badge.className = "bt-pill ok";
+        }
+        this.currentSppMac = normalizeMac(st.identity?.mac);
+        this.handoffSppSnapshot = null;
+        if (msg) {
+          msg.textContent = `蓝牙 SPP 已连接 (${st.probeElapsedMs} ms 握手确认) · MCU ${st.version?.fw ?? ""} · Build ${st.version?.build ?? "—"}${this.currentSppMac ? ` · MAC ${this.currentSppMac}` : ""}`;
+          msg.className = "connection-message ok";
+        }
+        this.renderMcuVersion(st.version);
+        if (st.identity) this.renderIdentityData(st.identity);
+        void this.runInitialReadOnlyQueries();
+      } else {
+        if (st.reason !== "ble_ota_preempt") {
+          this.handoffSppSnapshot = null;
+        }
+        if (badge) {
+          badge.textContent = "业务蓝牙未连接";
+          badge.className = st.error ? "bt-pill error" : "bt-pill";
+        }
+        if (msg) {
+          msg.textContent = st.error
+            ? `连接未建立：${st.error}`
+            : "经典蓝牙 SPP 已断开。";
+          msg.className = st.error ? "connection-message error" : "connection-message info";
+        }
+        this.resetSppSessionState();
+      }
+      this.syncControls();
+    });
+
+    this.spp.addEventListener("frameTx", event => {
+      const { typeName, requestId, command } = event.detail;
+      this.appendBtLog(`TX [${typeName} #${requestId}] ${command}`);
+    });
+
+    this.spp.addEventListener("frameRx", event => {
+      const { typeName, requestId, payload, text } = event.detail;
+      this.appendBtLog(`RX [${typeName} #${requestId} len=${payload.length}] ${text.trim()}`);
+    });
+
+    this.spp.addEventListener("lateFrame", event => {
+      const { typeName, requestId, reason } = event.detail;
+      this.appendBtLog(`IGNORED [${typeName} #${requestId}] (${reason})`);
+    });
+
+    this.spp.addEventListener("localPending", event => {
+      this.appendBtLog(`PENDING [#${event.detail.requestId}] ${event.detail.text.trim()}`);
+    });
+
+    this.spp.addEventListener("ntnAsync", event => {
+      this.appendBtLog(`NTN_ASYNC ${event.detail.text.trim()}`);
+    });
+
+    this.spp.addEventListener("deviceEvent", event => {
+      this.appendBtLog(`EVENT ${event.detail.text.trim()}`);
+    });
+
+    this.byId("btSppConnectBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("经典蓝牙 SPP 连接");
+      if (this.isBleSessionBusy()) throw new Error("BLE 蓝牙固件升级会话未结束，请完成后再连接业务 SPP");
+      await this.spp.connectStandardSpp();
+    }, "btSppMessage"));
+
+    this.byId("btSppCompatBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("经典蓝牙兼容端口连接");
+      if (this.isBleSessionBusy()) throw new Error("BLE 蓝牙固件升级会话未结束，请完成后再连接业务 SPP");
+      await this.spp.connectCompatOutgoingCom({
+        confirmUntypedPort: async () => this.confirmDialog(
+          "所选端口未携带浏览器标准蓝牙服务标识（且已确认不是 USB 有线串口）。\n\n" +
+          "请确认该 COM 口在 Windows“蓝牙设置 → 更多蓝牙选项 → COM 端口”中对应目标终端的【传出 (Outgoing)】端口，是否发送只读 CTRL2 握手帧？"
+        )
+      });
+    }, "btSppMessage"));
+
+    this.byId("btSppCancelBtn")?.addEventListener("click", () => {
+      this.spp.cancelConnect();
+    });
+
+    this.byId("btSppDisconnectBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.handoffSppSnapshot = null;
+      await this.spp.drainAndDisconnect("manual");
+    }, "btSppMessage"));
+
+    this.byId("btVerQueryBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("查询 MCU 版本");
+      const text = await this.spp.sendLocal("AT+MCUVER?");
+      if (!hasCtrl2LocalOk(text)) throw new Error(`AT+MCUVER? 返回错误：${text.trim()}`);
+      this.renderMcuVersion(extractPrefixedJson(text, "+MCUVER:"));
+    }));
+
+    this.byId("btStatQueryBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("查询运行状态");
+      const text = await this.spp.sendLocal("AT+MCUSTAT?");
+      if (!hasCtrl2LocalOk(text)) throw new Error(`AT+MCUSTAT? 返回错误：${text.trim()}`);
+      const stat = extractPrefixedJson(text, "+MCUSTAT:");
+      const el = this.byId("btRuntimeStatVal");
+      if (el) {
+        el.textContent = `模式 ${stat.mode} · 注册 ${stat.registered} · 待发队列 RAM=${stat.ram_blocks}/Flash=${stat.flash_pending}`;
+      }
+    }));
+
+    this.byId("btSelfTestBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("运行终端设备自检");
+      await this.runTerminalSelfTest();
+    }));
+
+    this.byId("btNameQueryBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("查询蓝牙名称与身份");
+      await this.queryBtNameAndIdentity();
+    }));
+
+    this.byId("btNameSetBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("修改蓝牙名称");
+      const raw = String(this.byId("btNameInput")?.value ?? "");
+      if (!BT_NAME_PATTERN.test(raw)) {
+        throw new Error("手动蓝牙名称无效：仅允许 1–31 位 ASCII 字母、数字、下划线或连字符，不自动裁剪空格");
+      }
+      const text = await this.spp.sendLocal(`AT+MCUBTNAME=${raw}`);
+      this.consumeBtNameReply(text, `AT+MCUBTNAME=${raw}`);
+    }));
+
+    this.byId("btNameAutoBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("恢复自动蓝牙命名");
+      const text = await this.spp.sendLocal("AT+MCUBTNAMEAUTO");
+      this.consumeBtNameReply(text, "AT+MCUBTNAMEAUTO");
+    }));
+
+    this.byId("btNameRefreshBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("刷新模组身份");
+      const text = await this.spp.sendLocal("AT+MCUBTREFRESH");
+      this.consumeBtNameReply(text, "AT+MCUBTREFRESH");
+      const idText = await this.spp.sendLocal("AT+MCUBTIDENT?");
+      if (!hasCtrl2LocalOk(idText)) throw new Error(`AT+MCUBTIDENT? 返回错误：${idText.trim()}`);
+      this.renderIdentityData(extractPrefixedJson(idText, "+MCUBTIDENT:"));
+    }));
+
+    this.byId("btGnssQueryBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("刷新定位与时间");
+      await this.refreshGnssAndTime();
+    }));
+
+    this.byId("btTimeQueryBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("查询 UTC 时间");
+      await this.queryTimeOnly();
+    }));
+
+    this.byId("btNetQueryBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("查询 NTN 入网状态");
+      await this.queryModemStatus(false);
+    }));
+
+    this.byId("btSimQueryBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("查询 SIM 卡状态");
+      await this.queryModemStatus(true);
+    }));
+
+    this.byId("btNetAutoCheck")?.addEventListener("change", event => {
+      if (event.target?.checked && this.spp.isConnected() && !this.spp.pendingNtn && !this.settingsBusy && !this.isWiredBusy()) {
+        void this.queryModemStatus(false);
+      }
+    });
+
+    this.byId("btSettingsReadBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("读取终端设置");
+      await this.readAllTerminalSettings();
+    }));
+
+    this.byId("btMode0Btn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("切换工作模式");
+      await this.writeSettingsAndVerify(["AT+MCUMODE=0"], { expectedMode: 0 });
+    }));
+
+    this.byId("btMode1Btn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("切换工作模式");
+      await this.writeSettingsAndVerify(["AT+MCUMODE=1"], { expectedMode: 1 });
+    }));
+
+    this.byId("btSettingsSaveBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("保存服务器配置");
+      const host = String(this.byId("btHostInput")?.value ?? "").trim();
+      if (!validEndpointHost(host)) {
+        throw new Error("服务器地址无效：请输入合法的域名或 IPv4 地址（不含 http://）");
+      }
+      const remotePort = parseEndpointPort(this.byId("btRemotePortInput")?.value, false);
+      const localPort = parseEndpointPort(this.byId("btLocalPortInput")?.value, true);
+      await this.writeSettingsAndVerify(
+        [`AT+MCUHOST=${host}`, `AT+MCUPORT=${remotePort},${localPort}`],
+        { expectedHost: host, expectedRemote: remotePort, expectedLocal: localPort }
+      );
+    }));
+
+    this.byId("btBaudSetBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("修改 RS232 波特率");
+      await this.writeRs232Baud();
+    }));
+
+    this.byId("btSendLocalBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("发送 MCU 本地命令");
+      const cmd = String(this.byId("btLocalAtInput")?.value ?? "");
+      const localReplyEl = this.byId("btLocalReplyBox");
+      if (localReplyEl) localReplyEl.textContent = "正在等待 MCU 本地响应…";
+      const rawReply = await this.spp.sendLocal(cmd);
+      // Preserve raw MCU reply verbatim (including +MCUERROR:x / ERROR) for manual AT debugging.
+      if (localReplyEl) {
+        localReplyEl.textContent = String(rawReply ?? "").trim() || "(空响应)";
+      }
+    }));
+
+    this.byId("btSendNtnBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("发送 NTN 模组命令");
+      const cmd = String(this.byId("btNtnAtInput")?.value ?? "");
+      const replyEl = this.byId("btNtnReplyBox");
+      if (replyEl) replyEl.textContent = "正在等待 NTN 模组响应…";
+      const result = await this.spp.sendNtn(cmd, {
+        onFragment: accumulated => {
+          if (replyEl) replyEl.textContent = accumulated.trim();
+        }
+      });
+      const header = result.ok
+        ? "NTN 命令执行成功"
+        : (result.error === 1 ? "NTN 命令格式错误 (error=1)"
+          : result.error === 6 ? "NTN 通道忙 (error=6)"
+            : result.error === 12 ? "NTN 模组响应超时 (error=12)"
+              : `NTN 模组错误 (error=${result.error})`);
+      if (replyEl) {
+        replyEl.textContent = `${header}\n${result.fragments.trim()}`.trim();
+      }
+    }));
+
+    this.byId("btClearLogBtn")?.addEventListener("click", () => {
+      const logEl = this.byId("btCtrl2Log");
+      if (logEl) logEl.textContent = "";
+    });
+  }
+
+  async runUiAction(fn, errorTargetId = "") {
+    try {
+      await fn();
+    } catch (error) {
+      const msg = String(error?.message ?? error);
+      this.appendBtLog(`ERROR: ${msg}`);
+      if (errorTargetId) {
+        const el = this.byId(errorTargetId);
+        if (el) {
+          el.textContent = msg;
+          if (el.classList?.contains("connection-message")) {
+            el.className = "connection-message error";
+          }
+        }
+      } else {
+        this.alertDialog?.(msg);
+      }
+    } finally {
+      this.syncControls();
+    }
+  }
+
+  resetSppSessionState() {
+    this.currentSppMac = "";
+    this.settingsBusy = false;
+    this.modemBusy = false;
+    this.gnssBusy = false;
+    this.selfTestBusy = false;
+    this.namePollActive = false;
+    this.gnssReading = null;
+    this.timeReading = null;
+    this.gnssFailed = false;
+    this.timeFailed = false;
+    this.gnssUpdatedWallMs = 0;
+
+    const netAuto = this.byId("btNetAutoCheck");
+    if (netAuto) netAuto.checked = false;
+    const gnssAuto = this.byId("btGnssAutoCheck");
+    if (gnssAuto) gnssAuto.checked = false;
+
+    const detail = this.byId("btNameDetailVal");
+    if (detail?.dataset) {
+      delete detail.dataset.nameLine;
+      delete detail.dataset.identLine;
+    }
+
+    for (const [id, val] of [
+      ["btMcuFwVal", "—"],
+      ["btMcuBuildVal", "—"],
+      ["btRuntimeStatVal", "—"],
+      ["btSelfTestResult", "尚未执行终端自检"],
+      ["btNameStateVal", "蓝牙已断开"],
+      ["btNameDetailVal", "—"],
+      ["btNetStatusVal", "网络状态未知"],
+      ["btSimStatusVal", "SIM状态未知"],
+      ["btSettingsStatusVal", "未连接"],
+      ["btSettingsSummaryVal", "蓝牙未连接，尚未读取终端设置。"],
+      ["btModeDetailVal", "运行生效 (effective): — · 掉电保存 (saved): — · 持久化 (persisted): —"],
+      ["btRs232CurrentVal", "当前 RS232 波特率：未知"],
+      ["btLocalReplyBox", "等待发送 MCU 本地指令…"]
+    ]) {
+      const el = this.byId(id);
+      if (el) el.textContent = val;
+    }
+    const volBanner = this.byId("btSettingsVolatileBanner");
+    if (volBanner) volBanner.hidden = true;
+    const baudNotice = this.byId("btBaudWriteNotice");
+    if (baudNotice) baudNotice.hidden = true;
+    this.byId("btMode0Btn")?.classList.remove("selected");
+    this.byId("btMode1Btn")?.classList.remove("selected");
+    this.renderGnss();
+  }
+
+  async runInitialReadOnlyQueries() {
+    if (!this.spp.isConnected()) return;
+    try {
+      await this.readAllTerminalSettings();
+      if (!this.spp.isConnected()) return;
+      await this.queryBtNameAndIdentity();
+      if (!this.spp.isConnected()) return;
+      await this.refreshGnssAndTime();
+    } catch {
+      // Individual panel states already reflect any read error.
+    }
+  }
+
+  renderMcuVersion(ver) {
+    if (!ver) return;
+    const fwEl = this.byId("btMcuFwVal");
+    const buildEl = this.byId("btMcuBuildVal");
+    if (fwEl) fwEl.textContent = `${ver.fw ?? "—"} (CTRL v${ver.ctrl ?? "?"})`;
+    if (buildEl) buildEl.textContent = `${ver.hw ?? "—"} · ${ver.build ?? "—"}`;
+  }
+
+  renderIdentityData(ident) {
+    if (!ident) return;
+    const mac = normalizeMac(ident.mac);
+    if (mac && this.spp.isConnected()) {
+      this.currentSppMac = mac;
+    }
+    const detail = this.byId("btNameDetailVal");
+    const existing = detail?.dataset?.nameLine ?? "";
+    const idLine = `终端 SN: ${ident.terminal_sn || "—"} | 模组 SN: ${ident.modem_sn || "—"} | IMEI: ${ident.imei || "—"}${ident.mcu_uid ? ` | UID: ${ident.mcu_uid}` : ""}`;
+    if (detail) {
+      if (detail.dataset) detail.dataset.identLine = idLine;
+      detail.textContent = [existing, idLine].filter(Boolean).join("\n");
+    }
+  }
+
+  consumeBtNameReply(text, commandLabel = "AT+MCUBTNAME") {
+    if (!hasCtrl2LocalOk(text)) {
+      this.namePollActive = false;
+      const stateEl = this.byId("btNameStateVal");
+      if (stateEl) stateEl.textContent = `${commandLabel} 请求失败`;
+      throw new Error(`${commandLabel} 返回错误：${String(text ?? "").trim()}`);
+    }
+    const data = extractPrefixedJson(text, "+MCUBTNAME:");
+    const mac = normalizeMac(data.mac);
+    if (mac && this.spp.isConnected()) {
+      this.currentSppMac = mac;
+    }
+    const state = String(data.state ?? "");
+    this.namePollActive = !(state === "APPLIED" || state === "SAVE_FAILED" || state === "INVALID_NAME");
+    this.lastNameQueryMs = Date.now();
+
+    const stateEl = this.byId("btNameStateVal");
+    if (stateEl) {
+      stateEl.textContent = `${data.mode} · ${data.source} · ${state}${state === "DEFERRED" ? "（已写入蓝牙 VM，断开蓝牙连接后自动生效）" : ""}`;
+    }
+    const nameLine = `期望名称: ${data.desired} | 当前生效: ${data.applied} | MAC: ${data.mac || "—"} | 错误码: ${data.last_error}`;
+    const detail = this.byId("btNameDetailVal");
+    if (detail) {
+      if (detail.dataset) detail.dataset.nameLine = nameLine;
+      detail.textContent = [nameLine, detail.dataset?.identLine ?? ""].filter(Boolean).join("\n");
+    }
+    if (state === "SAVE_FAILED" || state === "INVALID_NAME") {
+      throw new Error(`蓝牙名称未生效 (${state}, error=${data.last_error ?? "?"})`);
+    }
+  }
+
+  async queryBtNameOnly() {
+    try {
+      this.lastNameQueryMs = Date.now();
+      const text = await this.spp.sendLocal("AT+MCUBTNAME?");
+      this.consumeBtNameReply(text, "AT+MCUBTNAME?");
+    } catch {
+      this.namePollActive = false;
+      const stateEl = this.byId("btNameStateVal");
+      if (stateEl) stateEl.textContent = "蓝牙名称状态读取失败";
+    }
+  }
+
+  async queryBtNameAndIdentity() {
+    await this.queryBtNameOnly();
+    if (!this.spp.isConnected()) return;
+    const idText = await this.spp.sendLocal("AT+MCUBTIDENT?");
+    if (hasCtrl2LocalOk(idText) && idText.includes("+MCUBTIDENT:")) {
+      this.renderIdentityData(extractPrefixedJson(idText, "+MCUBTIDENT:"));
+    }
+  }
+
+  async runTerminalSelfTest() {
+    if (this.selfTestBusy) return;
+    this.selfTestBusy = true;
+    const outEl = this.byId("btSelfTestResult");
+    if (outEl) outEl.textContent = "正在执行终端设备自检…";
+    this.syncControls();
+    try {
+      const sessionEpoch = this.spp.epoch;
+      const text = await this.spp.sendLocal("AT+MCUSELFTEST?", { timeoutMs: 7000 });
+      if (!this.spp.isConnected() || this.spp.epoch !== sessionEpoch || !hasCtrl2LocalOk(text)) {
+        throw new Error("incomplete");
+      }
+      const data = extractPrefixedJson(text, "+MCUSELFTEST:");
+      if (typeof data.nor_ready !== "boolean" || typeof data.queue_ready !== "boolean") {
+        throw new Error("incomplete");
+      }
+      const pass = data.nor_ready && data.queue_ready;
+      const activeMac = this.spp.isConnected() && this.spp.epoch === sessionEpoch
+        ? (this.currentSppMac || "未上报")
+        : "未上报";
+      const lines = [
+        `总体结论：${pass ? "存储与核心检查通过" : "检测到终端存储异常"} (关联设备 MAC: ${activeMac})`,
+        `• 外置 NOR Flash：${data.nor_ready ? "可用" : "初始化或分区异常"}`,
+        `• 离线续传队列：${data.queue_ready ? "可用" : "不可用"}`,
+        `• 参数持久化：${data.config_saved ? "已加载保存配置" : "使用默认配置"}`,
+        `• GNSS 定位：${data.gnss_valid ? "定位有效" : "未定位"}`,
+        `• 卫星网络注册：${modemRegistrationLabel(Number(data.registered))}`
+      ];
+      if (data.sn) lines.push(`• 终端 SN：${data.sn}`);
+      if (Number.isInteger(data.ntn_error) && data.ntn_error !== 0) {
+        lines.push(`• NTN 最近错误码：${data.ntn_error}`);
+      }
+      if (outEl) outEl.textContent = lines.join("\n");
+    } catch {
+      if (outEl) outEl.textContent = "终端自检未完成，请确认蓝牙连接与固件支持";
+    } finally {
+      this.selfTestBusy = false;
+      this.syncControls();
+    }
+  }
+
+  async refreshGnssAndTime() {
+    if (this.gnssBusy || !this.spp.isConnected()) return;
+    this.gnssBusy = true;
+    this.lastGnssRefreshMs = Date.now();
+    this.renderGnss();
+    try {
+      try {
+        const gnssText = await this.spp.sendLocal("AT+MCUGNSS?", { timeoutMs: 7000 });
+        if (!hasCtrl2LocalOk(gnssText)) throw new Error("GNSS query not OK");
+        const now = Date.now();
+        this.gnssReading = parseGnssReading(extractPrefixedLine(gnssText, "+MCUGNSS:"), now);
+        this.gnssUpdatedWallMs = now;
+        this.gnssFailed = false;
+      } catch {
+        this.gnssReading = null;
+        this.gnssFailed = true;
+      }
+      if (this.spp.isConnected()) {
+        await this.queryTimeOnly();
+      }
+    } finally {
+      this.gnssBusy = false;
+      this.lastGnssRefreshMs = Date.now();
+      this.renderGnss();
+    }
+  }
+
+  async queryTimeOnly() {
+    try {
+      const timeText = await this.spp.sendLocal("AT+MCUTIME?", { timeoutMs: 7000 });
+      if (!hasCtrl2LocalOk(timeText)) throw new Error("TIME query not OK");
+      this.timeReading = parseTimeReading(extractPrefixedLine(timeText, "+MCUTIME:"), Date.now());
+      this.timeFailed = false;
+    } catch {
+      this.timeReading = null;
+      this.timeFailed = true;
+    }
+    this.renderGnss();
+  }
+
+  renderGnss(nowMs = Date.now()) {
+    const connected = this.spp.isConnected();
+    const reading = connected ? this.gnssReading : null;
+    const time = connected ? this.timeReading : null;
+    const fresh = Boolean(reading && reading.isFresh(nowMs));
+
+    let statusText = "尚未查询";
+    if (!connected) statusText = "蓝牙未连接";
+    else if (this.gnssBusy) statusText = "正在查询…";
+    else if (this.gnssFailed) statusText = "定位查询失败";
+    else if (reading) {
+      if (!reading.configured) statusText = "GNSS 未配置";
+      else if (!reading.reportedValid) statusText = "未定位";
+      else if (!reading.hasCoordinates()) statusText = "定位数据异常";
+      else statusText = fresh ? "定位有效" : "数据陈旧 (>5s)";
+    }
+
+    const set = (id, val) => {
+      const el = this.byId(id);
+      if (el) el.textContent = val;
+    };
+
+    set("btGnssStatusVal", statusText);
+    set("btGnssCoordVal", fresh ? `${reading.latitudeText()}, ${reading.longitudeText()}` : "—, —");
+    set(
+      "btGnssSatsVal",
+      reading
+        ? `${reading.satellites >= 0 ? reading.satellites : "—"} / 质量 ${reading.fixQuality >= 0 ? reading.fixQuality : "—"}`
+        : "—"
+    );
+    set("btGnssConstelVal", reading ? reading.constellations : "—");
+    set(
+      "btGnssMotionVal",
+      `${fresh && reading.altitudeValid && reading.altitudeMm !== null ? `${reading.altitudeText()} m` : "—"} / ` +
+      `${fresh && reading.speedCmS !== null && reading.speedCmS >= 0 ? `${reading.speedText()} m/s` : "—"}`
+    );
+
+    let utcText = "时间未知";
+    if (connected && this.timeFailed) utcText = "时间查询失败";
+    else if (time) {
+      if (!time.valid) utcText = "时间无效";
+      else utcText = time.isFresh(nowMs) ? `${time.utc} (${time.source})` : `数据陈旧 (${time.utc})`;
+    }
+    set("btGnssUtcVal", utcText);
+    set(
+      "btGnssAgeVal",
+      `${reading ? formatAgeSec(reading.currentAge(nowMs)) : "—"} / ${time ? formatAgeSec(time.currentAge(nowMs)) : "—"}`
+    );
+    set("btGnssUpdatedVal", connected && this.gnssUpdatedWallMs ? formatClock(this.gnssUpdatedWallMs) : "—");
+  }
+
+  async queryModemStatus(isSim = false) {
+    if (this.modemBusy || this.spp.pendingNtn || this.settingsBusy || this.isBleSessionBusy()) {
+      throw new Error("通道忙，请等待当前事务完成后查询");
+    }
+    this.modemBusy = true;
+    this.lastModemQueryMs = Date.now();
+    const targetEl = this.byId(isSim ? "btSimStatusVal" : "btNetStatusVal");
+    if (targetEl) targetEl.textContent = "正在查询…";
+    this.syncControls();
+
+    try {
+      const res = await this.spp.sendNtn(isSim ? "AT+CPIN?" : "AT+CEREG?");
+      if (!res.ok) {
+        const errLabel = res.error === 12 ? "查询超时" : res.error === 6 ? "模组通道忙" : "模组返回错误";
+        if (targetEl) targetEl.textContent = errLabel;
+        return;
+      }
+      const label = isSim
+        ? modemSimLabel(parseModemSim(res.fragments))
+        : modemRegistrationLabel(parseModemRegistration(res.fragments));
+      if (targetEl) {
+        targetEl.textContent = `${label} (${formatClock()})`;
+      }
+    } catch (error) {
+      if (targetEl) targetEl.textContent = /超时/.test(String(error?.message)) ? "查询超时" : "查询失败";
+      throw error;
+    } finally {
+      this.modemBusy = false;
+      this.lastModemQueryMs = Date.now();
+      this.syncControls();
+    }
+  }
+
+  async querySettingsSnapshot() {
+    let modeObj = null;
+    let hostObj = null;
+    let portObj = null;
+    let baudObj = null;
+
+    for (const readCmd of SETTINGS_READ_SEQ) {
+      const reply = await this.spp.sendLocal(readCmd);
+      if (!hasCtrl2LocalOk(reply)) {
+        throw new Error(`${readCmd} 回读未返回完整 OK：${String(reply ?? "").trim()}`);
+      }
+      if (readCmd === "AT+MCUMODE?") modeObj = extractPrefixedJson(reply, "+MCUMODE:");
+      else if (readCmd === "AT+MCUHOST?") hostObj = extractPrefixedJson(reply, "+MCUHOST:");
+      else if (readCmd === "AT+MCUPORT?") portObj = extractPrefixedJson(reply, "+MCUPORT:");
+      else if (readCmd === "AT+MCURS232?") baudObj = extractPrefixedJson(reply, "+MCURS232:");
+    }
+    return { modeObj, hostObj, portObj, baudObj };
+  }
+
+  renderSettingsSnapshot({ modeObj, hostObj, portObj, baudObj }, overallPersistState = null) {
+    const effectiveMode = Number(modeObj?.effective);
+    const hasSavedMode = modeObj?.saved !== undefined && modeObj?.saved !== null;
+    const savedMode = hasSavedMode ? Number(modeObj.saved) : NaN;
+    const modePersistRaw = classifyPersistFlag(modeObj);
+    const modeMismatchVolatile = hasSavedMode && Number.isInteger(savedMode) && savedMode !== effectiveMode;
+
+    const persistState = overallPersistState ?? (
+      modePersistRaw === "volatile" || modeMismatchVolatile
+        ? "volatile"
+        : modePersistRaw
+    );
+
+    const actualHost = String(hostObj?.host ?? "");
+    const remotePort = Number(portObj?.remote ?? 0);
+    const localPort = Number(portObj?.local ?? 0);
+    const effectiveBaud = Number(baudObj?.effective_baud ?? 0);
+    const hasSavedBaud = baudObj?.saved_baud !== undefined && baudObj?.saved_baud !== null;
+    const savedBaud = hasSavedBaud ? Number(baudObj.saved_baud) : NaN;
+
+    this.byId("btMode0Btn")?.classList.toggle("selected", effectiveMode === 0);
+    this.byId("btMode1Btn")?.classList.toggle("selected", effectiveMode === 1);
+    const modeDetail = this.byId("btModeDetailVal");
+    if (modeDetail) {
+      const persistText = persistState === "persisted"
+        ? "已落盘"
+        : persistState === "volatile"
+          ? "仅 RAM 临时生效"
+          : "未知";
+      const savedModeText = Number.isInteger(savedMode) ? `模式 ${savedMode}` : "未知";
+      modeDetail.textContent = `运行生效 (effective): 模式 ${effectiveMode} · 掉电保存 (saved): ${savedModeText} · 持久化 (persisted): ${persistText}`;
+    }
+
+    const hostIn = this.byId("btHostInput");
+    const remIn = this.byId("btRemotePortInput");
+    const locIn = this.byId("btLocalPortInput");
+    if (hostIn) hostIn.value = actualHost;
+    if (remIn) remIn.value = remotePort === 0 ? "" : String(remotePort);
+    if (locIn) locIn.value = String(localPort);
+
+    const baudSel = this.byId("btBaudSelect");
+    if (baudSel && effectiveBaud > 0) baudSel.value = String(effectiveBaud);
+    const baudCur = this.byId("btRs232CurrentVal");
+    if (baudCur) {
+      const savedBaudText = Number.isInteger(savedBaud) && savedBaud > 0 ? `${savedBaud} bps` : "未知";
+      baudCur.textContent = `当前 RS232 波特率：运行生效 ${effectiveBaud} bps / 掉电保存 ${savedBaudText} (${baudObj?.format ?? "8N1"})`;
+    }
+
+    const volBanner = this.byId("btSettingsVolatileBanner");
+    if (volBanner) {
+      if (persistState === "volatile") {
+        volBanner.hidden = false;
+        volBanner.textContent = "注意：设备报告当前配置仅在 RAM 临时生效（persisted=false），断电重启后将恢复为 Flash 保存值！";
+      } else if (persistState === "unknown") {
+        volBanner.hidden = false;
+        volBanner.textContent = "提示：设备响应未携带明确的持久化布尔标志，当前 Flash 持久化状态未知。";
+      } else {
+        volBanner.hidden = true;
+      }
+    }
+
+    return {
+      effectiveMode,
+      savedMode,
+      actualHost,
+      remotePort,
+      localPort,
+      effectiveBaud,
+      savedBaud,
+      hasSavedBaud,
+      persistState
+    };
+  }
+
+  async readAllTerminalSettings(expectations = null) {
+    return this.writeSettingsAndVerify([], expectations);
+  }
+
+  async writeSettingsAndVerify(writeCommands = [], expectations = null) {
+    if (this.settingsBusy) throw new Error("终端设置读写正在进行中");
+    this.settingsBusy = true;
+    const isSaving = writeCommands.length > 0;
+    const statusEl = this.byId("btSettingsStatusVal");
+    const summaryEl = this.byId("btSettingsSummaryVal");
+    if (statusEl) statusEl.textContent = isSaving ? "正在顺序写入并回读核验…" : "正在读取终端设置…";
+    this.syncControls();
+
+    const appliedWrites = [];
+
+    try {
+      for (let idx = 0; idx < writeCommands.length; idx += 1) {
+        const writeCmd = writeCommands[idx];
+        try {
+          const reply = await this.spp.sendLocal(writeCmd);
+          const verifiedWrite = verifyMcuLocalWriteReply(writeCmd, reply);
+          appliedWrites.push(verifiedWrite);
+        } catch (writeErr) {
+          if (appliedWrites.length === 0) {
+            // First write failed: abort immediately with ZERO subsequent writes!
+            throw writeErr;
+          }
+          // Second/subsequent write failed after an earlier write already succeeded:
+          // report partial apply AND re-read actual terminal settings so UI reflects real device state.
+          let refreshedNote = "回读设备实际值失败";
+          if (this.spp.isConnected()) {
+            try {
+              const snap = await this.querySettingsSnapshot();
+              this.renderSettingsSnapshot(snap);
+              refreshedNote = "已重新读取并同步设备当前实际值";
+            } catch {
+              // Keep refreshedNote failure text if link also dropped.
+            }
+          }
+          const partialMsg =
+            `部分配置已生效：${appliedWrites.map(w => w.command).join(", ")} 已应用，但后续 ${writeCmd} 失败（${String(writeErr?.message ?? writeErr)}）；${refreshedNote}`;
+          const partialErr = new Error(partialMsg);
+          partialErr.partialApplied = true;
+          throw partialErr;
+        }
+      }
+
+      const snapshot = await this.querySettingsSnapshot();
+      const { modeObj, baudObj } = snapshot;
+
+      const states = appliedWrites.map(w => w.persistState);
+      const modePersist = classifyPersistFlag(modeObj);
+      const hasSavedMode = modeObj?.saved !== undefined && modeObj?.saved !== null;
+      if (modePersist === "volatile" || (hasSavedMode && Number(modeObj.saved) !== Number(modeObj.effective))) {
+        states.push("volatile");
+      } else {
+        states.push(modePersist);
+      }
+
+      if (expectations?.expectedEffectiveBaud !== undefined) {
+        const baudPersist = classifyPersistFlag(baudObj);
+        const hasSavedBaud = baudObj?.saved_baud !== undefined && baudObj?.saved_baud !== null;
+        if (baudPersist === "volatile" || (hasSavedBaud && Number(baudObj.saved_baud) !== Number(baudObj.effective_baud))) {
+          states.push("volatile");
+        } else {
+          states.push(baudPersist);
+        }
+      }
+
+      let aggregatePersist = "persisted";
+      if (states.includes("volatile")) {
+        aggregatePersist = "volatile";
+      } else if (states.includes("unknown")) {
+        aggregatePersist = "unknown";
+      }
+
+      const rendered = this.renderSettingsSnapshot(snapshot, aggregatePersist);
+
+      const verified =
+        (rendered.effectiveMode === 0 || rendered.effectiveMode === 1) &&
+        rendered.effectiveBaud > 0 &&
+        (expectations?.expectedMode === undefined || expectations.expectedMode === rendered.effectiveMode) &&
+        (expectations?.expectedHost === undefined || (
+          expectations.expectedHost === rendered.actualHost &&
+          expectations.expectedRemote === rendered.remotePort &&
+          expectations.expectedLocal === rendered.localPort
+        )) &&
+        (expectations?.expectedEffectiveBaud === undefined || expectations.expectedEffectiveBaud === rendered.effectiveBaud);
+
+      if (!verified) {
+        throw new Error("设备回读值与写入预期不一致，请检查终端状态");
+      }
+
+      const modeLabel = rendered.effectiveMode === 0 ? "模式 0 (AT 透传)" : "模式 1 (数据终端)";
+      if (summaryEl) {
+        summaryEl.textContent = !rendered.actualHost || rendered.remotePort === 0
+          ? `当前为 ${modeLabel} · UDP 目标服务器尚未配置`
+          : `当前为 ${modeLabel} · 目标服务器 ${rendered.actualHost}:${rendered.remotePort} (本地端口 ${rendered.localPort})`;
+        summaryEl.className = "connection-message ok";
+      }
+      if (statusEl) {
+        if (!isSaving) {
+          statusEl.textContent = "已同步设备真实配置";
+        } else if (aggregatePersist === "persisted") {
+          statusEl.textContent = "配置已保存并回读核验通过";
+        } else if (aggregatePersist === "volatile") {
+          statusEl.textContent = "配置已临时生效（未持久化至 Flash）";
+        } else {
+          statusEl.textContent = "配置已生效（持久化状态未知）";
+        }
+      }
+      return { ...snapshot, rendered, aggregatePersist };
+    } catch (error) {
+      if (statusEl) {
+        statusEl.textContent = error?.partialApplied
+          ? "部分配置已生效，后续写入失败"
+          : "配置读写或回读核验失败";
+      }
+      if (summaryEl) {
+        summaryEl.textContent = `设置事务失败：${String(error?.message ?? error)}`;
+        summaryEl.className = "connection-message error";
+      }
+      throw error;
+    } finally {
+      this.settingsBusy = false;
+      this.syncControls();
+    }
+  }
+
+  async writeRs232Baud() {
+    const targetBaud = Number(this.byId("btBaudSelect")?.value ?? 115200);
+    const noticeEl = this.byId("btBaudWriteNotice");
+    const statusEl = this.byId("btSettingsStatusVal");
+    if (noticeEl) noticeEl.hidden = true;
+
+    const reply = await this.spp.sendLocal(`AT+MCURS232=${targetBaud}`, { timeoutMs: 9000 });
+    if (!hasCtrl2LocalOk(reply) && String(reply ?? "").includes("+MCUERROR:3") && noticeEl) {
+      noticeEl.hidden = false;
+      noticeEl.textContent = "RS232 波特率保存至外部 Flash 失败 (+MCUERROR:3)";
+    }
+    const writeCheck = verifyMcuLocalWriteReply(`AT+MCURS232=${targetBaud}`, reply);
+
+    const readResult = await this.readAllTerminalSettings({ expectedEffectiveBaud: targetBaud });
+    const { baudObj, rendered } = readResult;
+    const baudReadPersist = classifyPersistFlag(baudObj);
+    const savedMatchesTarget = rendered.hasSavedBaud && rendered.savedBaud === targetBaud;
+
+    if (
+      writeCheck.persistState === "volatile" ||
+      baudReadPersist === "volatile" ||
+      (rendered.hasSavedBaud && rendered.savedBaud !== targetBaud)
+    ) {
+      if (noticeEl) {
+        noticeEl.hidden = false;
+        noticeEl.textContent =
+          `注意：新波特率 ${targetBaud} bps 仅在当前运行期临时生效（掉电保存值 ${rendered.hasSavedBaud ? `${rendered.savedBaud} bps` : "未更新"}），未持久化至 Flash`;
+      }
+      if (statusEl) {
+        statusEl.textContent = "RS232 波特率已临时生效（未持久化至 Flash）";
+      }
+      return { targetBaud, persistState: "volatile", rendered };
+    }
+
+    if (
+      writeCheck.persistState === "unknown" ||
+      baudReadPersist === "unknown" ||
+      !rendered.hasSavedBaud
+    ) {
+      if (noticeEl) {
+        noticeEl.hidden = false;
+        noticeEl.textContent = `RS232 波特率 ${targetBaud} bps 已生效，Flash 持久化状态未知`;
+      }
+      if (statusEl) {
+        statusEl.textContent = "RS232 波特率已生效（持久化状态未知）";
+      }
+      return { targetBaud, persistState: "unknown", rendered };
+    }
+
+    if (savedMatchesTarget && statusEl) {
+      statusEl.textContent = "RS232 波特率已保存并回读核验通过";
+    }
+    return { targetBaud, persistState: "persisted", rendered };
+  }
+
+  syncControls() {
+    const sppConn = this.spp.isConnected();
+    const sppHandshaking = this.spp.handshaking;
+    const bleUpdating = Boolean(this.ble.updating);
+    const bleSessionBusy = this.isBleSessionBusy();
+    const bleCanAbortOrDisconnect =
+      (!bleUpdating && (Boolean(this.ble.gattServer) || Boolean(this.ble.protocolReady) ||
+        this.ble.phase === "awaiting_loader_gesture" || this.ble.phase === "awaiting_post_reboot_verify")) ||
+      this.ble.phase === "awaiting_loader_gesture";
+
+    const setDisabled = (id, val) => {
+      const el = this.byId(id);
+      if (el) el.disabled = Boolean(val);
+    };
+
+    setDisabled("btBleConnectBtn", !this.ble.isSupported() || bleSessionBusy || this.confirmingAction);
+    setDisabled("btBleDisconnectBtn", !bleCanAbortOrDisconnect);
+    setDisabled("btBleScanBtn", !this.ble.isSupported() || this.scanningBle || bleSessionBusy || this.confirmingAction);
+    setDisabled(
+      "btBleReadWiredBtn",
+      !this.wiredSerialContext?.connected || typeof this.queryWiredBtContext !== "function" || this.isWiredBusy() || this.scanningBle || bleSessionBusy
+    );
+    setDisabled(
+      "btBleConnectSelectedBtn",
+      !this.ble.isSupported() || !this.selectedCandidateKey || this.scanningBle || bleSessionBusy || this.confirmingAction
+    );
+    setDisabled("btBleFileInput", bleUpdating || this.confirmingAction || this.ble.phase === "awaiting_loader_gesture");
+    setDisabled("btBleManifestInput", bleUpdating || this.confirmingAction || this.ble.phase === "awaiting_loader_gesture");
+    setDisabled("btBleStartBtn", this.confirmingAction || !this.ble.canStartUpgrade());
+
+    setDisabled("btSppConnectBtn", !this.spp.isSupported() || sppConn || sppHandshaking || bleSessionBusy);
+    setDisabled("btSppCompatBtn", !this.spp.isSupported() || sppConn || sppHandshaking || bleSessionBusy);
+    setDisabled("btSppCancelBtn", !sppHandshaking);
+    setDisabled("btSppDisconnectBtn", !sppConn && !sppHandshaking);
+
+    const bizLocked = !sppConn || bleSessionBusy || this.settingsBusy || this.selfTestBusy;
+    for (const id of [
+      "btVerQueryBtn",
+      "btStatQueryBtn",
+      "btSelfTestBtn",
+      "btNameSetBtn",
+      "btNameQueryBtn",
+      "btNameAutoBtn",
+      "btNameRefreshBtn",
+      "btGnssQueryBtn",
+      "btTimeQueryBtn",
+      "btGnssAutoCheck",
+      "btNetQueryBtn",
+      "btSimQueryBtn",
+      "btNetAutoCheck",
+      "btMode0Btn",
+      "btMode1Btn",
+      "btSettingsReadBtn",
+      "btSettingsSaveBtn",
+      "btBaudSetBtn",
+      "btSendLocalBtn",
+      "btSendNtnBtn"
+    ]) {
+      setDisabled(id, bizLocked);
+    }
+  }
+}
+
+export function initBluetoothPage(options = {}) {
+  const controller = new BluetoothPageController(options);
+  return controller.mount();
+}

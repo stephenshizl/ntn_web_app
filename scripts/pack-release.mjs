@@ -11,18 +11,28 @@ const ROOT_RUNTIME_FILES = [
   "serve.mjs",
   "start_server.py",
   "start.bat",
-  "start.ps1"
+  "start.ps1",
+  "winrt-bt-scan.ps1"
 ];
 
 const SRC_COMMON_FILES = [
   "src/app.js",
+  "src/bt-ble-ota.js",
+  "src/bt-page.css",
+  "src/bt-page.js",
+  "src/bt-spp-client.js",
+  "src/ctrl2-codec.js",
   "src/i18n.js",
+  "src/user-guide.js",
   "src/mcu-ota.js",
   "src/ntn-upgrade-wire.js",
   "src/ntn-upgrade.js",
   "src/protocol.js",
   "src/release-hex.js",
-  "src/serial-client.js"
+  "src/serial-client.js",
+  "src/vendor/jl-ota/LICENSE",
+  "src/vendor/jl-ota/jl_ota_2.2.0_ota.esm.js",
+  "src/vendor/jl-ota/jl_rcsp_2.2.0_ota.esm.js"
 ];
 
 const SRC_FACTORY_FILES = [
