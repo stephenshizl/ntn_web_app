@@ -3122,7 +3122,8 @@ export function initFactoryTest(bridge, initOptions = {}) {
       const row = document.createElement("div");
       row.style.cssText = "display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;";
       const info = document.createElement("span");
-      info.textContent = `[${hist.roundId}] 封存(${hist.sealedReason}) · ${hist.passCount}/${hist.totalItems} · UID:${hist.summary.mcuUid?.slice(-8) || "—"} · SN:${hist.summary.deviceSn || "—"}`;
+      const sealedTag = getLang() === "en" ? "Sealed" : "封存";
+      info.textContent = `[${hist.roundId}] ${sealedTag}(${hist.sealedReason}) · ${hist.passCount}/${hist.totalItems} · UID:${hist.summary.mcuUid?.slice(-8) || "—"} · SN:${hist.summary.deviceSn || "—"}`;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "ghost";
@@ -3282,17 +3283,22 @@ export function initFactoryTest(bridge, initOptions = {}) {
     const detailEl = fById("factoryOverallDetail");
     const metaEl = fById("factoryOverallMeta");
 
+    const isEn = getLang() === "en";
     if (overall.state === "running") {
       banner.className = "factory-overall-banner overall-running";
       verdictEl.textContent = ft("正在执行工厂测试…");
-      detailEl.textContent = `[${engine.roundId}] 已完成 ${overall.passCount} / ${overall.total} 项`;
+      detailEl.textContent = isEn
+        ? `[${engine.roundId}] Completed ${overall.passCount} / ${overall.total} items`
+        : `[${engine.roundId}] 已完成 ${overall.passCount} / ${overall.total} 项`;
     } else if (overall.state === "ok") {
       banner.className = "factory-overall-banner overall-ok";
       verdictEl.textContent = `● ${ft("测试结果：OK")}`;
       const shipDesc = engine.shippingModeStatus === "VERIFIED_MODE0_PERSISTED"
-        ? "出货模式 0 已持久化"
-        : "出货模式待核 (临时 RAM 模式 0)";
-      detailEl.textContent = `5 / 5 项当轮全部通过 · 终态身份复核一致 · ${shipDesc}`;
+        ? (isEn ? "Shipping Mode 0 persisted" : "出货模式 0 已持久化")
+        : (isEn ? "Shipping mode pending (temporary RAM Mode 0)" : "出货模式待核 (临时 RAM 模式 0)");
+      detailEl.textContent = isEn
+        ? `5 / 5 passed · Final identity verified · ${shipDesc}`
+        : `5 / 5 项当轮全部通过 · 终态身份复核一致 · ${shipDesc}`;
     } else if (overall.state === "failed") {
       banner.className = "factory-overall-banner overall-failed";
       const catLabel = overall.resultCategory === RESULT_CATEGORY.STATION_NOT_READY
@@ -3301,12 +3307,17 @@ export function initFactoryTest(bridge, initOptions = {}) {
           ? ft("本轮已中止")
           : ft("测试结果：FAILED");
       verdictEl.textContent = `✕ ${catLabel} (${overall.resultCategory})`;
-      detailEl.textContent = `${overall.passCount} / ${overall.total} 通过 · 未通过项：${overall.failedTitles.map(ft).join("、") || "前置/复核阶段"}`;
+      const failedText = overall.failedTitles.map(ft).join(isEn ? ", " : "、") || (isEn ? "Pre-check / Final verification" : "前置/复核阶段");
+      detailEl.textContent = isEn
+        ? `${overall.passCount} / ${overall.total} passed · Failed: ${failedText}`
+        : `${overall.passCount} / ${overall.total} 通过 · 未通过项：${failedText}`;
     } else {
       banner.className = "factory-overall-banner overall-idle";
       verdictEl.textContent = ft("等待开始测试");
       detailEl.textContent = overall.passCount > 0
-        ? `当前轮次 [${engine.roundId}] 已通过 ${overall.passCount} / ${overall.total} 项，需完成全部 5 项并终态复核后生成总判定`
+        ? (isEn
+          ? `Round [${engine.roundId}] passed ${overall.passCount} / ${overall.total} items; complete all 5 items and final verification for overall verdict`
+          : `当前轮次 [${engine.roundId}] 已通过 ${overall.passCount} / ${overall.total} 项，需完成全部 5 项并终态复核后生成总判定`)
         : ft("请确认来料模式并连接 RS232 串口后点击“一键开始全部测试”。");
     }
     metaEl.textContent = engine.totalElapsedMs
@@ -3620,6 +3631,7 @@ export function initFactoryTest(bridge, initOptions = {}) {
   });
 
   document.getElementById("languageSelect")?.addEventListener("change", applyStaticTranslations);
+  window.addEventListener("ntn:languagechange", applyStaticTranslations);
   applyStaticTranslations();
   navigator.bluetooth?.addEventListener?.("availabilitychanged", event => {
     pcBtAvailable = Boolean(event.value);

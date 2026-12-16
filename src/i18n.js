@@ -396,7 +396,20 @@ const zhToEn = {
   "已同步设备真实配置": "Synced with live device settings",
   "配置已保存并回读核验通过": "Settings saved and verified by readback",
   "配置已临时生效（未持久化至 Flash）": "Settings applied temporarily (not persisted to Flash)",
-  "配置已生效（持久化状态未知）": "Settings applied (persistence unknown)"
+  "配置已生效（持久化状态未知）": "Settings applied (persistence unknown)",
+  "定位查询失败": "GNSS query failed",
+  "GNSS 未配置": "GNSS not configured",
+  "未上报": "Not reported",
+  "（已写入蓝牙 VM，断开蓝牙连接后自动生效）": " (saved to BT VM; applies after Bluetooth disconnects)",
+  "正在通过 CTRL2 发送 NTN 命令，等待模组响应…": "Sending NTN command via CTRL2, waiting for module reply…",
+  "蓝牙名称状态读取失败": "Failed to read Bluetooth name status",
+  "正在读取终端设置…": "Reading terminal settings…",
+  "正在顺序写入并回读核验…": "Writing settings sequentially and verifying readback…",
+  "部分配置已生效，后续写入失败": "Some settings applied; subsequent write failed",
+  "配置读写或回读核验失败": "Settings read/write or readback verification failed",
+  "正在等待 MCU 本地响应…": "Waiting for MCU local reply…",
+  "正在等待 NTN 模组响应…": "Waiting for NTN module reply…",
+  "(空响应)": "(empty reply)"
 };
 
 const zhToFr = {
@@ -1352,6 +1365,25 @@ function syncLocalizedFileInputs() {
   });
 }
 
+const languageListeners = new Set();
+
+function notifyLanguageChange(nextLang) {
+  for (const fn of languageListeners) {
+    try { fn(nextLang); } catch { }
+  }
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+    try {
+      window.dispatchEvent(new CustomEvent("ntn:languagechange", { detail: { language: nextLang } }));
+    } catch { }
+  }
+}
+
+export function onUiLanguageChange(listener) {
+  if (typeof listener !== "function") return () => {};
+  languageListeners.add(listener);
+  return () => languageListeners.delete(listener);
+}
+
 export function getUiLanguage() {
   return language;
 }
@@ -1359,6 +1391,7 @@ export function getUiLanguage() {
 export function setUiLanguage(nextLang, { persist = true } = {}) {
   const normalized = normalizeUiLanguage(nextLang);
   if (!normalized) return language;
+  const changed = normalized !== language;
   language = normalized;
   const selector = document.getElementById("languageSelect");
   if (selector && selector.value !== language) {
@@ -1368,6 +1401,9 @@ export function setUiLanguage(nextLang, { persist = true } = {}) {
     localStorage.setItem(storageKey, language);
   }
   applyLanguage();
+  if (changed) {
+    notifyLanguageChange(language);
+  }
   return language;
 }
 
@@ -1378,9 +1414,14 @@ export function initI18n() {
   if (selector) {
     selector.value = language;
     selector.addEventListener("change", () => {
-      language = normalizeUiLanguage(selector.value) || detectBrowserUiLanguage();
+      const next = normalizeUiLanguage(selector.value) || detectBrowserUiLanguage();
+      const changed = next !== language;
+      language = next;
       localStorage.setItem(storageKey, language);
       applyLanguage();
+      if (changed) {
+        notifyLanguageChange(language);
+      }
     });
   }
   applyLanguage();
@@ -1437,6 +1478,18 @@ export function t(zh) {
   const dotZhMatch = zh.match(/^(.+) · (查询成功|等待设备应答|设备返回错误|查询超时：请检查波特率、连接和模式1维护状态|查询发送失败)$/);
   if (dotZhMatch) {
     return `${dotZhMatch[1]} · ${t(dotZhMatch[2])}`;
+  }
+  const ntnErrMatch = zh.match(/^NTN 模组错误 \(error=(\S+)\)$/);
+  if (ntnErrMatch) {
+    return `NTN module error (error=${ntnErrMatch[1]})`;
+  }
+  const cmdFailMatch = zh.match(/^(\S+) 请求失败$/);
+  if (cmdFailMatch) {
+    return `${cmdFailMatch[1]} request failed`;
+  }
+  const settingsFailMatch = zh.match(/^设置事务失败：(.*)$/);
+  if (settingsFailMatch) {
+    return `Settings transaction failed: ${settingsFailMatch[1]}`;
   }
   const runtimeMatch = zh.match(/^模式 (\S+) · 注册 (\S+) · 待发队列 RAM=(\S+)\/Flash=(\S+)$/);
   if (runtimeMatch) {

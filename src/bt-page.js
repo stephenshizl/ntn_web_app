@@ -17,7 +17,7 @@ import {
   validEndpointHost
 } from "./ctrl2-codec.js";
 import { BtSppClient, hasCtrl2LocalOk } from "./bt-spp-client.js";
-import { t } from "./i18n.js";
+import { onUiLanguageChange, t } from "./i18n.js";
 import { BtBleOtaController, evaluateBleCandidateSelection, normalizeMac } from "./bt-ble-ota.js";
 
 const BT_NAME_PATTERN = /^[A-Za-z0-9_-]{1,31}$/;
@@ -506,7 +506,40 @@ export class BluetoothPageController {
     this.bindSppEvents();
     this.renderBleDiscoveryPanel();
     this.syncControls();
+    if (!this.unsubLanguageChange) {
+      this.unsubLanguageChange = onUiLanguageChange(() => this.reRenderLocalizedState());
+    }
     return this;
+  }
+
+  reRenderLocalizedState() {
+    const originEl = this.byId("viewOriginHint");
+    if (originEl && this.win?.location?.origin) {
+      originEl.textContent = t(`当前安全源: ${this.win.location.origin}（端口变更后需重新授权浏览器设备）`);
+    }
+    this.renderBleDiscoveryPanel();
+    if (this.lastRuntimeStat) {
+      this.renderRuntimeStatDisplay(this.lastRuntimeStat);
+    }
+    if (this.lastSelfTestState) {
+      this.renderSelfTestDisplay();
+    }
+    if (this.lastBtNameData) {
+      this.renderBtNameDisplay(this.lastBtNameData);
+    }
+    if (this.lastIdentityData) {
+      this.renderIdentityData(this.lastIdentityData);
+    }
+    if (typeof this.renderGnss === "function") {
+      this.renderGnss();
+    }
+    if (this.lastSettingsView) {
+      this.renderSettingsSnapshot(this.lastSettingsView.snapshot, this.lastSettingsView.aggregatePersist);
+      this.renderSettingsOutcome(this.lastSettingsView);
+    }
+    if (this.lastNtnReply) {
+      this.renderNtnManualReply(this.lastNtnReply);
+    }
   }
 
   bindViewTabs() {
@@ -1325,9 +1358,8 @@ export class BluetoothPageController {
       if (!hasCtrl2LocalOk(text)) throw new Error(`AT+MCUSTAT? 返回错误：${text.trim()}`);
       const stat = extractPrefixedJson(text, "+MCUSTAT:");
       const el = this.byId("btRuntimeStatVal");
-      if (el) {
-        el.textContent = t(`模式 ${stat.mode} · 注册 ${stat.registered} · 待发队列 RAM=${stat.ram_blocks}/Flash=${stat.flash_pending}`);
-      }
+      this.lastRuntimeStat = stat;
+      this.renderRuntimeStatDisplay(stat);
     }));
 
     this.byId("btSelfTestBtn")?.addEventListener("click", () => this.runUiAction(async () => {
@@ -1429,11 +1461,11 @@ export class BluetoothPageController {
       this.guardNoWiredConflict("发送 MCU 本地命令");
       const cmd = String(this.byId("btLocalAtInput")?.value ?? "");
       const localReplyEl = this.byId("btLocalReplyBox");
-      if (localReplyEl) localReplyEl.textContent = "正在等待 MCU 本地响应…";
+      if (localReplyEl) localReplyEl.textContent = t("正在等待 MCU 本地响应…");
       const rawReply = await this.spp.sendLocal(cmd);
       // Preserve raw MCU reply verbatim (including +MCUERROR:x / ERROR) for manual AT debugging.
       if (localReplyEl) {
-        localReplyEl.textContent = String(rawReply ?? "").trim() || "(空响应)";
+        localReplyEl.textContent = String(rawReply ?? "").trim() || t("(空响应)");
       }
     }));
 
@@ -1441,21 +1473,14 @@ export class BluetoothPageController {
       this.guardNoWiredConflict("发送 NTN 模组命令");
       const cmd = String(this.byId("btNtnAtInput")?.value ?? "");
       const replyEl = this.byId("btNtnReplyBox");
-      if (replyEl) replyEl.textContent = "正在等待 NTN 模组响应…";
+      if (replyEl) replyEl.textContent = t("正在等待 NTN 模组响应…");
       const result = await this.spp.sendNtn(cmd, {
         onFragment: accumulated => {
           if (replyEl) replyEl.textContent = accumulated.trim();
         }
       });
-      const header = result.ok
-        ? t("NTN 命令执行成功")
-        : t(result.error === 1 ? "NTN 命令格式错误 (error=1)"
-          : result.error === 6 ? "NTN 通道忙 (error=6)"
-            : result.error === 12 ? "NTN 模组响应超时 (error=12)"
-              : `NTN 模组错误 (error=${result.error})`);
-      if (replyEl) {
-        replyEl.textContent = `${header}\n${result.fragments.trim()}`.trim();
-      }
+      this.lastNtnReply = result;
+      this.renderNtnManualReply(result);
     }));
 
     this.byId("btClearLogBtn")?.addEventListener("click", () => {
@@ -1558,8 +1583,31 @@ export class BluetoothPageController {
     if (buildEl) buildEl.textContent = `${ver.hw ?? "—"} · ${ver.build ?? "—"}`;
   }
 
+  renderRuntimeStatDisplay(stat) {
+    if (!stat) return;
+    const el = this.byId("btRuntimeStatVal");
+    if (el) {
+      el.textContent = t(`模式 ${stat.mode} · 注册 ${stat.registered} · 待发队列 RAM=${stat.ram_blocks}/Flash=${stat.flash_pending}`);
+    }
+  }
+
+  renderNtnManualReply(result) {
+    if (!result) return;
+    const replyEl = this.byId("btNtnReplyBox");
+    const header = result.ok
+      ? t("NTN 命令执行成功")
+      : t(result.error === 1 ? "NTN 命令格式错误 (error=1)"
+        : result.error === 6 ? "NTN 通道忙 (error=6)"
+          : result.error === 12 ? "NTN 模组响应超时 (error=12)"
+            : `NTN 模组错误 (error=${result.error})`);
+    if (replyEl) {
+      replyEl.textContent = `${header}\n${String(result.fragments ?? "").trim()}`.trim();
+    }
+  }
+
   renderIdentityData(ident) {
     if (!ident) return;
+    this.lastIdentityData = ident;
     const mac = normalizeMac(ident.mac);
     if (mac && this.spp.isConnected()) {
       this.currentSppMac = mac;
@@ -1589,18 +1637,25 @@ export class BluetoothPageController {
     this.namePollActive = !(state === "APPLIED" || state === "SAVE_FAILED" || state === "INVALID_NAME");
     this.lastNameQueryMs = Date.now();
 
+    this.lastBtNameData = data;
+    this.renderBtNameDisplay(data);
+    if (state === "SAVE_FAILED" || state === "INVALID_NAME") {
+      throw new Error(`蓝牙名称未生效 (${state}, error=${data.last_error ?? "?"})`);
+    }
+  }
+
+  renderBtNameDisplay(data) {
+    if (!data) return;
+    const state = String(data.state ?? "");
     const stateEl = this.byId("btNameStateVal");
     if (stateEl) {
-      stateEl.textContent = `${data.mode} · ${data.source} · ${state}${state === "DEFERRED" ? "（已写入蓝牙 VM，断开蓝牙连接后自动生效）" : ""}`;
+      stateEl.textContent = `${data.mode} · ${data.source} · ${state}${state === "DEFERRED" ? t("（已写入蓝牙 VM，断开蓝牙连接后自动生效）") : ""}`;
     }
     const nameLine = t(`期望名称: ${data.desired} | 当前生效: ${data.applied} | MAC: ${data.mac || "—"} | 错误码: ${data.last_error}`);
     const detail = this.byId("btNameDetailVal");
     if (detail) {
       if (detail.dataset) detail.dataset.nameLine = nameLine;
       detail.textContent = [nameLine, detail.dataset?.identLine ?? ""].filter(Boolean).join("\n");
-    }
-    if (state === "SAVE_FAILED" || state === "INVALID_NAME") {
-      throw new Error(`蓝牙名称未生效 (${state}, error=${data.last_error ?? "?"})`);
     }
   }
 
@@ -1643,27 +1698,42 @@ export class BluetoothPageController {
       }
       const pass = data.nor_ready && data.queue_ready;
       const activeMac = this.spp.isConnected() && this.spp.epoch === sessionEpoch
-        ? (this.currentSppMac || "未上报")
-        : "未上报";
-      const lines = [
-        t(`总体结论：${pass ? "存储与核心检查通过" : "检测到终端存储异常"} (关联设备 MAC: ${activeMac})`),
-        `• ${t("外置 NOR Flash")}：${t(data.nor_ready ? "可用" : "初始化或分区异常")}`,
-        `• ${t("离线续传队列")}：${t(data.queue_ready ? "可用" : "不可用")}`,
-        `• ${t("参数持久化")}：${t(data.config_saved ? "已加载保存配置" : "使用默认配置")}`,
-        `• ${t("GNSS 定位")}：${t(data.gnss_valid ? "定位有效" : "未定位")}`,
-        `• ${t("卫星网络注册")}：${t(modemRegistrationLabel(Number(data.registered)))}`
-      ];
-      if (data.sn) lines.push(`• ${t("终端 SN")}：${data.sn}`);
-      if (Number.isInteger(data.ntn_error) && data.ntn_error !== 0) {
-        lines.push(`• ${t("NTN 最近错误码")}：${data.ntn_error}`);
-      }
-      if (outEl) outEl.textContent = lines.join("\n");
+        ? (this.currentSppMac || "")
+        : "";
+      this.lastSelfTestState = { status: "done", data, pass, activeMac };
+      this.renderSelfTestDisplay();
     } catch {
-      if (outEl) outEl.textContent = t("终端自检未完成，请确认蓝牙连接与固件支持");
+      this.lastSelfTestState = { status: "error" };
+      this.renderSelfTestDisplay();
     } finally {
       this.selfTestBusy = false;
       this.syncControls();
     }
+  }
+
+  renderSelfTestDisplay() {
+    const outEl = this.byId("btSelfTestResult");
+    const st = this.lastSelfTestState;
+    if (!outEl || !st) return;
+    if (st.status === "error") {
+      outEl.textContent = t("终端自检未完成，请确认蓝牙连接与固件支持");
+      return;
+    }
+    const { data, pass, activeMac } = st;
+    const macLabel = activeMac || t("未上报");
+    const lines = [
+      t(`总体结论：${pass ? "存储与核心检查通过" : "检测到终端存储异常"} (关联设备 MAC: ${macLabel})`),
+      `• ${t("外置 NOR Flash")}：${t(data.nor_ready ? "可用" : "初始化或分区异常")}`,
+      `• ${t("离线续传队列")}：${t(data.queue_ready ? "可用" : "不可用")}`,
+      `• ${t("参数持久化")}：${t(data.config_saved ? "已加载保存配置" : "使用默认配置")}`,
+      `• ${t("GNSS 定位")}：${t(data.gnss_valid ? "定位有效" : "未定位")}`,
+      `• ${t("卫星网络注册")}：${t(modemRegistrationLabel(Number(data.registered)))}`
+    ];
+    if (data.sn) lines.push(`• ${t("终端 SN")}：${data.sn}`);
+    if (Number.isInteger(data.ntn_error) && data.ntn_error !== 0) {
+      lines.push(`• ${t("NTN 最近错误码")}：${data.ntn_error}`);
+    }
+    outEl.textContent = lines.join("\n");
   }
 
   async refreshGnssAndTime() {
@@ -1883,6 +1953,31 @@ export class BluetoothPageController {
     };
   }
 
+  renderSettingsOutcome(viewState) {
+    if (!viewState) return;
+    const { rendered, aggregatePersist, isSaving } = viewState;
+    const statusEl = this.byId("btSettingsStatusVal");
+    const summaryEl = this.byId("btSettingsSummaryVal");
+    const modeLabel = rendered.effectiveMode === 0 ? t("模式 0 (AT 透传)") : t("模式 1 (数据终端)");
+    if (summaryEl) {
+      summaryEl.textContent = !rendered.actualHost || rendered.remotePort === 0
+        ? t(`当前为 ${modeLabel} · UDP 目标服务器尚未配置`)
+        : t(`当前为 ${modeLabel} · 目标服务器 ${rendered.actualHost}:${rendered.remotePort} (本地端口 ${rendered.localPort})`);
+      summaryEl.className = "connection-message ok";
+    }
+    if (statusEl) {
+      if (!isSaving) {
+        statusEl.textContent = t("已同步设备真实配置");
+      } else if (aggregatePersist === "persisted") {
+        statusEl.textContent = t("配置已保存并回读核验通过");
+      } else if (aggregatePersist === "volatile") {
+        statusEl.textContent = t("配置已临时生效（未持久化至 Flash）");
+      } else {
+        statusEl.textContent = t("配置已生效（持久化状态未知）");
+      }
+    }
+  }
+
   async readAllTerminalSettings(expectations = null) {
     return this.writeSettingsAndVerify([], expectations);
   }
@@ -1976,24 +2071,8 @@ export class BluetoothPageController {
         throw new Error("设备回读值与写入预期不一致，请检查终端状态");
       }
 
-      const modeLabel = rendered.effectiveMode === 0 ? t("模式 0 (AT 透传)") : t("模式 1 (数据终端)");
-      if (summaryEl) {
-        summaryEl.textContent = !rendered.actualHost || rendered.remotePort === 0
-          ? t(`当前为 ${modeLabel} · UDP 目标服务器尚未配置`)
-          : t(`当前为 ${modeLabel} · 目标服务器 ${rendered.actualHost}:${rendered.remotePort} (本地端口 ${rendered.localPort})`);
-        summaryEl.className = "connection-message ok";
-      }
-      if (statusEl) {
-        if (!isSaving) {
-          statusEl.textContent = t("已同步设备真实配置");
-        } else if (aggregatePersist === "persisted") {
-          statusEl.textContent = t("配置已保存并回读核验通过");
-        } else if (aggregatePersist === "volatile") {
-          statusEl.textContent = t("配置已临时生效（未持久化至 Flash）");
-        } else {
-          statusEl.textContent = t("配置已生效（持久化状态未知）");
-        }
-      }
+      this.lastSettingsView = { snapshot, rendered, aggregatePersist, isSaving };
+      this.renderSettingsOutcome(this.lastSettingsView);
       return { ...snapshot, rendered, aggregatePersist };
     } catch (error) {
       if (statusEl) {

@@ -212,4 +212,82 @@ test('app.js wired connect and +MCUBTIDENT events throw zero ReferenceError when
   assert.match(makeEl('btNameIdentity').textContent, /862130042600002/);
 });
 
+test('P1-1/P1-2/P1-4: dynamic BT errors/missing MAC translate and setUiLanguage notifies listeners for zh->en->ar->zh re-render', async () => {
+  const { setUiLanguage, onUiLanguageChange, t } = await import('../src/i18n.js');
+  const { BluetoothPageController } = await import('../src/bt-page.js');
+
+  const els = new Map();
+  const makeEl = id => {
+    if (!els.has(id)) {
+      els.set(id, {
+        id, value: '', textContent: '', innerHTML: '', className: '',
+        hidden: false, disabled: false, checked: false, style: {}, dataset: {},
+        handlers: {},
+        addEventListener(type, fn) { this.handlers[type] = fn; },
+        classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+        querySelectorAll: () => []
+      });
+    }
+    return els.get(id);
+  };
+  globalThis.document = {
+    getElementById: id => makeEl(id),
+    querySelectorAll: () => [],
+    documentElement: { lang: 'zh-CN', dir: 'ltr' },
+    body: {},
+    title: 'NTN终端 PC配置台',
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+  globalThis.localStorage = { getItem: () => 'zh', setItem() {} };
+  const langEvents = [];
+  globalThis.window = {
+    location: { origin: 'http://127.0.0.1:8765' },
+    dispatchEvent(ev) { langEvents.push(ev.type + ':' + ev.detail?.language); }
+  };
+  globalThis.CustomEvent = class CustomEvent { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } };
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+
+  const page = new BluetoothPageController({ doc: globalThis.document, win: globalThis.window }).mount();
+  const listenerHits = [];
+  const unsub = onUiLanguageChange(l => listenerHits.push(l));
+
+  // Populate structured B3 runtime, B3 self-test (no MAC), B4 DEFERRED, B8 error=99
+  page.lastRuntimeStat = { mode: 0, registered: 1, ram_blocks: 2, flash_pending: 3 };
+  page.renderRuntimeStatDisplay(page.lastRuntimeStat);
+  page.lastSelfTestState = {
+    status: 'done',
+    pass: true,
+    activeMac: '',
+    data: { nor_ready: true, queue_ready: true, config_saved: true, gnss_valid: false, registered: 4 }
+  };
+  page.renderSelfTestDisplay();
+  page.lastBtNameData = { mode: 'MANUAL', source: 'VM', state: 'DEFERRED', desired: 'NTN-Test', applied: 'NTN-Old', mac: 'A0:AE:AE:27:66:F0', last_error: 0 };
+  page.renderBtNameDisplay(page.lastBtNameData);
+  page.lastNtnReply = { ok: false, error: 99, fragments: 'RAW_AT_BODY_OK' };
+  page.renderNtnManualReply(page.lastNtnReply);
+
+  // Switch to English via setUiLanguage (same path used by User Guide selector!)
+  setUiLanguage('en', { persist: false });
+  assert.equal(t('定位查询失败'), 'GNSS query failed');
+  assert.equal(t('GNSS 未配置'), 'GNSS not configured');
+  assert.equal(t('NTN 模组错误 (error=99)'), 'NTN module error (error=99)');
+  assert.equal(makeEl('btRuntimeStatVal').textContent, 'Mode 0 · Reg 1 · Queue RAM=2/Flash=3');
+  assert.match(makeEl('btSelfTestResult').textContent, /Device MAC: Not reported/);
+  assert.doesNotMatch(makeEl('btSelfTestResult').textContent, /未上报/);
+  assert.match(makeEl('btNameStateVal').textContent, /DEFERRED \(saved to BT VM/);
+  assert.match(makeEl('btNtnReplyBox').textContent, /^NTN module error \(error=99\)\nRAW_AT_BODY_OK$/);
+  assert.ok(langEvents.includes('ntn:languagechange:en'));
+  assert.ok(listenerHits.includes('en'));
+
+  // Switch to Arabic and back to Chinese -> MUST revert cleanly to Chinese!
+  setUiLanguage('ar', { persist: false });
+  assert.equal(makeEl('btRuntimeStatVal').textContent, 'Mode 0 · Reg 1 · Queue RAM=2/Flash=3');
+  setUiLanguage('zh', { persist: false });
+  assert.equal(makeEl('btRuntimeStatVal').textContent, '模式 0 · 注册 1 · 待发队列 RAM=2/Flash=3');
+  assert.match(makeEl('btSelfTestResult').textContent, /关联设备 MAC: 未上报/);
+  assert.match(makeEl('btNtnReplyBox').textContent, /^NTN 模组错误 \(error=99\)\nRAW_AT_BODY_OK$/);
+  unsub();
+});
+
+
 
