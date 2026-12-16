@@ -8,7 +8,7 @@ const LANG_META = {
   fr: { htmlLang: "fr", dir: "ltr" },
   ru: { htmlLang: "ru", dir: "ltr" },
   es: { htmlLang: "es", dir: "ltr" },
-  ar: { htmlLang: "ar", dir: "rtl" }
+  ar: { htmlLang: "ar", dir: "ltr" }
 };
 
 const zhToEn = {
@@ -283,7 +283,9 @@ const zhToEn = {
   "当前 RS232 波特率：未知": "Current RS232 baud rate: unknown",
   "目标波特率 (8N1)": "Target baud rate (8N1)",
   "MCU 本地命令 (TYPE=0x01 · 如 AT+MCUCAP? / AT+MCUAPN?)": "MCU local command (TYPE=0x01 · e.g., AT+MCUCAP? / AT+MCUAPN?)",
-  "NTN 模组原始 AT 命令 (TYPE=0x03 · 如 ATI / AT+CGMR / AT+CSQ)": "NTN module raw AT command (TYPE=0x03 · e.g., ATI / AT+CGMR / AT+CSQ)"
+  "NTN 模组原始 AT 命令 (TYPE=0x03 · 如 ATI / AT+CGMR / AT+CSQ)": "NTN module raw AT command (TYPE=0x03 · e.g., ATI / AT+CGMR / AT+CSQ)",
+  "电脑连接设备的蓝牙：未连接有线串口（无法自动识别当前串口设备，请人工确认要连接的蓝牙）": "PC-connected device Bluetooth: wired serial disconnected (cannot auto-identify wired board; confirm target manually).",
+  "未连接有线串口。请扫描附近 NTN 蓝牙，或使用浏览器选择器人工选板。": "Wired serial disconnected. Scan nearby NTN Bluetooth devices or select manually in the browser dialog."
 };
 
 const zhToFr = {
@@ -1227,6 +1229,10 @@ export function t(zh) {
       ar: `تمت مصادقة BLE (${ver})`
     };
     return tpl[language] || tpl.en;
+  }
+  const originHintMatch = zh.match(/^当前安全源: (.+) \(端口变更后需重新授权浏览器设备\)$/);
+  if (originHintMatch) {
+    return `Origin: ${originHintMatch[1]} (changing port requires re-authorizing browser devices)`;
   }
   const connFailMatch = zh.match(/^连接未建立：(.*)$/);
   if (connFailMatch) {

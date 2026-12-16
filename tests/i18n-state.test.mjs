@@ -57,7 +57,7 @@ test('language switching translates in place and preserves serial log and form v
 
   selector.value='ar';selector.change();
   assert.equal(document.documentElement.lang,'ar');
-  assert.equal(document.documentElement.dir,'rtl');
+  assert.equal(document.documentElement.dir,'ltr');
   assert.equal(nodes[0].nodeValue,'إصدار البرنامج الثابت');
   assert.equal(nodes[3].nodeValue,'TX 原始HEX 00 FF');
 
