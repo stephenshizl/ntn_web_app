@@ -415,6 +415,11 @@ const zhToEn = {
   "设置事务失败：": "Settings transaction failed: ",
   "配置名": "Configured name",
   "提示：设备响应未携带明确的持久化布尔标志，当前 Flash 持久化状态未知。": "Note: The device response did not include an explicit persistence boolean flag; Flash persistence status is unknown.",
+  "查询超时": "Query timed out",
+  "模组通道忙": "Modem channel busy",
+  "模组返回错误": "Modem returned error",
+  "查询失败": "Query failed",
+  "历史读数": "Historical reading",
   "(空响应)": "(empty reply)"
 };
 

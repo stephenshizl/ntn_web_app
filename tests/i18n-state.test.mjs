@@ -743,6 +743,215 @@ test('Round 2 P0 real initFactoryTest mounts 5 cards / 16 subchecks with zero Re
   }
 });
 
+test('Round 3 P1-1 & P1-2: B7 readback mismatch keeps actual 57600 bps, mid-read marks historical, A->B session sends 0 extra cmds and preserves B busy lock', async () => {
+  const { setUiLanguage } = await import('../src/i18n.js');
+  const { BluetoothPageController } = await import('../src/bt-page.js');
+
+  const els = new Map();
+  const makeEl = id => {
+    if (!els.has(id)) {
+      els.set(id, {
+        id, value: '', textContent: '', innerHTML: '', className: '',
+        hidden: false, disabled: false, checked: false, style: {}, dataset: {},
+        handlers: {},
+        addEventListener(type, fn) { this.handlers[type] = fn; },
+        classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+        querySelectorAll: () => []
+      });
+    }
+    return els.get(id);
+  };
+  globalThis.document = {
+    getElementById: id => makeEl(id),
+    querySelectorAll: () => [],
+    documentElement: { lang: 'zh-CN', dir: 'ltr' },
+    body: {},
+    title: 'NTN终端 PC配置台',
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+  globalThis.localStorage = { getItem: () => 'zh', setItem() {} };
+  globalThis.window = { location: { origin: 'http://127.0.0.1:8765' }, dispatchEvent() {} };
+  globalThis.CustomEvent = class CustomEvent { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } };
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+
+  setUiLanguage('zh', { persist: false });
+  const page = new BluetoothPageController({ doc: globalThis.document, win: globalThis.window }).mount();
+
+  let connected = true;
+  let epoch = 1;
+  let localHandler = async () => 'OK\r\n';
+  page.spp.isConnected = () => connected;
+  Object.defineProperty(page.spp, 'epoch', { get: () => epoch });
+  page.spp.sendLocal = async cmd => localHandler(cmd);
+
+  const makeSnapHandler = baud => async cmd => {
+    if (cmd === 'AT+MCUMODE?') return '+MCUMODE:{"effective":0,"saved":0,"persisted":true}\r\nOK\r\n';
+    if (cmd === 'AT+MCUHOST?') return '+MCUHOST:{"host":"192.0.2.20"}\r\nOK\r\n';
+    if (cmd === 'AT+MCUPORT?') return '+MCUPORT:{"remote":9000,"local":0}\r\nOK\r\n';
+    if (cmd === 'AT+MCURS232?') return `+MCURS232:{"effective_baud":${baud},"saved_baud":${baud},"format":"8N1"}\r\nOK\r\n`;
+    return 'OK\r\n';
+  };
+
+  // 1) First read succeeds at 115200 bps
+  localHandler = makeSnapHandler(115200);
+  await page.readAllTerminalSettings();
+  assert.equal(makeEl('btBaudSelect').value, '115200');
+  assert.match(makeEl('btRs232CurrentVal').textContent, /115200 bps/);
+
+  // 2) Second read returns complete 57600 bps when expecting 115200 bps -> must display 57600 bps (NOT stale 115200!)
+  localHandler = makeSnapHandler(57600);
+  await assert.rejects(() => page.readAllTerminalSettings({ expectedEffectiveBaud: 115200 }), /115200.*57600/);
+  assert.equal(makeEl('btBaudSelect').value, '57600');
+  assert.match(makeEl('btRs232CurrentVal').textContent, /57600 bps/);
+  assert.doesNotMatch(makeEl('btRs232CurrentVal').textContent, /115200 bps/);
+  setUiLanguage('en', { persist: false });
+  assert.match(makeEl('btRs232CurrentVal').textContent, /57600 bps/);
+  assert.doesNotMatch(makeEl('btRs232CurrentVal').textContent, /115200 bps/);
+  assert.doesNotMatch(makeEl('btRs232CurrentVal').textContent, /Historical reading/);
+
+  // 3) Third read fails mid-way -> retained 57600 reading is explicitly marked historical
+  localHandler = async cmd => (cmd === 'AT+MCUMODE?' ? '+MCUMODE:{"effective":0,"saved":0,"persisted":true}\r\nOK\r\n' : 'ERROR\r\n');
+  await assert.rejects(() => page.readAllTerminalSettings());
+  assert.match(makeEl('btRs232CurrentVal').textContent, /57600 bps.*Historical reading/);
+  setUiLanguage('zh', { persist: false });
+  assert.match(makeEl('btRs232CurrentVal').textContent, /57600 bps.*历史读数/);
+
+  // 4) Retry succeeds -> clears historical label
+  localHandler = makeSnapHandler(57600);
+  await page.readAllTerminalSettings();
+  assert.doesNotMatch(makeEl('btRs232CurrentVal').textContent, /历史读数/);
+  assert.equal(makeEl('btSettingsStatusVal').textContent, '已同步设备真实配置');
+
+  // 5) P1-2: Session A in-flight query -> disconnect A -> connect B -> start B query -> release A reply
+  let resolveA;
+  let resolveBFirst;
+  const sessionBCmds = [];
+  localHandler = async cmd => new Promise(resolve => { resolveA = resolve; });
+  const promiseA = page.readAllTerminalSettings();
+
+  // Disconnect A and connect B
+  connected = false;
+  epoch += 1;
+  page.resetSppSessionState();
+  connected = true;
+  epoch += 1;
+  page.sppSessionToken += 1;
+
+  // Start B's query and record all commands sent on B
+  localHandler = async cmd => {
+    sessionBCmds.push(cmd);
+    if (cmd === 'AT+MCUMODE?' && !resolveBFirst) {
+      return new Promise(resolve => { resolveBFirst = resolve; });
+    }
+    return makeSnapHandler(38400)(cmd);
+  };
+  const promiseB = page.readAllTerminalSettings();
+  assert.equal(page.settingsBusy, true);
+  assert.deepEqual(sessionBCmds, ['AT+MCUMODE?']);
+
+  // Now release A's old reply -> A must send 0 commands to B and MUST NOT clear B's busy lock!
+  resolveA('+MCUMODE:{"effective":0,"saved":0,"persisted":true}\r\nOK\r\n');
+  const resA = await promiseA;
+  assert.equal(resA, null);
+  assert.deepEqual(sessionBCmds, ['AT+MCUMODE?'], 'aborted session A must send 0 extra commands to session B');
+  assert.equal(page.settingsBusy, true, 'session A finally must not clear session B busy lock');
+
+  // Now let B finish cleanly
+  resolveBFirst('+MCUMODE:{"effective":0,"saved":0,"persisted":true}\r\nOK\r\n');
+  await promiseB;
+  assert.equal(page.settingsBusy, false);
+  assert.equal(makeEl('btBaudSelect').value, '38400');
+  assert.deepEqual(sessionBCmds, ['AT+MCUMODE?', 'AT+MCUHOST?', 'AT+MCUPORT?', 'AT+MCURS232?']);
+});
+
+test('Round 3 P1-3: B6 SIM/registration status and all 5 factory cards dynamic texts localize without Chinese leakage', async () => {
+  const { setUiLanguage } = await import('../src/i18n.js');
+  const { BluetoothPageController } = await import('../src/bt-page.js');
+  const { formatFactoryDisplayText } = await import('../src/factory-test.js');
+
+  const els = new Map();
+  const makeEl = id => {
+    if (!els.has(id)) {
+      els.set(id, {
+        id, value: '', textContent: '', innerHTML: '', className: '',
+        hidden: false, disabled: false, checked: false, style: {}, dataset: {},
+        handlers: {},
+        addEventListener(type, fn) { this.handlers[type] = fn; },
+        classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+        querySelectorAll: () => []
+      });
+    }
+    return els.get(id);
+  };
+  globalThis.document = {
+    getElementById: id => makeEl(id),
+    querySelectorAll: () => [],
+    documentElement: { lang: 'en', dir: 'ltr' },
+    body: {},
+    title: 'NTN终端 PC配置台',
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+  globalThis.localStorage = { getItem: () => 'en', setItem() {} };
+  globalThis.window = { location: { origin: 'http://127.0.0.1:8765' }, dispatchEvent() {} };
+  globalThis.CustomEvent = class CustomEvent { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } };
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+
+  setUiLanguage('en', { persist: false });
+  const page = new BluetoothPageController({ doc: globalThis.document, win: globalThis.window }).mount();
+  page.spp.isConnected = () => true;
+  Object.defineProperty(page.spp, 'epoch', { get: () => 1 });
+
+  // B6 SIM READY + CEREG 0,1 in English
+  page.spp.sendNtn = async cmd => (cmd === 'AT+CPIN?'
+    ? { ok: true, error: 0, fragments: '+CPIN: READY\r\nOK\r\n' }
+    : { ok: true, error: 0, fragments: '+CEREG: 0,1\r\nOK\r\n' });
+  await page.queryModemStatus(true);
+  await page.queryModemStatus(false);
+  assert.doesNotMatch(makeEl('btSimStatusVal').textContent, /[\u4e00-\u9fff]/);
+  assert.doesNotMatch(makeEl('btNetStatusVal').textContent, /[\u4e00-\u9fff]/);
+  assert.match(makeEl('btSimStatusVal').textContent, /SIM inserted and ready/i);
+  assert.match(makeEl('btNetStatusVal').textContent, /Registered \(home\)/i);
+
+  // Switch back to Chinese -> restores Chinese labels with same clock
+  setUiLanguage('zh', { persist: false });
+  assert.match(makeEl('btSimStatusVal').textContent, /已插卡，SIM就绪/);
+  assert.match(makeEl('btNetStatusVal').textContent, /已注册（本地）/);
+
+  // B6 busy & timeout error codes
+  setUiLanguage('en', { persist: false });
+  page.spp.sendNtn = async () => ({ ok: false, error: 6, fragments: '' });
+  await page.queryModemStatus(false);
+  assert.equal(makeEl('btNetStatusVal').textContent, 'Modem channel busy');
+  page.spp.sendNtn = async () => ({ ok: false, error: 12, fragments: '' });
+  await page.queryModemStatus(true);
+  assert.equal(makeEl('btSimStatusVal').textContent, 'Query timed out');
+
+  // Factory 5 cards / 16 subchecks & diagnoses English localization
+  const factorySamples = [
+    'effective=0 · 出货模式0已持久化',
+    '115200 8N1 · 4/4帧 OK · RTT 8ms',
+    'RS232 连续 4 帧校验未通过，请检查线缆或串口接触',
+    'UID:1234ABCD · V3.0.0 · SN:(未写)',
+    '当轮双向应答正常 (NPL_OK · 12ms)',
+    '校验通过帧 +14 / +1024B · CRC错+0',
+    '等待新鲜定位… sats=4 (剩余 19s)',
+    '因导航语句流异常跳过等待',
+    '在线 (age=25ms · MAC A0:AE:AE:27:66:F0)',
+    'NTN-Terminal-862130042600001 (IMEI三方一致)',
+    'UART3 正常 · V00_R005_CA033',
+    '已入网 (CEREG stat=1 本地)',
+    'BY25Q64ES · JEDEC 684017 · 8MiB / 扇区4096B',
+    'kvdb 就绪 · store_forward 就绪',
+    '0x7FF000 (off=0) · 64B写读+4096B还原+邻区64B完好 (18ms)',
+    '测试已人工中止'
+  ];
+  for (const sample of factorySamples) {
+    const en = formatFactoryDisplayText(sample, true);
+    assert.doesNotMatch(en, /[\u4e00-\u9fff]/, `factory English output still contains Chinese: ${sample} -> ${en}`);
+  }
+});
+
+
 
 
 
