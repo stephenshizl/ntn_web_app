@@ -1167,6 +1167,15 @@ const CONNECTED_WORD = {
   ar: "متصل"
 };
 
+const FILE_PICKER_TEXT = {
+  zh: { btn: "选择文件", empty: "未选择任何文件" },
+  en: { btn: "Choose file", empty: "No file chosen" },
+  fr: { btn: "Choisir un fichier", empty: "Aucun fichier choisi" },
+  ru: { btn: "Выбрать файл", empty: "Файл не выбран" },
+  es: { btn: "Elegir archivo", empty: "Ningún archivo seleccionado" },
+  ar: { btn: "اختر ملفاً", empty: "لم يتم اختيار ملف" }
+};
+
 const anyToZh = new Map();
 for (const dict of Object.values(DICTS)) {
   for (const [zh, tr] of Object.entries(dict)) {
@@ -1234,7 +1243,7 @@ function applyLanguage() {
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
   for (const node of nodes) {
-    if (node.parentElement?.closest("#serialLog, #rawLog, #queryResponse, #btCtrl2Log, #btNameDetailVal, #btLocalReplyBox, #btNtnReplyBox, #btSelfTestResult, #userGuideDialog, #languageSelect, textarea, script, style")) continue;
+    if (node.parentElement?.closest("#serialLog, #rawLog, #queryResponse, #btCtrl2Log, #btNameDetailVal, #btLocalReplyBox, #btNtnReplyBox, #btSelfTestResult, #userGuideDialog, #languageSelect, .file-picker-proxy, textarea, script, style")) continue;
     const value = node.nodeValue;
     const trimmed = value.trim();
     if (!trimmed) continue;
@@ -1257,6 +1266,49 @@ function applyLanguage() {
       el.textContent = language === "zh" ? zh : t(zh);
     }
   }
+  syncLocalizedFileInputs();
+}
+
+function syncLocalizedFileInputs() {
+  if (typeof document?.querySelectorAll !== "function" || typeof document?.createElement !== "function") return;
+  const labels = FILE_PICKER_TEXT[language] ?? FILE_PICKER_TEXT.en;
+  document.querySelectorAll('input[type="file"]').forEach(input => {
+    let proxy = input.nextElementSibling;
+    if (!proxy || !proxy.classList?.contains("file-picker-proxy")) {
+      input.classList.add("i18n-file-hidden");
+      proxy = document.createElement("span");
+      proxy.className = "file-picker-proxy";
+      const btn = document.createElement("span");
+      btn.className = "file-picker-btn";
+      const name = document.createElement("span");
+      name.className = "file-picker-name";
+      proxy.append(btn, name);
+      input.insertAdjacentElement("afterend", proxy);
+      proxy.addEventListener("click", event => {
+        if (input.disabled) {
+          event.preventDefault();
+          return;
+        }
+        // If not wrapped inside a <label>, forward click explicitly to native input
+        if (!input.closest("label")) {
+          input.click();
+        }
+      });
+      input.addEventListener("change", () => {
+        const cur = FILE_PICKER_TEXT[language] ?? FILE_PICKER_TEXT.en;
+        const chosen = input.files?.[0]?.name || "";
+        name.textContent = chosen || cur.empty;
+      });
+    }
+    const btnEl = proxy.querySelector(".file-picker-btn");
+    const nameEl = proxy.querySelector(".file-picker-name");
+    if (btnEl) btnEl.textContent = labels.btn;
+    if (nameEl) {
+      const chosen = input.files?.[0]?.name || "";
+      nameEl.textContent = chosen || labels.empty;
+    }
+    proxy.classList.toggle("disabled", Boolean(input.disabled));
+  });
 }
 
 export function getUiLanguage() {

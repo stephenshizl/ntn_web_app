@@ -111,3 +111,8 @@ footer { padding: 0 24px 30px; text-align: center; color: var(--muted); font-siz
 .guide-content h3 { font-size: 17px; margin: 22px 0 6px; }
 .guide-content p { margin: 0; }
 .guide-content p + p { margin-top: 8px; }
+.file-picker-proxy { display: inline-flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 10px; background: white; cursor: pointer; box-sizing: border-box; }
+.file-picker-proxy.disabled { opacity: 0.55; cursor: not-allowed; }
+.file-picker-btn { display: inline-flex; align-items: center; padding: 3px 10px; border: 1px solid #b8c6d1; border-radius: 6px; background: #f3f6f9; color: var(--text); font-size: 13px; white-space: nowrap; }
+.file-picker-name { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+input[type="file"].i18n-file-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }
