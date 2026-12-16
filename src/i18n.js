@@ -1213,6 +1213,11 @@ function toChinese(value) {
     }
   }
   return value
+    .replace(/^Origin: (.+) \(changing port requires re-authorizing browser devices\)$/, "当前安全源: $1 （端口变更后需重新授权浏览器设备）")
+    .replace(/^Origine : (.+) \(changer de port nécessite une nouvelle autorisation\)$/, "当前安全源: $1 （端口变更后需重新授权浏览器设备）")
+    .replace(/^Источник: (.+) \(смена порта требует повторного разрешения устройств\)$/, "当前安全源: $1 （端口变更后需重新授权浏览器设备）")
+    .replace(/^Origen: (.+) \(cambiar el puerto requiere reautorizar los dispositivos\)$/, "当前安全源: $1 （端口变更后需重新授权浏览器设备）")
+    .replace(/^الأصل: (.+) \(تغيير المنفذ يتطلب إعادة تفويض أجهزة المتصفح\)$/, "当前安全源: $1 （端口变更后需重新授权浏览器设备）")
     .replace(/^(\d+) · (Connected|Connecté|Подключено|Conectado|متصل)$/, "$1 · 已连接")
     .replace(/^Serial connected\. Current settings: (.+), 8N1, no flow control\.$/, "串口已连接，当前参数：$1、8N1、无流控。")
     .replace(/^Connected to (.+)\. Current serial settings: (.+), 8N1, no flow control\.$/, "已连接 $1，当前串口参数：$2、8N1、无流控。")
@@ -1243,6 +1248,15 @@ function applyLanguage() {
     const zh = toChinese(element.placeholder);
     element.placeholder = language === "zh" ? zh : t(zh);
   });
+  for (const logId of ["serialLog", "btCtrl2Log"]) {
+    const el = document.getElementById?.(logId);
+    if (!el || typeof el.textContent !== "string") continue;
+    const trimmed = el.textContent.trim();
+    const zh = toChinese(trimmed);
+    if (zh === "等待串口连接…" || zh === "等待蓝牙连接…") {
+      el.textContent = language === "zh" ? zh : t(zh);
+    }
+  }
 }
 
 export function getUiLanguage() {
@@ -1331,9 +1345,17 @@ export function t(zh) {
   if (dotZhMatch) {
     return `${dotZhMatch[1]} · ${t(dotZhMatch[2])}`;
   }
-  const originHintMatch = zh.match(/^当前安全源: (.+) \(端口变更后需重新授权浏览器设备\)$/);
+  const originHintMatch = zh.match(/^当前安全源:\s*(.+?)\s*[（(]端口变更后需重新授权浏览器设备[）)]$/);
   if (originHintMatch) {
-    return `Origin: ${originHintMatch[1]} (changing port requires re-authorizing browser devices)`;
+    const origin = originHintMatch[1];
+    const tpl = {
+      en: `Origin: ${origin} (changing port requires re-authorizing browser devices)`,
+      fr: `Origine : ${origin} (changer de port nécessite une nouvelle autorisation)`,
+      ru: `Источник: ${origin} (смена порта требует повторного разрешения устройств)`,
+      es: `Origen: ${origin} (cambiar el puerto requiere reautorizar los dispositivos)`,
+      ar: `الأصل: ${origin} (تغيير المنفذ يتطلب إعادة تفويض أجهزة المتصفح)`
+    };
+    return tpl[language] || tpl.en;
   }
   const connFailMatch = zh.match(/^连接未建立：(.*)$/);
   if (connFailMatch) {
