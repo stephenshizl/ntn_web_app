@@ -17,6 +17,7 @@ import {
   validEndpointHost
 } from "./ctrl2-codec.js";
 import { BtSppClient, hasCtrl2LocalOk } from "./bt-spp-client.js";
+import { t } from "./i18n.js";
 import { BtBleOtaController, evaluateBleCandidateSelection, normalizeMac } from "./bt-ble-ota.js";
 
 const BT_NAME_PATTERN = /^[A-Za-z0-9_-]{1,31}$/;
@@ -934,27 +935,27 @@ export class BluetoothPageController {
           badge.textContent = `同版本重刷已回读 (v${st.verification?.newDisplayVersion ?? st.verification?.newVersion ?? ""})`;
           badge.className = "bt-pill warn";
         } else if (st.phase === "pending_manual_target_verification") {
-          badge.textContent = "待人工核验目标身份";
+          badge.textContent = t("待人工核验目标身份");
           badge.className = "bt-pill warn";
         } else if (isVerifyFail) {
-          badge.textContent = "升级后回读核验未通过";
+          badge.textContent = t("升级后回读核验未通过");
           badge.className = "bt-pill error";
         } else if (st.updating || st.phase === "awaiting_loader_gesture") {
-          badge.textContent = st.phase === "awaiting_loader_gesture" ? "等待连接 Loader (阶段2)" : "BLE 固件升级中";
+          badge.textContent = t(st.phase === "awaiting_loader_gesture" ? "等待连接 Loader (阶段2)" : "BLE 固件升级中");
           badge.className = "bt-pill warn";
         } else if (st.phase === "awaiting_post_reboot_verify") {
-          badge.textContent = "待重连核验新版本";
+          badge.textContent = t("待重连核验新版本");
           badge.className = "bt-pill warn";
         } else if (st.ready) {
           badge.textContent = st.isMandatoryLoader
-            ? "恢复引导器 (Loader) 已就绪"
-            : `BLE 已认证 (${st.deviceInfo?.displayVersion ?? st.deviceInfo?.versionName ?? "未知"})`;
+            ? t("恢复引导器 (Loader) 已就绪")
+            : t(`BLE 已认证 (${st.deviceInfo?.displayVersion ?? st.deviceInfo?.versionName ?? "未知"})`);
           badge.className = st.isMandatoryLoader ? "bt-pill warn" : "bt-pill ok";
         } else if (st.phase === "error" || st.phase === "interrupted_recovery") {
-          badge.textContent = "BLE 升级异常/待恢复";
+          badge.textContent = t("BLE 升级异常/待恢复");
           badge.className = "bt-pill error";
         } else {
-          badge.textContent = "BLE 未连接";
+          badge.textContent = t("BLE 未连接");
           badge.className = "bt-pill";
         }
       }
@@ -1218,22 +1219,22 @@ export class BluetoothPageController {
         this.currentSppMac = "";
         this.handoffSppSnapshot = null;
         if (badge) {
-          badge.textContent = "SPP 握手中…";
+          badge.textContent = t("SPP 握手中…");
           badge.className = "bt-pill warn";
         }
         if (msg) {
-          msg.textContent = `正在通过 ${st.portSummary} 执行只读 CTRL2 握手 (AT+MCUVER? / AT+MCUBTIDENT?)，等待终态确认…`;
+          msg.textContent = t(`正在通过 ${st.portSummary} 执行只读 CTRL2 握手 (AT+MCUVER? / AT+MCUBTIDENT?)，等待终态确认…`);
           msg.className = "connection-message info";
         }
       } else if (st.state === "connected") {
         if (badge) {
-          badge.textContent = "业务蓝牙 SPP 已连接";
+          badge.textContent = t("业务蓝牙 SPP 已连接");
           badge.className = "bt-pill ok";
         }
         this.currentSppMac = normalizeMac(st.identity?.mac);
         this.handoffSppSnapshot = null;
         if (msg) {
-          msg.textContent = `蓝牙 SPP 已连接 (${st.probeElapsedMs} ms 握手确认) · MCU ${st.version?.fw ?? ""} · Build ${st.version?.build ?? "—"}${this.currentSppMac ? ` · MAC ${this.currentSppMac}` : ""}`;
+          msg.textContent = t(`蓝牙 SPP 已连接 (${st.probeElapsedMs} ms 握手确认) · MCU ${st.version?.fw ?? ""} · Build ${st.version?.build ?? "—"}${this.currentSppMac ? ` · MAC ${this.currentSppMac}` : ""}`);
           msg.className = "connection-message ok";
         }
         this.renderMcuVersion(st.version);
@@ -1244,13 +1245,13 @@ export class BluetoothPageController {
           this.handoffSppSnapshot = null;
         }
         if (badge) {
-          badge.textContent = "业务蓝牙未连接";
+          badge.textContent = t("业务蓝牙未连接");
           badge.className = st.error ? "bt-pill error" : "bt-pill";
         }
         if (msg) {
           msg.textContent = st.error
-            ? `连接未建立：${st.error}`
-            : "经典蓝牙 SPP 已断开。";
+            ? t(`连接未建立：${st.error}`)
+            : t("经典蓝牙 SPP 已断开。");
           msg.className = st.error ? "connection-message error" : "connection-message info";
         }
         this.resetSppSessionState();

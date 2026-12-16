@@ -203,7 +203,7 @@ export const USER_GUIDE_CONTENT = {
         heading: "6. Liaison métier Bluetooth Classique sur PC (B2 · SPP, appairage Windows requis)",
         paragraphs: [
           "B2 utilise le profil Bluetooth Classique SPP (CTRL2). Par sécurité, Web Serial ne peut pas rechercher des appareils Bluetooth Classique non appairés. Avant la première utilisation, ouvrez Paramètres Windows → Bluetooth et appareils → Ajouter un appareil → Bluetooth et appairez le terminal (ex. NTN-Terminal-<IMEI>).",
-          "Revenez ensuite dans B2 et cliquez sur Connexion SPP standard. Si aucun appareil compatible n'apparaît ou si le navigateur ne prend pas en charge le filtrage SPP, utilisez le Mode compatibilité (port COM sortant / Outgoing dans les options Bluetooth Windows ; les ports USB filaires sont automatiquement bloqués).",
+          "Revenez ensuite dans B2 et cliquez sur Connexion SPP standard. Si aucun appareil compatible n'apparaît ou si le navigateur ne prend pas en charge le filtrage SPP, utilisez le Mode compatibilité : les ports USB filaires (avec VID/PID) sont automatiquement bloqués ; pour un port COM sans type, l'opérateur vérifie le mappage sortant (Outgoing) dans les options Bluetooth Windows avant la poignée de main CTRL2 en lecture seule.",
           "Une fois connecté, les blocs B3 à B8 donnent accès aux fonctions métier équivalentes à l'application mobile : version/état/autodiagnostic MCU, nom et identité Bluetooth, GNSS/UTC, enregistrement NTN et SIM, sauvegarde séquentielle avec relecture, et commandes AT manuelles (MCU / NTN)."
         ]
       },
@@ -273,7 +273,7 @@ export const USER_GUIDE_CONTENT = {
         heading: "6. Бизнес-подключение Classic Bluetooth на ПК (B2 · SPP, требуется сопряжение в Windows)",
         paragraphs: [
           "Раздел B2 использует Classic Bluetooth SPP (CTRL2). По ограничениям Web Serial браузер не может искать несопряжённые устройства Classic Bluetooth. Перед первым использованием откройте Параметры Windows → Bluetooth и устройства → Добавить устройство → Bluetooth и выполните сопряжение с терминалом (например, NTN-Terminal-<IMEI>).",
-          "Затем в B2 нажмите стандартное подключение SPP. Если список пуст или браузер не поддерживает фильтр SPP, используйте режим совместимости (исходящий COM-порт Outgoing в дополнительных параметрах Bluetooth Windows; проводные USB-порты блокируются автоматически).",
+          "Затем в B2 нажмите стандартное подключение SPP. Если список пуст или браузер не поддерживает фильтр SPP, используйте режим совместимости: порты с USB VID/PID блокируются автоматически; для COM-порта без типа оператор подтверждает исходящее (Outgoing) сопоставление в параметрах Bluetooth Windows, после чего выполняется рукопожатие CTRL2 только для чтения.",
           "После подключения панели B3–B8 дают те же функции, что и мобильное приложение: версия/статус/самодиагностика MCU, имя и идентификация Bluetooth, GNSS/UTC, регистрация NTN и SIM, последовательная запись параметров с проверкой чтения и ручная отладка AT (MCU / NTN)."
         ]
       },
@@ -343,7 +343,7 @@ export const USER_GUIDE_CONTENT = {
         heading: "6. Enlace de negocio Bluetooth Clásico en PC (B2 · SPP, requiere emparejamiento en Windows)",
         paragraphs: [
           "B2 utiliza Bluetooth Clásico SPP (CTRL2). Por seguridad de Web Serial, el navegador no puede buscar dispositivos Bluetooth Clásico sin emparejar. Antes del primer uso, abra Configuración de Windows → Bluetooth y dispositivos → Agregar dispositivo → Bluetooth y empareje el terminal (p. ej. NTN-Terminal-<IMEI>).",
-          "Luego vuelva a B2 y pulse Conexión SPP estándar. Si aparece 'No se encontraron dispositivos compatibles' o el navegador no soporta el filtro SPP, use el Modo compatible (puerto COM saliente / Outgoing en Más opciones de Bluetooth de Windows; los puertos USB por cable se bloquean automáticamente).",
+          "Luego vuelva a B2 y pulse Conexión SPP estándar. Si aparece 'No se encontraron dispositivos compatibles' o el navegador no soporta el filtro SPP, use el Modo compatible: los puertos USB con VID/PID se bloquean automáticamente; para puertos COM sin tipo, el operador confirma la asignación saliente (Outgoing) en Más opciones de Bluetooth de Windows antes del saludo CTRL2 de solo lectura.",
           "Una vez conectado, los paneles B3–B8 ofrecen las mismas funciones que la app móvil: versión/estado/autodiagnóstico del MCU, nombre e identidad Bluetooth, GNSS/UTC, registro NTN y SIM, guardado secuencial con verificación por lectura y depuración AT manual (MCU / NTN)."
         ]
       },
@@ -413,7 +413,7 @@ export const USER_GUIDE_CONTENT = {
         heading: "6. اتصال الأعمال عبر البلوتوث الكلاسيكي (B2 · SPP، يتطلب الاقتران في ويندوز أولاً)",
         paragraphs: [
           "يستخدم القسم B2 بروتوكول البلوتوث الكلاسيكي SPP (CTRL2). وبسبب قيود Web Serial لا يستطيع المتصفح البحث عن أجهزة بلوتوث كلاسيكي غير مقترنة. قبل أول استخدام افتح إعدادات ويندوز ← البلوتوث والأجهزة ← إضافة جهاز ← بلوتوث، وأكمل اقتران الطرفية (مثل NTN-Terminal-<IMEI>).",
-          "بعد الاقتران ارجع إلى B2 واضغط اتصال SPP القياسي. إذا ظهرت رسالة عدم وجود أجهزة متوافقة أو لم يدعم المتصفح تصفية SPP، استخدم وضع التوافق (منفذ COM الصادر Outgoing في خيارات البلوتوث الإضافية بويندوز؛ وتُحظر منافذ USB السلكية تلقائياً).",
+          "بعد الاقتران ارجع إلى B2 واضغط اتصال SPP القياسي. إذا ظهرت رسالة عدم وجود أجهزة متوافقة أو لم يدعم المتصفح تصفية SPP، استخدم وضع التوافق: تُحظر منافذ USB التي تحمل معرّف VID/PID تلقائياً؛ وبالنسبة لمنافذ COM غير المصنفة يتحقق المشغّل يدوياً من تعيين المنفذ الصادر (Outgoing) في خيارات البلوتوث الإضافية بويندوز قبل تنفيذ مصافحة CTRL2 للقراءة فقط.",
           "بعد نجاح الاتصال توفر اللوحات B3–B8 نفس وظائف تطبيق الهاتف: إصدار MCU وحالته والفحص الذاتي، إدارة اسم وهوية البلوتوث، استعلام GNSS وUTC، حالة تسجيل NTN وSIM، حفظ الإعدادات بالتسلسل مع التحقق بالقراءة، وأوامر AT اليدوية لكل من MCU وNTN."
         ]
       },

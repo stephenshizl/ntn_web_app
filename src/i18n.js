@@ -249,7 +249,17 @@ const zhToEn = {
   "蓝牙未连接": "Bluetooth disconnected",
   "等待蓝牙连接…": "Waiting for Bluetooth connection…",
   "等待发送 MCU 本地指令…": "Waiting to send MCU command…",
-  "等待发送 NTN 模组指令…": "Waiting to send NTN module command…"
+  "等待发送 NTN 模组指令…": "Waiting to send NTN module command…",
+  "待重连核验新版本": "Awaiting reconnect to verify new version",
+  "等待连接 Loader (阶段2)": "Waiting for Loader (Stage 2)",
+  "BLE 固件升级中": "BLE firmware updating",
+  "恢复引导器 (Loader) 已就绪": "Recovery Loader ready",
+  "BLE 升级异常/待恢复": "BLE update error / recovery needed",
+  "待人工核验目标身份": "Manual target verification pending",
+  "升级后回读核验未通过": "Post-update version verification failed",
+  "SPP 握手中…": "SPP handshaking…",
+  "业务蓝牙 SPP 已连接": "Business Bluetooth SPP connected",
+  "经典蓝牙 SPP 已断开。": "Classic Bluetooth SPP disconnected."
 };
 
 const zhToFr = {
@@ -435,7 +445,17 @@ const zhToFr = {
   "未连接": "Déconnecté",
   "蓝牙未连接": "Bluetooth déconnecté",
   "网络状态未知": "État réseau inconnu",
-  "SIM状态未知": "État SIM inconnu"
+  "SIM状态未知": "État SIM inconnu",
+  "待重连核验新版本": "En attente de reconnexion pour vérifier la version",
+  "等待连接 Loader (阶段2)": "En attente du Loader (Étape 2)",
+  "BLE 固件升级中": "Mise à jour BLE en cours",
+  "恢复引导器 (Loader) 已就绪": "Loader de récupération prêt",
+  "BLE 升级异常/待恢复": "Erreur BLE / récupération requise",
+  "待人工核验目标身份": "Vérification manuelle requise",
+  "升级后回读核验未通过": "Échec de vérification post-MAJ",
+  "SPP 握手中…": "Poignée de main SPP…",
+  "业务蓝牙 SPP 已连接": "Bluetooth SPP métier connecté",
+  "经典蓝牙 SPP 已断开。": "Bluetooth Classique SPP déconnecté."
 };
 
 const zhToRu = {
@@ -621,7 +641,17 @@ const zhToRu = {
   "未连接": "Отключено",
   "蓝牙未连接": "Bluetooth отключён",
   "网络状态未知": "Статус сети неизвестен",
-  "SIM状态未知": "Статус SIM неизвестен"
+  "SIM状态未知": "Статус SIM неизвестен",
+  "待重连核验新版本": "Ожидание переподключения для проверки версии",
+  "等待连接 Loader (阶段2)": "Ожидание Loader (Этап 2)",
+  "BLE 固件升级中": "Идёт обновление BLE",
+  "恢复引导器 (Loader) 已就绪": "Загрузчик (Loader) готов",
+  "BLE 升级异常/待恢复": "Ошибка BLE / требуется восстановление",
+  "待人工核验目标身份": "Требуется ручная проверка цели",
+  "升级后回读核验未通过": "Проверка версии после обновления не пройдена",
+  "SPP 握手中…": "Рукопожатие SPP…",
+  "业务蓝牙 SPP 已连接": "Бизнес Bluetooth SPP подключён",
+  "经典蓝牙 SPP 已断开。": "Classic Bluetooth SPP отключён."
 };
 
 const zhToEs = {
@@ -807,7 +837,17 @@ const zhToEs = {
   "未连接": "Desconectado",
   "蓝牙未连接": "Bluetooth desconectado",
   "网络状态未知": "Estado de red desconocido",
-  "SIM状态未知": "Estado SIM desconocido"
+  "SIM状态未知": "Estado SIM desconocido",
+  "待重连核验新版本": "Esperando reconexión para verificar versión",
+  "等待连接 Loader (阶段2)": "Esperando Loader (Fase 2)",
+  "BLE 固件升级中": "Actualizando firmware BLE",
+  "恢复引导器 (Loader) 已就绪": "Loader de recuperación listo",
+  "BLE 升级异常/待恢复": "Error BLE / recuperación requerida",
+  "待人工核验目标身份": "Verificación manual pendiente",
+  "升级后回读核验未通过": "Verificación post-actualización fallida",
+  "SPP 握手中…": "Negociación SPP…",
+  "业务蓝牙 SPP 已连接": "Bluetooth SPP de negocio conectado",
+  "经典蓝牙 SPP 已断开。": "Bluetooth Clásico SPP desconectado."
 };
 
 const zhToAr = {
@@ -993,7 +1033,17 @@ const zhToAr = {
   "未连接": "غير متصل",
   "蓝牙未连接": "البلوتوث غير متصل",
   "网络状态未知": "حالة الشبكة غير معروفة",
-  "SIM状态未知": "حالة SIM غير معروفة"
+  "SIM状态未知": "حالة SIM غير معروفة",
+  "待重连核验新版本": "بانتظار إعادة الاتصال للتحقق من الإصدار",
+  "等待连接 Loader (阶段2)": "بانتظار Loader (المرحلة 2)",
+  "BLE 固件升级中": "جارٍ تحديث برنامج BLE",
+  "恢复引导器 (Loader) 已就绪": "محمّل الاستعادة (Loader) جاهز",
+  "BLE 升级异常/待恢复": "خطأ BLE / يلزم الاستعادة",
+  "待人工核验目标身份": "التحقق اليدوي من الهدف معلق",
+  "升级后回读核验未通过": "فشل التحقق من الإصدار بعد التحديث",
+  "SPP 握手中…": "جارٍ مصافحة SPP…",
+  "业务蓝牙 SPP 已连接": "تم اتصال بلوتوث الأعمال SPP",
+  "经典蓝牙 SPP 已断开。": "تم فصل البلوتوث الكلاسيكي SPP."
 };
 
 const DICTS = {
@@ -1117,6 +1167,54 @@ export function t(zh) {
   if (dict && dict[zh]) return dict[zh];
   if (/^\d+ · 已连接$/.test(zh)) {
     return zh.replace("已连接", CONNECTED_WORD[language] || "Connected");
+  }
+  const ctrl2HandshakeMatch = zh.match(/^正在通过 (.+) 执行只读 CTRL2 握手 \(AT\+MCUVER\? \/ AT\+MCUBTIDENT\?\)，等待终态确认…$/);
+  if (ctrl2HandshakeMatch) {
+    const port = ctrl2HandshakeMatch[1];
+    const tpl = {
+      en: `Running read-only CTRL2 handshake over ${port} (AT+MCUVER? / AT+MCUBTIDENT?), waiting for confirmation…`,
+      fr: `Poignée de main CTRL2 en lecture seule via ${port} (AT+MCUVER? / AT+MCUBTIDENT?), en attente de confirmation…`,
+      ru: `Выполняется рукопожатие CTRL2 (только чтение) через ${port} (AT+MCUVER? / AT+MCUBTIDENT?), ожидание подтверждения…`,
+      es: `Ejecutando saludo CTRL2 de solo lectura por ${port} (AT+MCUVER? / AT+MCUBTIDENT?), esperando confirmación…`,
+      ar: `جارٍ تنفيذ مصافحة CTRL2 للقراءة فقط عبر ${port} (AT+MCUVER? / AT+MCUBTIDENT?)، بانتظار التأكيد…`
+    };
+    return tpl[language] || tpl.en;
+  }
+  const sppConnMatch = zh.match(/^蓝牙 SPP 已连接 \((\d+) ms 握手确认\)(.*)$/);
+  if (sppConnMatch) {
+    const [, ms, tail] = sppConnMatch;
+    const tpl = {
+      en: `Bluetooth SPP connected (${ms} ms handshake)${tail}`,
+      fr: `Bluetooth SPP connecté (poignée de main ${ms} ms)${tail}`,
+      ru: `Bluetooth SPP подключён (рукопожатие ${ms} мс)${tail}`,
+      es: `Bluetooth SPP conectado (saludo ${ms} ms)${tail}`,
+      ar: `تم اتصال بلوتوث SPP (مصافحة ${ms} مللي ثانية)${tail}`
+    };
+    return tpl[language] || tpl.en;
+  }
+  const bleAuthMatch = zh.match(/^BLE 已认证 \((.+)\)$/);
+  if (bleAuthMatch) {
+    const ver = bleAuthMatch[1];
+    const tpl = {
+      en: `BLE authenticated (${ver})`,
+      fr: `BLE authentifié (${ver})`,
+      ru: `BLE подтверждён (${ver})`,
+      es: `BLE autenticado (${ver})`,
+      ar: `تمت مصادقة BLE (${ver})`
+    };
+    return tpl[language] || tpl.en;
+  }
+  const connFailMatch = zh.match(/^连接未建立：(.*)$/);
+  if (connFailMatch) {
+    const detail = connFailMatch[1];
+    const tpl = {
+      en: `Connection not established: ${detail}`,
+      fr: `Connexion non établie : ${detail}`,
+      ru: `Соединение не установлено: ${detail}`,
+      es: `Conexión no establecida: ${detail}`,
+      ar: `لم يتم إنشاء الاتصال: ${detail}`
+    };
+    return tpl[language] || tpl.en;
   }
   if (language !== "en" && zhToEn[zh]) {
     return zhToEn[zh];

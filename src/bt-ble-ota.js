@@ -2019,6 +2019,7 @@ export class BtBleOtaController extends EventTarget {
         expectedEdr: evalRes.expectedEdr,
         expectedBle: evalRes.expectedBle,
         candidateEdr: evalRes.candidateEdr,
+        normalizedCandidateEdr: evalRes.normalizedCandidateEdr ?? evalRes.candidateEdr ?? "",
         candidateBle: evalRes.candidateBle,
         missingFields: evalRes.missingFields,
         firmwareName: fw?.name ?? "",
@@ -2027,10 +2028,15 @@ export class BtBleOtaController extends EventTarget {
 
       if (!confirmed) {
         this.recordEvidence("loader_correlation_rejected", {
+          roundId: this.activeRound?.roundId ?? "",
           entryMode,
           loaderName,
+          matchStatus: evalRes.status,
           reason: "operator_declined_isolation_confirmation",
           identitySource: evalRes.identitySource,
+          candidateEdr: evalRes.candidateEdr,
+          normalizedCandidateEdr: evalRes.normalizedCandidateEdr ?? evalRes.candidateEdr ?? "",
+          expectedEdr: evalRes.expectedEdr,
           missingFields: evalRes.missingFields,
           operatorConfirmed: false
         });
@@ -2041,9 +2047,13 @@ export class BtBleOtaController extends EventTarget {
     }
 
     const record = {
+      roundId: this.activeRound?.roundId ?? "",
       entryMode,
       loaderName,
       matchStatus: evalRes.status,
+      correlationVerdict: evalRes.sameBoardProof
+        ? "machine_same_board_proof"
+        : (operatorConfirmed ? "operator_isolation_confirmed" : "unverified"),
       identitySource: finalIdentitySource,
       sameBoardProof: evalRes.sameBoardProof,
       heuristicClue: evalRes.heuristicClue || "",
@@ -2051,6 +2061,7 @@ export class BtBleOtaController extends EventTarget {
       expectedBle: evalRes.expectedBle,
       sdkReconnectBle: evalRes.sdkReconnectBle,
       candidateEdr: evalRes.candidateEdr,
+      normalizedCandidateEdr: evalRes.normalizedCandidateEdr ?? evalRes.candidateEdr ?? "",
       candidateBle: evalRes.candidateBle,
       missingFields: evalRes.missingFields,
       placeholderFields: evalRes.placeholderFields,

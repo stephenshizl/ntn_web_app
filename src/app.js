@@ -429,6 +429,9 @@ function processLine(rawLine) {
     wiredBtContext.imei = String(identity.imei ?? "").trim();
     wiredBtContext.updatedAt = new Date().toISOString();
     pushWiredBtContext();
+    if (typeof setUiLanguage === "function" && uiLang && uiLang !== "zh") {
+      setUiLanguage(uiLang, { persist: false });
+    }
   }
   const pending = extractJsonResponse(line, "+MCUPENDING");
   const applied = extractJsonResponse(line, "+MCUAPPLY");
@@ -560,6 +563,9 @@ client.addEventListener("state", event => {
       updatedAt: ""
     });
     pushWiredBtContext();
+    if (typeof setUiLanguage === "function" && uiLang && uiLang !== "zh") {
+      setUiLanguage(uiLang, { persist: false });
+    }
   } else {
     resetWiredBtContext();
     commandInFlight = false;
@@ -1150,6 +1156,9 @@ function init() {
       }
     });
     pushWiredBtContext();
+    if (typeof setUiLanguage === "function" && uiLang && uiLang !== "zh") {
+      setUiLanguage(uiLang, { persist: false });
+    }
   }
   if (typeof FACTORY_BUILD !== "undefined" && FACTORY_BUILD && typeof loadFactoryModule === "function") {
     void loadFactoryModule().then(mod => mod?.initFactoryTest?.({

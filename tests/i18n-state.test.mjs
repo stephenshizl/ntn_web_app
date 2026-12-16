@@ -37,12 +37,15 @@ test('language switching translates in place and preserves serial log and form v
   assert.equal(nodes[2].nodeValue,'使用说明');
   assert.equal(nodes[1].nodeValue,'19200 · 已连接');
 
-  // Verify all 6 UN official languages on main UI + RTL for Arabic
+  // Verify all 6 UN official languages on main UI + RTL for Arabic + dynamic BT/CTRL2 templates
   selector.value='fr';selector.change();
   assert.equal(document.documentElement.lang,'fr');
   assert.equal(document.documentElement.dir,'ltr');
   assert.equal(nodes[0].nodeValue,'Version firmware');
   assert.equal(nodes[1].nodeValue,'19200 · Connecté');
+  assert.equal(context.t('待重连核验新版本'),'En attente de reconnexion pour vérifier la version');
+  assert.equal(context.t('业务蓝牙 SPP 已连接'),'Bluetooth SPP métier connecté');
+  assert.match(context.t('正在通过 COM9 执行只读 CTRL2 握手 (AT+MCUVER? / AT+MCUBTIDENT?)，等待终态确认…'), /COM9.*AT\+MCUVER\?/);
 
   selector.value='ru';selector.change();
   assert.equal(document.documentElement.lang,'ru');

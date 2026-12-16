@@ -800,6 +800,9 @@ test("[P0-1 复审验收] Loader 防串板统一关联门禁：同名邻板/异�
     assert.equal(resumedId, "real-ac6323a-loader");
     const accepted = h.ota.evidenceEvents.find(e => e.step === "loader_correlation_accepted");
     assert.equal(accepted.identitySource, "operator_isolated_confirmation");
+    assert.equal(accepted.correlationVerdict, "operator_isolation_confirmed");
+    assert.equal(accepted.normalizedCandidateEdr, "A0:AE:AE:27:66:F0");
+    assert.equal(accepted.candidateEdr, "F0:66:27:AE:AE:A0");
     assert.equal(accepted.sameBoardProof, null);
     assert.equal(accepted.heuristicClue, "ac6323a_loader_edr_byte_reversed");
     assert.equal(accepted.operatorConfirmed, true);
