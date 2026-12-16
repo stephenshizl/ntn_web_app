@@ -191,7 +191,19 @@ const FACTORY_EN = {
   "外部 NOR Flash 芯片型号或 8MiB 容量校验不通过（检查 QSPI 焊接）": "External NOR Flash chip model or 8MiB capacity check failed (check QSPI solder joints)",
   "外部 Flash 业务分区或离线存储队列初始化异常": "External Flash business partition or offline queue initialization failed",
   "当前 MCU 固件未声明 factory_v2 能力，为防止旧固件误擦写已停测，请先升级 V1.1+ 候选固件": "MCU firmware lacks factory_v2 capability; stopped to prevent unsafe erase/write (upgrade to V1.1+ firmware)",
-  "ntn_spare 顶扇区擦写测试指令失败或被权限守卫拒绝": "ntn_spare top-sector erase/write command failed or rejected by guard"
+  "ntn_spare 顶扇区擦写测试指令失败或被权限守卫拒绝": "ntn_spare top-sector erase/write command failed or rejected by guard",
+  "蓝牙固件不支持跨链路令牌核验": "Bluetooth firmware does not support cross-link token check",
+  "当前 AC63 蓝牙固件不支持 NTNL_INFO_EXT 4B 令牌回传，请烧录候选蓝牙固件": "Current AC63 Bluetooth firmware lacks NTNL_INFO_EXT 4B token echo; flash candidate BT firmware",
+  "蓝牙同板跨链路校验未通过": "Bluetooth same-board cross-link verification failed",
+  "未完成目标蓝牙选择": "Target Bluetooth selection was not completed",
+  "本机蓝牙连接异常": "PC Bluetooth connection error",
+  "起始蓝牙 POLL 请求编号无效": "Invalid initial Bluetooth POLL request ID",
+  "已人工中止手机蓝牙连接等待": "Operator aborted phone Bluetooth connection wait",
+  "测试员中止了手机辅助蓝牙连接测试": "Operator aborted phone-assisted Bluetooth test",
+  "手机辅助等待期间检测到蓝牙 MAC 变化": "Bluetooth MAC changed while waiting for phone assist",
+  "手机辅助主动 POLL 校验未通过": "Phone-assist active POLL check failed",
+  "手机连接或8位令牌数据事务超时 (60s)": "Phone connection or 8-hex token transaction timed out (60s)",
+  "手机连接等待超时 (60s)": "Phone connection wait timed out (60s)"
 };
 
 const FACTORY_EN_TO_ZH = Object.fromEntries(Object.entries(FACTORY_EN).map(([zh, en]) => [en, zh]));
@@ -240,7 +252,14 @@ const FACTORY_DYNAMIC_EN_RULES = [
   [/^频点准备完成：BAND=(.+?)\s*\/\s*EARFCN=(.+)$/, "RF provisioning complete: BAND=$1 / EARFCN=$2"],
   [/^来源:\s*(.+?)\s*·\s*MAC:\s*(.+)$/, "Source: $1 · MAC: $2"],
   [/^需执行数据事务：请向 BLE 0xAE10 写入 4B 十六进制 (\S+)，或经 SPP CTRL2 发送 AT\+MCUBTTOKEN=(\S+)$/, "Data token required: write 4B hex $1 to BLE 0xAE10, or send AT+MCUBTTOKEN=$2 over SPP CTRL2"],
-  [/^● 正在通过串口实时检测模块蓝牙连接状态…\s*剩余等待:\s*(\d+)\s*秒$/, "● Monitoring module BT link via RS232… $1s remaining"]
+  [/^● 正在通过串口实时检测模块蓝牙连接状态…\s*剩余等待:\s*(\d+)\s*秒$/, "● Monitoring module BT link via RS232… $1s remaining"],
+  [/^本机蓝牙同板四证闭环通过\s*\(BLE flags=(\S+)\s*·\s*令牌\s*(\S+)\)$/, "PC Bluetooth 4-way same-board check passed (BLE flags=$1 · token $2)"],
+  [/^手机蓝牙连接已确认\s*\((\S+)\s*连接跳变\s*·\s*未执行空口数据事务\)$/, "Phone Bluetooth link confirmed ($1 link transition · no over-the-air token)"],
+  [/^手机已连接且 8 位令牌数据事务已确认\s*\((.+?)\s*·\s*(\S+)\)$/, "Phone connected and 8-hex token verified ($1 · $2)"],
+  [/^未搜索到目标蓝牙\s*(.+?)\s*或人工取消了浏览器设备选择框$/, "Target Bluetooth $1 not found or browser device chooser cancelled"],
+  [/^本机蓝牙连接失败:\s*(.+)$/, "PC Bluetooth connection failed: $1"],
+  [/^未在规定时间内收到手机向\s*(.+?)\s*写入的 8 位令牌\s*(\S+)$/, "Timed out waiting for phone to write 8-hex token $2 to $1"],
+  [/^在规定时间内未检测到手机连入\s*(.+)$/, "Timed out waiting for phone to connect to $1"]
 ];
 
 export function formatFactoryDisplayText(raw, isEn) {

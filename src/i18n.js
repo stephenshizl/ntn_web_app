@@ -420,6 +420,19 @@ const zhToEn = {
   "模组返回错误": "Modem returned error",
   "查询失败": "Query failed",
   "历史读数": "Historical reading",
+  "设备配置回读缺少必需字段或取值非法": "Device settings readback is missing required fields or has invalid values",
+  "设备回读值与写入预期不一致，请检查终端状态": "Device readback does not match expected values; check terminal state",
+  "RS232 波特率保存至外部 Flash 失败 (+MCUERROR:3)": "Failed to persist RS232 baud rate to external Flash (+MCUERROR:3)",
+  "RS232 波特率已临时生效（未持久化至 Flash）": "RS232 baud rate applied temporarily (not persisted to Flash)",
+  "RS232 波特率已生效（持久化状态未知）": "RS232 baud rate applied (persistence status unknown)",
+  "RS232 波特率已保存并回读核验通过": "RS232 baud rate saved and verified by readback",
+  "注意：新波特率": "Note: New baud rate",
+  "仅在当前运行期临时生效": "applies temporarily in RAM only",
+  "掉电保存值": "saved value",
+  "未更新": "not updated",
+  "未持久化至 Flash": "not persisted to Flash",
+  "RS232 波特率": "RS232 baud rate",
+  "已生效，Flash 持久化状态未知": "applied; Flash persistence status is unknown",
   "(空响应)": "(empty reply)"
 };
 

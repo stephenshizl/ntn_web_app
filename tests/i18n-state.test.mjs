@@ -951,6 +951,154 @@ test('Round 3 P1-3: B6 SIM/registration status and all 5 factory cards dynamic t
   }
 });
 
+test('Round 4 #1, #2 & #3: B7 missing required fields, writeRs232Baud cross-session isolation, and factory PC BLE/Phone token localization', async () => {
+  const { setUiLanguage } = await import('../src/i18n.js');
+  const { BluetoothPageController } = await import('../src/bt-page.js');
+  const { formatFactoryDisplayText } = await import('../src/factory-test.js');
+
+  const els = new Map();
+  const makeEl = id => {
+    if (!els.has(id)) {
+      els.set(id, {
+        id, value: '', textContent: '', innerHTML: '', className: '',
+        hidden: false, disabled: false, checked: false, style: {}, dataset: {},
+        handlers: {},
+        addEventListener(type, fn) { this.handlers[type] = fn; },
+        classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+        querySelectorAll: () => []
+      });
+    }
+    return els.get(id);
+  };
+  globalThis.document = {
+    getElementById: id => makeEl(id),
+    querySelectorAll: () => [],
+    documentElement: { lang: 'en', dir: 'ltr' },
+    body: {},
+    title: 'NTN终端 PC配置台',
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+  globalThis.localStorage = { getItem: () => 'en', setItem() {} };
+  globalThis.window = { location: { origin: 'http://127.0.0.1:8765' }, dispatchEvent() {} };
+  globalThis.CustomEvent = class CustomEvent { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } };
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+
+  setUiLanguage('en', { persist: false });
+  const page = new BluetoothPageController({ doc: globalThis.document, win: globalThis.window }).mount();
+
+  let connected = true;
+  let epoch = 1;
+  let localHandler = async () => 'OK\r\n';
+  page.spp.isConnected = () => connected;
+  Object.defineProperty(page.spp, 'epoch', { get: () => epoch });
+  page.spp.sendLocal = async cmd => localHandler(cmd);
+
+  const validHandler = (baud = 115200, host = '192.0.2.20', remote = 9000, local = 0) => async cmd => {
+    if (cmd === 'AT+MCUMODE?') return '+MCUMODE:{"effective":0,"saved":0,"persisted":true}\r\nOK\r\n';
+    if (cmd === 'AT+MCUHOST?') return `+MCUHOST:{"host":"${host}"}\r\nOK\r\n`;
+    if (cmd === 'AT+MCUPORT?') return `+MCUPORT:{"remote":${remote},"local":${local}}\r\nOK\r\n`;
+    if (cmd === 'AT+MCURS232?') return `+MCURS232:{"effective_baud":${baud},"saved_baud":${baud},"format":"8N1"}\r\nOK\r\n`;
+    return 'OK\r\n';
+  };
+
+  // Seed valid snapshot: 192.0.2.20:9000, 115200 bps
+  localHandler = validHandler(115200, '192.0.2.20', 9000, 0);
+  await page.readAllTerminalSettings();
+  assert.equal(makeEl('btHostInput').value, '192.0.2.20');
+  assert.equal(makeEl('btRemotePortInput').value, '9000');
+  assert.match(makeEl('btRs232CurrentVal').textContent, /115200 bps/);
+
+  // 1a) Missing effective_baud -> must reject, NEVER show "0 bps", retain 115200 marked Historical reading
+  localHandler = async cmd => (cmd === 'AT+MCURS232?' ? '+MCURS232:{}\r\nOK\r\n' : validHandler()(cmd));
+  await assert.rejects(() => page.readAllTerminalSettings());
+  assert.doesNotMatch(makeEl('btRs232CurrentVal').textContent, /\b0 bps/);
+  assert.match(makeEl('btRs232CurrentVal').textContent, /115200 bps.*Historical reading/);
+  assert.doesNotMatch(makeEl('btSettingsSummaryVal').textContent, /[\u4e00-\u9fff]/);
+
+  // 1b) Missing host & port fields ({}) -> must reject, NEVER claim synced or clear 192.0.2.20:9000
+  localHandler = async cmd => {
+    if (cmd === 'AT+MCUHOST?') return '+MCUHOST:{}\r\nOK\r\n';
+    if (cmd === 'AT+MCUPORT?') return '+MCUPORT:{}\r\nOK\r\n';
+    return validHandler()(cmd);
+  };
+  await assert.rejects(() => page.readAllTerminalSettings());
+  assert.equal(makeEl('btHostInput').value, '192.0.2.20');
+  assert.equal(makeEl('btRemotePortInput').value, '9000');
+  assert.notEqual(makeEl('btSettingsStatusVal').textContent, 'Synced with live device settings');
+  assert.doesNotMatch(makeEl('btSettingsSummaryVal').textContent, /[\u4e00-\u9fff]/);
+
+  // 1c) Explicit empty host + zero ports -> valid unconfigured device
+  localHandler = validHandler(115200, '', 0, 0);
+  await page.readAllTerminalSettings();
+  assert.equal(makeEl('btHostInput').value, '');
+  assert.equal(makeEl('btRemotePortInput').value, '');
+  assert.equal(makeEl('btSettingsStatusVal').textContent, 'Synced with live device settings');
+
+  // 1d) Value mismatch in English -> localized error text with zero Chinese
+  localHandler = validHandler(57600, '', 0, 0);
+  await assert.rejects(() => page.readAllTerminalSettings({ expectedEffectiveBaud: 115200 }));
+  assert.doesNotMatch(makeEl('btSettingsSummaryVal').textContent, /[\u4e00-\u9fff]/);
+  assert.match(makeEl('btSettingsSummaryVal').textContent, /115200 bps.*57600 bps/);
+
+  // 2a) writeRs232Baud cross-session isolation: A write hangs -> disconnect A -> connect B (same 57600 bps) -> release A
+  makeEl('btBaudSelect').value = '57600';
+  let resolveAWrite;
+  localHandler = async cmd => {
+    if (cmd === 'AT+MCURS232=57600') return new Promise(resolve => { resolveAWrite = resolve; });
+    return validHandler(57600)(cmd);
+  };
+  const baudPromiseA = page.writeRs232Baud();
+
+  // Switch to B (also at 57600 bps)
+  connected = false;
+  epoch += 1;
+  page.resetSppSessionState();
+  connected = true;
+  epoch += 1;
+  page.sppSessionToken += 1;
+
+  const sessionBCmds = [];
+  let resolveBQuery;
+  localHandler = async cmd => {
+    sessionBCmds.push(cmd);
+    if (cmd === 'AT+MCUMODE?' && !resolveBQuery) {
+      return new Promise(resolve => { resolveBQuery = resolve; });
+    }
+    return validHandler(57600)(cmd);
+  };
+  const queryB = page.readAllTerminalSettings();
+  assert.equal(page.settingsBusy, true);
+  assert.deepEqual(sessionBCmds, ['AT+MCUMODE?']);
+
+  // Release A's late APPLIED reply -> A must send 0 extra commands to B, return null, and NOT clear B's busy lock!
+  resolveAWrite('+MCURS232:{"state":"APPLIED","persisted":true}\r\nOK\r\n');
+  const resA = await baudPromiseA;
+  assert.equal(resA, null);
+  assert.deepEqual(sessionBCmds, ['AT+MCUMODE?'], 'aborted writeRs232Baud from A must send 0 commands to B');
+  assert.equal(page.settingsBusy, true, 'aborted writeRs232Baud from A must not clear B busy lock');
+
+  resolveBQuery('+MCUMODE:{"effective":0,"saved":0,"persisted":true}\r\nOK\r\n');
+  await queryB;
+  assert.equal(page.settingsBusy, false);
+
+  // 3) Factory PC BLE & Phone Assist dynamic templates -> zero Chinese in English, preserving flags/channel/token
+  const btFactorySamples = [
+    ['本机蓝牙同板四证闭环通过 (BLE flags=2 · 令牌 A1B2C3D4)', /BLE flags=2.*A1B2C3D4/],
+    ['手机已连接且 8 位令牌数据事务已确认 (BLE 0xAE10 · A1B2C3D4)', /BLE 0xAE10.*A1B2C3D4/],
+    ['手机已连接且 8 位令牌数据事务已确认 (SPP CTRL2 · DEADBEEF)', /SPP CTRL2.*DEADBEEF/],
+    ['手机蓝牙连接已确认 (BLE 连接跳变 · 未执行空口数据事务)', /BLE/],
+    ['已人工中止手机蓝牙连接等待', /aborted/i],
+    ['测试员中止了手机辅助蓝牙连接测试', /aborted/i],
+    ['手机连接或8位令牌数据事务超时 (60s)', /60s/]
+  ];
+  for (const [sample, expectedRe] of btFactorySamples) {
+    const en = formatFactoryDisplayText(sample, true);
+    assert.doesNotMatch(en, /[\u4e00-\u9fff]/, `factory BT English output still contains Chinese: ${sample} -> ${en}`);
+    assert.match(en, expectedRe);
+  }
+});
+
+
 
 
 

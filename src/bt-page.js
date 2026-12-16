@@ -453,7 +453,8 @@ export class BluetoothPageController {
     this.lastBtNameData = null;
     this.lastIdentityData = null;
     this.lastSettingsView = null;
-    this.settingsTxState = { kind: "disconnected", message: "", partialApplied: false, isSaving: false, staleSnapshot: false };
+    this.settingsTxState = { kind: "disconnected", message: "", errorKey: "", errorDetail: "", partialApplied: false, isSaving: false, staleSnapshot: false };
+    this.baudNoticeState = null;
     this.b6NetState = { kind: "disconnected" };
     this.b6SimState = { kind: "disconnected" };
     this.b8LocalState = { kind: "idle", raw: "", errorMessage: "" };
@@ -1304,7 +1305,8 @@ export class BluetoothPageController {
         this.lastBtNameData = null;
         this.lastIdentityData = null;
         this.lastSettingsView = null;
-        this.settingsTxState = { kind: "idle", message: "", partialApplied: false, isSaving: false, staleSnapshot: false };
+        this.settingsTxState = { kind: "idle", message: "", errorKey: "", errorDetail: "", partialApplied: false, isSaving: false, staleSnapshot: false };
+        this.baudNoticeState = null;
         this.b6NetState = { kind: "idle" };
         this.b6SimState = { kind: "idle" };
         this.b8LocalState = { kind: "idle", raw: "", errorMessage: "" };
@@ -1627,7 +1629,8 @@ export class BluetoothPageController {
     this.lastBtNameData = null;
     this.lastIdentityData = null;
     this.lastSettingsView = null;
-    this.settingsTxState = { kind: "disconnected", message: "", partialApplied: false, isSaving: false, staleSnapshot: false };
+    this.settingsTxState = { kind: "disconnected", message: "", errorKey: "", errorDetail: "", partialApplied: false, isSaving: false, staleSnapshot: false };
+    this.baudNoticeState = null;
     this.b6NetState = { kind: "disconnected" };
     this.b6SimState = { kind: "disconnected" };
     this.b8LocalState = { kind: "idle", raw: "", errorMessage: "" };
@@ -2089,6 +2092,65 @@ export class BluetoothPageController {
     return { modeObj, hostObj, portObj, baudObj };
   }
 
+  validateSettingsSnapshot(snapshot) {
+    const missing = [];
+    const modeObj = snapshot?.modeObj;
+    const hostObj = snapshot?.hostObj;
+    const portObj = snapshot?.portObj;
+    const baudObj = snapshot?.baudObj;
+
+    const effMode = Number(modeObj?.effective);
+    if (
+      !modeObj ||
+      !Object.prototype.hasOwnProperty.call(modeObj, "effective") ||
+      !Number.isInteger(effMode) ||
+      (effMode !== 0 && effMode !== 1)
+    ) {
+      missing.push("MCUMODE.effective");
+    }
+
+    if (
+      !hostObj ||
+      !Object.prototype.hasOwnProperty.call(hostObj, "host") ||
+      typeof hostObj.host !== "string"
+    ) {
+      missing.push("MCUHOST.host");
+    }
+
+    const remotePort = Number(portObj?.remote);
+    const localPort = Number(portObj?.local);
+    if (
+      !portObj ||
+      !Object.prototype.hasOwnProperty.call(portObj, "remote") ||
+      !Object.prototype.hasOwnProperty.call(portObj, "local") ||
+      !Number.isInteger(remotePort) ||
+      remotePort < 0 ||
+      remotePort > 65535 ||
+      !Number.isInteger(localPort) ||
+      localPort < 0 ||
+      localPort > 65535
+    ) {
+      missing.push("MCUPORT.remote/local");
+    }
+
+    const effBaud = Number(baudObj?.effective_baud);
+    if (
+      !baudObj ||
+      !Object.prototype.hasOwnProperty.call(baudObj, "effective_baud") ||
+      !Number.isInteger(effBaud) ||
+      effBaud <= 0
+    ) {
+      missing.push("MCURS232.effective_baud");
+    }
+
+    if (missing.length > 0) {
+      const err = new Error(`设备配置回读缺少必需字段或取值非法 (${missing.join(", ")})`);
+      err.errorKey = "设备配置回读缺少必需字段或取值非法";
+      err.errorDetail = `(${missing.join(", ")})`;
+      throw err;
+    }
+  }
+
   renderSettingsSnapshot({ modeObj, hostObj, portObj, baudObj }, overallPersistState = null, options = {}) {
     const { populateInputs = true, historical = false } = options;
     const effectiveMode = Number(modeObj?.effective);
@@ -2167,10 +2229,29 @@ export class BluetoothPageController {
     };
   }
 
+  renderBaudNotice() {
+    const noticeEl = this.byId("btBaudWriteNotice");
+    if (!noticeEl) return;
+    const st = this.baudNoticeState;
+    if (!st || !this.spp.isConnected()) {
+      noticeEl.hidden = true;
+      return;
+    }
+    noticeEl.hidden = false;
+    if (st.kind === "flash_err") {
+      noticeEl.textContent = t("RS232 波特率保存至外部 Flash 失败 (+MCUERROR:3)");
+    } else if (st.kind === "volatile") {
+      const savedText = st.hasSavedBaud ? `${st.savedBaud} bps` : t("未更新");
+      noticeEl.textContent = `${t("注意：新波特率")} ${st.targetBaud} bps ${t("仅在当前运行期临时生效")} (${t("掉电保存值")} ${savedText})，${t("未持久化至 Flash")}`;
+    } else if (st.kind === "unknown") {
+      noticeEl.textContent = `${t("RS232 波特率")} ${st.targetBaud} bps ${t("已生效，Flash 持久化状态未知")}`;
+    }
+  }
+
   renderSettingsState() {
     const statusEl = this.byId("btSettingsStatusVal");
     const summaryEl = this.byId("btSettingsSummaryVal");
-    const tx = this.settingsTxState ?? { kind: "disconnected", message: "", partialApplied: false, isSaving: false };
+    const tx = this.settingsTxState ?? { kind: "disconnected", message: "", errorKey: "", errorDetail: "", partialApplied: false, isSaving: false, staleSnapshot: false };
     const connected = this.spp.isConnected();
 
     if (!connected || tx.kind === "disconnected") {
@@ -2183,6 +2264,7 @@ export class BluetoothPageController {
       if (modeDetail) modeDetail.textContent = t("运行生效 (effective): — · 掉电保存 (saved): — · 持久化 (persisted): —");
       const baudCur = this.byId("btRs232CurrentVal");
       if (baudCur) baudCur.textContent = t("当前 RS232 波特率：未知");
+      this.renderBaudNotice();
       return;
     }
 
@@ -2197,6 +2279,7 @@ export class BluetoothPageController {
       if (statusEl) {
         statusEl.textContent = t(tx.isSaving ? "正在顺序写入并回读核验…" : "正在读取终端设置…");
       }
+      this.renderBaudNotice();
       return;
     }
 
@@ -2205,15 +2288,23 @@ export class BluetoothPageController {
         statusEl.textContent = t(tx.partialApplied ? "部分配置已生效，后续写入失败" : "配置读写或回读核验失败");
       }
       if (summaryEl) {
-        summaryEl.textContent = `${t("设置事务失败：")}${tx.message}`;
+        const bodyText = tx.errorKey
+          ? `${t(tx.errorKey)}${tx.errorDetail ? ` ${tx.errorDetail}` : ""}`
+          : tx.message;
+        summaryEl.textContent = `${t("设置事务失败：")}${bodyText}`;
         summaryEl.className = "connection-message error";
       }
+      this.renderBaudNotice();
       return;
     }
 
     if (tx.kind === "ok" && this.lastSettingsView) {
       this.renderSettingsOutcome(this.lastSettingsView);
+      if (tx.baudStatusKey && statusEl) {
+        statusEl.textContent = t(tx.baudStatusKey);
+      }
     }
+    this.renderBaudNotice();
   }
 
   renderSettingsOutcome(viewState) {
@@ -2241,19 +2332,23 @@ export class BluetoothPageController {
     }
   }
 
-  async readAllTerminalSettings(expectations = null) {
-    return this.writeSettingsAndVerify([], expectations);
+  async readAllTerminalSettings(expectations = null, internalOpts = null) {
+    return this.writeSettingsAndVerify([], expectations, internalOpts);
   }
 
-  async writeSettingsAndVerify(writeCommands = [], expectations = null) {
-    if (this.settingsBusy) throw new Error("终端设置读写正在进行中");
-    const isSaving = writeCommands.length > 0;
-    const sessionToken = this.sppSessionToken;
-    const sessionEpoch = this.spp.epoch;
-    const txId = ++this.settingsTxCounter;
-    this.settingsBusy = true;
-    this.settingsBusyOwner = txId;
-    this.settingsTxState = { kind: "busy", message: "", partialApplied: false, isSaving, staleSnapshot: false };
+  async writeSettingsAndVerify(writeCommands = [], expectations = null, internalOpts = null) {
+    const parentTxId = internalOpts?.parentTxId ?? 0;
+    const ownsLock = parentTxId === 0;
+    if (ownsLock && this.settingsBusy) throw new Error("终端设置读写正在进行中");
+    const isSaving = writeCommands.length > 0 || Boolean(internalOpts?.isSaving);
+    const sessionToken = internalOpts?.sessionToken ?? this.sppSessionToken;
+    const sessionEpoch = internalOpts?.sessionEpoch ?? this.spp.epoch;
+    const txId = ownsLock ? ++this.settingsTxCounter : parentTxId;
+    if (ownsLock) {
+      this.settingsBusy = true;
+      this.settingsBusyOwner = txId;
+    }
+    this.settingsTxState = { kind: "busy", message: "", errorKey: "", errorDetail: "", partialApplied: false, isSaving, staleSnapshot: false };
     this.renderSettingsState();
     this.syncControls();
 
@@ -2281,6 +2376,7 @@ export class BluetoothPageController {
             try {
               const snap = await this.querySettingsSnapshot(sessionToken, sessionEpoch);
               if (snap && this.isSppSessionValid(sessionToken, sessionEpoch)) {
+                this.validateSettingsSnapshot(snap);
                 const partialRendered = this.renderSettingsSnapshot(snap);
                 this.lastSettingsView = { snapshot: snap, rendered: partialRendered, aggregatePersist: partialRendered.persistState, isSaving };
                 refreshedInTx = true;
@@ -2300,6 +2396,7 @@ export class BluetoothPageController {
 
       const snapshot = await this.querySettingsSnapshot(sessionToken, sessionEpoch);
       if (!snapshot || !this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+      this.validateSettingsSnapshot(snapshot);
       const { modeObj, baudObj } = snapshot;
 
       const states = appliedWrites.map(w => w.persistState);
@@ -2352,19 +2449,16 @@ export class BluetoothPageController {
         mismatchParts.push(`RS232 baud: expected ${expectations.expectedEffectiveBaud} bps, actual ${rendered.effectiveBaud} bps`);
       }
 
-      const verified =
-        (rendered.effectiveMode === 0 || rendered.effectiveMode === 1) &&
-        rendered.effectiveBaud > 0 &&
-        mismatchParts.length === 0;
-
-      if (!verified) {
-        const detail = mismatchParts.length > 0 ? ` (${mismatchParts.join("; ")})` : "";
-        const mismatchErr = new Error(`设备回读值与写入预期不一致，请检查终端状态${detail}`);
+      if (mismatchParts.length > 0) {
+        const detail = `(${mismatchParts.join("; ")})`;
+        const mismatchErr = new Error(`设备回读值与写入预期不一致，请检查终端状态 ${detail}`);
         mismatchErr.readbackMismatch = true;
+        mismatchErr.errorKey = "设备回读值与写入预期不一致，请检查终端状态";
+        mismatchErr.errorDetail = detail;
         throw mismatchErr;
       }
 
-      this.settingsTxState = { kind: "ok", message: "", partialApplied: false, isSaving, staleSnapshot: false };
+      this.settingsTxState = { kind: "ok", message: "", errorKey: "", errorDetail: "", partialApplied: false, isSaving, staleSnapshot: false };
       this.renderSettingsState();
       return { ...snapshot, rendered, aggregatePersist };
     } catch (error) {
@@ -2372,9 +2466,113 @@ export class BluetoothPageController {
         this.settingsTxState = {
           kind: error?.partialApplied ? "partial" : "error",
           message: String(error?.message ?? error),
+          errorKey: error?.errorKey ?? "",
+          errorDetail: error?.errorDetail ?? "",
           partialApplied: Boolean(error?.partialApplied),
           isSaving,
           staleSnapshot: !refreshedInTx && Boolean(this.lastSettingsView)
+        };
+        this.renderSettingsState();
+      }
+      throw error;
+    } finally {
+      if (ownsLock && this.settingsBusyOwner === txId) {
+        this.settingsBusy = false;
+        this.settingsBusyOwner = 0;
+        this.syncControls();
+      }
+    }
+  }
+
+  async writeRs232Baud() {
+    if (this.settingsBusy) throw new Error("终端设置读写正在进行中");
+    const targetBaud = Number(this.byId("btBaudSelect")?.value ?? 115200);
+    const sessionToken = this.sppSessionToken;
+    const sessionEpoch = this.spp.epoch;
+    const txId = ++this.settingsTxCounter;
+    this.settingsBusy = true;
+    this.settingsBusyOwner = txId;
+    this.baudNoticeState = null;
+    this.settingsTxState = { kind: "busy", message: "", errorKey: "", errorDetail: "", partialApplied: false, isSaving: true, staleSnapshot: false };
+    this.renderSettingsState();
+    this.syncControls();
+
+    try {
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+      const reply = await this.spp.sendLocal(`AT+MCURS232=${targetBaud}`, { timeoutMs: 9000 });
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+
+      if (!hasCtrl2LocalOk(reply) && String(reply ?? "").includes("+MCUERROR:3")) {
+        this.baudNoticeState = { kind: "flash_err" };
+        this.renderBaudNotice();
+      }
+      const writeCheck = verifyMcuLocalWriteReply(`AT+MCURS232=${targetBaud}`, reply);
+
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+      const readResult = await this.readAllTerminalSettings(
+        { expectedEffectiveBaud: targetBaud },
+        { sessionToken, sessionEpoch, parentTxId: txId, isSaving: true }
+      );
+      if (!readResult || !this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+
+      const { baudObj, rendered } = readResult;
+      const baudReadPersist = classifyPersistFlag(baudObj);
+      const savedMatchesTarget = rendered.hasSavedBaud && rendered.savedBaud === targetBaud;
+
+      if (
+        writeCheck.persistState === "volatile" ||
+        baudReadPersist === "volatile" ||
+        (rendered.hasSavedBaud && rendered.savedBaud !== targetBaud)
+      ) {
+        this.baudNoticeState = {
+          kind: "volatile",
+          targetBaud,
+          hasSavedBaud: rendered.hasSavedBaud,
+          savedBaud: rendered.savedBaud
+        };
+        this.settingsTxState = {
+          ...this.settingsTxState,
+          kind: "ok",
+          baudStatusKey: "RS232 波特率已临时生效（未持久化至 Flash）"
+        };
+        this.renderSettingsState();
+        return { targetBaud, persistState: "volatile", rendered };
+      }
+
+      if (
+        writeCheck.persistState === "unknown" ||
+        baudReadPersist === "unknown" ||
+        !rendered.hasSavedBaud
+      ) {
+        this.baudNoticeState = { kind: "unknown", targetBaud };
+        this.settingsTxState = {
+          ...this.settingsTxState,
+          kind: "ok",
+          baudStatusKey: "RS232 波特率已生效（持久化状态未知）"
+        };
+        this.renderSettingsState();
+        return { targetBaud, persistState: "unknown", rendered };
+      }
+
+      if (savedMatchesTarget) {
+        this.settingsTxState = {
+          ...this.settingsTxState,
+          kind: "ok",
+          baudStatusKey: "RS232 波特率已保存并回读核验通过"
+        };
+        this.renderSettingsState();
+      }
+      return { targetBaud, persistState: "persisted", rendered };
+    } catch (error) {
+      if (this.isSppSessionValid(sessionToken, sessionEpoch) && this.settingsTxState?.kind !== "error" && this.settingsTxState?.kind !== "partial") {
+        this.settingsTxState = {
+          kind: "error",
+          message: String(error?.message ?? error),
+          errorKey: error?.errorKey ?? "",
+          errorDetail: error?.errorDetail ?? "",
+          partialApplied: false,
+          isSaving: true,
+          staleSnapshot: Boolean(this.lastSettingsView)
         };
         this.renderSettingsState();
       }
@@ -2386,61 +2584,6 @@ export class BluetoothPageController {
         this.syncControls();
       }
     }
-  }
-
-  async writeRs232Baud() {
-    const targetBaud = Number(this.byId("btBaudSelect")?.value ?? 115200);
-    const noticeEl = this.byId("btBaudWriteNotice");
-    const statusEl = this.byId("btSettingsStatusVal");
-    if (noticeEl) noticeEl.hidden = true;
-
-    const reply = await this.spp.sendLocal(`AT+MCURS232=${targetBaud}`, { timeoutMs: 9000 });
-    if (!hasCtrl2LocalOk(reply) && String(reply ?? "").includes("+MCUERROR:3") && noticeEl) {
-      noticeEl.hidden = false;
-      noticeEl.textContent = "RS232 波特率保存至外部 Flash 失败 (+MCUERROR:3)";
-    }
-    const writeCheck = verifyMcuLocalWriteReply(`AT+MCURS232=${targetBaud}`, reply);
-
-    const readResult = await this.readAllTerminalSettings({ expectedEffectiveBaud: targetBaud });
-    const { baudObj, rendered } = readResult;
-    const baudReadPersist = classifyPersistFlag(baudObj);
-    const savedMatchesTarget = rendered.hasSavedBaud && rendered.savedBaud === targetBaud;
-
-    if (
-      writeCheck.persistState === "volatile" ||
-      baudReadPersist === "volatile" ||
-      (rendered.hasSavedBaud && rendered.savedBaud !== targetBaud)
-    ) {
-      if (noticeEl) {
-        noticeEl.hidden = false;
-        noticeEl.textContent =
-          `注意：新波特率 ${targetBaud} bps 仅在当前运行期临时生效（掉电保存值 ${rendered.hasSavedBaud ? `${rendered.savedBaud} bps` : "未更新"}），未持久化至 Flash`;
-      }
-      if (statusEl) {
-        statusEl.textContent = "RS232 波特率已临时生效（未持久化至 Flash）";
-      }
-      return { targetBaud, persistState: "volatile", rendered };
-    }
-
-    if (
-      writeCheck.persistState === "unknown" ||
-      baudReadPersist === "unknown" ||
-      !rendered.hasSavedBaud
-    ) {
-      if (noticeEl) {
-        noticeEl.hidden = false;
-        noticeEl.textContent = `RS232 波特率 ${targetBaud} bps 已生效，Flash 持久化状态未知`;
-      }
-      if (statusEl) {
-        statusEl.textContent = "RS232 波特率已生效（持久化状态未知）";
-      }
-      return { targetBaud, persistState: "unknown", rendered };
-    }
-
-    if (savedMatchesTarget && statusEl) {
-      statusEl.textContent = "RS232 波特率已保存并回读核验通过";
-    }
-    return { targetBaud, persistState: "persisted", rendered };
   }
 
   syncControls() {
