@@ -2409,18 +2409,25 @@ export class BluetoothPageController {
 
       const states = appliedWrites.map(w => w.persistState);
       const modePersist = classifyPersistFlag(modeObj);
-      const hasSavedMode = modeObj?.saved !== undefined && modeObj?.saved !== null;
-      if (modePersist === "volatile" || (hasSavedMode && Number(modeObj.saved) !== Number(modeObj.effective))) {
+      const effModeParsed = parseStrictJsonInteger(modeObj?.effective);
+      const savedModeParsed = parseStrictJsonInteger(modeObj?.saved);
+      if (modePersist === "volatile" || (savedModeParsed !== null && savedModeParsed !== effModeParsed)) {
         states.push("volatile");
+      } else if (modeObj?.saved !== undefined && savedModeParsed === null) {
+        states.push("unknown");
       } else {
         states.push(modePersist);
       }
 
       if (expectations?.expectedEffectiveBaud !== undefined) {
         const baudPersist = classifyPersistFlag(baudObj);
-        const hasSavedBaud = baudObj?.saved_baud !== undefined && baudObj?.saved_baud !== null;
-        if (baudPersist === "volatile" || (hasSavedBaud && Number(baudObj.saved_baud) !== Number(baudObj.effective_baud))) {
+        const effBaudParsed = parseStrictJsonInteger(baudObj?.effective_baud);
+        const savedBaudParsed = parseStrictJsonInteger(baudObj?.saved_baud);
+        const hasValidSavedBaud = savedBaudParsed !== null && savedBaudParsed > 0;
+        if (baudPersist === "volatile" || (hasValidSavedBaud && savedBaudParsed !== effBaudParsed)) {
           states.push("volatile");
+        } else if (!hasValidSavedBaud) {
+          states.push("unknown");
         } else {
           states.push(baudPersist);
         }

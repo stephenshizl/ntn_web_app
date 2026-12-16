@@ -1100,6 +1100,20 @@ test('Round 4 #1, #2 & #3: B7 missing required fields, writeRs232Baud cross-sess
   await queryB;
   assert.equal(page.settingsBusy, false);
 
+  // 2b) Round 6: writeRs232Baud with saved_baud:false must consistently report "unknown" (NOT volatile RAM-only banner + unknown status!)
+  makeEl('btBaudSelect').value = '57600';
+  localHandler = async cmd => {
+    if (cmd === 'AT+MCURS232=57600') return '+MCUAPPLY:{"state":"APPLIED","baud":57600,"persisted":true}\r\nOK\r\n';
+    if (cmd === 'AT+MCURS232?') return '+MCURS232:{"effective_baud":57600,"saved_baud":false,"format":"8N1"}\r\nOK\r\n';
+    return validHandler(57600)(cmd);
+  };
+  const baudResUnknown = await page.writeRs232Baud();
+  assert.equal(baudResUnknown.persistState, 'unknown');
+  assert.equal(page.lastSettingsView.aggregatePersist, 'unknown');
+  assert.match(makeEl('btSettingsStatusVal').textContent, /persistence status unknown/i);
+  assert.doesNotMatch(makeEl('btSettingsVolatileBanner').textContent, /RAM only|临时生效/i);
+  assert.match(makeEl('btSettingsVolatileBanner').textContent, /unknown/i);
+
   // 3) Factory PC BLE & Phone Assist dynamic templates -> zero Chinese in English, preserving flags/channel/token
   const btFactorySamples = [
     ['本机蓝牙同板四证闭环通过 (BLE flags=2 · 令牌 A1B2C3D4)', /BLE flags=2.*A1B2C3D4/],
