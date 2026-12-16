@@ -397,7 +397,7 @@ export function evaluateTargetCorrelation({
 
   const candEdrByteReversed = Boolean(
     mode === "loader" &&
-    candidate?.isMandatoryUpgrade !== false &&
+    candidate?.isMandatoryUpgrade === true &&
     expectedEdr &&
     candEdr &&
     candEdr === reverseMacBytes(expectedEdr)
@@ -503,29 +503,6 @@ export function evaluateTargetCorrelation({
     };
   }
 
-  if (candEdrByteReversed) {
-    return {
-      status: "matched",
-      reason: "ok",
-      identitySource: "loader_edr_byte_reversed",
-      sameBoardProof: {
-        rule: "loader_edr_byte_reversed",
-        baselineField: "edrAddr",
-        baselineValue: expectedEdr,
-        candidateField: "edrAddr",
-        candidateValue: candEdr
-      },
-      heuristicClue: "ac6323a_loader_edr_byte_reversed",
-      expectedEdr,
-      expectedBle,
-      sdkReconnectBle,
-      candidateEdr: candEdr,
-      candidateBle: candBle,
-      missingFields,
-      placeholderFields
-    };
-  }
-
   if (sdkReconnectBle && candBle && candBle === sdkReconnectBle) {
     return {
       status: "matched",
@@ -538,7 +515,10 @@ export function evaluateTargetCorrelation({
         candidateField: "bleAddr",
         candidateValue: candBle
       },
-      heuristicClue: isPlus1Clue ? "ac6323a_last_byte_plus1_clue" : "",
+      heuristicClue: candEdrByteReversed
+        ? "ac6323a_loader_edr_byte_reversed"
+        : (isPlus1Clue ? "ac6323a_last_byte_plus1_clue" : ""),
+      normalizedCandidateEdr: candEdrByteReversed ? expectedEdr : candEdr,
       expectedEdr,
       expectedBle,
       sdkReconnectBle,
@@ -561,7 +541,26 @@ export function evaluateTargetCorrelation({
         candidateField: "bleAddr",
         candidateValue: candBle
       },
-      heuristicClue: "",
+      heuristicClue: candEdrByteReversed ? "ac6323a_loader_edr_byte_reversed" : "",
+      normalizedCandidateEdr: candEdrByteReversed ? expectedEdr : candEdr,
+      expectedEdr,
+      expectedBle,
+      sdkReconnectBle,
+      candidateEdr: candEdr,
+      candidateBle: candBle,
+      missingFields,
+      placeholderFields
+    };
+  }
+
+  if (candEdrByteReversed) {
+    return {
+      status: "ambiguous",
+      reason: "loader_edr_byte_reversed_unverified",
+      identitySource: "loader_edr_byte_reversed_clue",
+      sameBoardProof: null,
+      heuristicClue: "ac6323a_loader_edr_byte_reversed",
+      normalizedCandidateEdr: expectedEdr,
       expectedEdr,
       expectedBle,
       sdkReconnectBle,

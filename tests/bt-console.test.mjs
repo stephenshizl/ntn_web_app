@@ -746,11 +746,43 @@ test("[P0-1 复审验收] Loader 防串板统一关联门禁：同名邻板/异�
     assert.equal(clueEv.operatorConfirmed, true);
   }
   // 7. Real AC6323A Mandatory Loader byte-reversed EDR MAC (A0:AE:AE:27:66:F0 <-> F0:66:27:AE:AE:A0):
-  //    a) In mode="loader" with Mandatory Loader, exact 6-byte reverse matches automatically with proof;
-  //    b) Different neighbor board (e.g. F1:66:27:AE:AE:A0 or A0:AE:AE:27:66:F1) is STILL rejected as conflict;
-  //    c) In mode="post_reboot" (Normal App), byte-reversed EDR is STILL rejected as conflict!
+  //    a) Without independent BLE/SDK reconnect address, byte-reversed EDR alone MUST NOT auto-grant sameBoardProof;
+  //       it enters physical-isolation confirmation (cancel => blocked with 0 firmware sent; confirm => proceeds with clue).
+  //    b) With independent SDK reconnect BLE match + Mandatory Loader, it matches with sdk_reconnect_ble_exact proof.
+  //    c) Missing or false isMandatoryUpgrade, neighbor board, and post_reboot normal mode are ALL rejected as conflict!
   {
     assert.equal(reverseMacBytes("A0:AE:AE:27:66:F0"), "F0:66:27:AE:AE:A0");
+
+    // 7a-1: Missing isMandatoryUpgrade MUST be rejected as edr_mismatch conflict
+    const missingFlagEval = evaluateTargetCorrelation({
+      baseline: { edrAddr: "A0:AE:AE:27:66:F0", bleAddr: "A0:AE:AE:27:66:F0", vid: 2, pid: 148 },
+      candidate: { edrAddr: "F0:66:27:AE:AE:A0", bleAddr: "", vid: 0, pid: 0 },
+      mode: "loader"
+    });
+    assert.equal(missingFlagEval.status, "conflict");
+    assert.equal(missingFlagEval.reason, "edr_mismatch");
+
+    // 7a-2: Mandatory Loader with byte-reversed EDR only (no BLE addr) => unverified, cancel blocks (0 sent)
+    const hCancel = makeRelayOta();
+    hCancel.ota.updating = true;
+    hCancel.ota.targetBaseline = { edrAddr: "A0:AE:AE:27:66:F0", bleAddr: "A0:AE:AE:27:66:F0", vid: 2, pid: 148 };
+    hCancel.ota.pendingReconnectInfo = { deviceBleMac: "A0:AE:AE:27:66:F1", deviceSppMac: "A0:AE:AE:27:66:F0" };
+    let cancelResumed = null;
+    let cancelConfirmCalls = 0;
+    hCancel.ota.pendingLoaderCallback = { onResult(id) { cancelResumed = id; } };
+    await assert.rejects(
+      hCancel.ota.verifyAndResumeLoaderRelay(
+        "real-ac6323a-loader",
+        "OTA",
+        { isMandatoryUpgrade: true, vid: 0, pid: 0, edrAddr: "F0:66:27:AE:AE:A0", bleAddr: "" },
+        async () => { cancelConfirmCalls += 1; return false; }
+      ),
+      /未确认单目标隔离/
+    );
+    assert.equal(cancelConfirmCalls, 1);
+    assert.equal(cancelResumed, null);
+
+    // 7a-3: Mandatory Loader with byte-reversed EDR only => operator confirms physical isolation => proceeds with clue
     const h = makeRelayOta();
     h.ota.updating = true;
     h.ota.targetBaseline = { edrAddr: "A0:AE:AE:27:66:F0", bleAddr: "A0:AE:AE:27:66:F0", vid: 2, pid: 148 };
@@ -762,15 +794,28 @@ test("[P0-1 复审验收] Loader 防串板统一关联门禁：同名邻板/异�
       "real-ac6323a-loader",
       "OTA",
       { isMandatoryUpgrade: true, vid: 0, pid: 0, edrAddr: "F0:66:27:AE:AE:A0", bleAddr: "" },
-      async () => { confirmCalls += 1; return false; }
+      async () => { confirmCalls += 1; return true; }
     );
-    assert.equal(confirmCalls, 0);
+    assert.equal(confirmCalls, 1);
     assert.equal(resumedId, "real-ac6323a-loader");
     const accepted = h.ota.evidenceEvents.find(e => e.step === "loader_correlation_accepted");
-    assert.equal(accepted.identitySource, "loader_edr_byte_reversed");
-    assert.equal(accepted.sameBoardProof.rule, "loader_edr_byte_reversed");
+    assert.equal(accepted.identitySource, "operator_isolated_confirmation");
+    assert.equal(accepted.sameBoardProof, null);
+    assert.equal(accepted.heuristicClue, "ac6323a_loader_edr_byte_reversed");
+    assert.equal(accepted.operatorConfirmed, true);
 
-    // Neighbor board's byte-reversed MAC must still be rejected as conflict
+    // 7b: Mandatory Loader with reversed EDR AND matching SDK reconnect BLE => auto-matched with sdk_reconnect_ble_exact
+    const dualMatchEval = evaluateTargetCorrelation({
+      baseline: { edrAddr: "A0:AE:AE:27:66:F0", bleAddr: "A0:AE:AE:27:66:F0", vid: 2, pid: 148 },
+      reconnectInfo: { deviceBleMac: "A0:AE:AE:27:66:F1" },
+      candidate: { isMandatoryUpgrade: true, edrAddr: "F0:66:27:AE:AE:A0", bleAddr: "A0:AE:AE:27:66:F1", vid: 0, pid: 0 },
+      mode: "loader"
+    });
+    assert.equal(dualMatchEval.status, "matched");
+    assert.equal(dualMatchEval.sameBoardProof.rule, "sdk_reconnect_ble_exact");
+    assert.equal(dualMatchEval.normalizedCandidateEdr, "A0:AE:AE:27:66:F0");
+
+    // 7c: Neighbor board's byte-reversed MAC must still be rejected as conflict
     await assert.rejects(
       h.ota.verifyAndResumeLoaderRelay(
         "other-board-loader",

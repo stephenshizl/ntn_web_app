@@ -36,6 +36,32 @@ test('language switching translates in place and preserves serial log and form v
   assert.equal(nodes[0].nodeValue,'固件版本');
   assert.equal(nodes[2].nodeValue,'使用说明');
   assert.equal(nodes[1].nodeValue,'19200 · 已连接');
+
+  // Verify all 6 UN official languages on main UI + RTL for Arabic
+  selector.value='fr';selector.change();
+  assert.equal(document.documentElement.lang,'fr');
+  assert.equal(document.documentElement.dir,'ltr');
+  assert.equal(nodes[0].nodeValue,'Version firmware');
+  assert.equal(nodes[1].nodeValue,'19200 · Connecté');
+
+  selector.value='ru';selector.change();
+  assert.equal(document.documentElement.lang,'ru');
+  assert.equal(nodes[0].nodeValue,'Версия прошивки');
+
+  selector.value='es';selector.change();
+  assert.equal(document.documentElement.lang,'es');
+  assert.equal(nodes[0].nodeValue,'Versión de firmware');
+
+  selector.value='ar';selector.change();
+  assert.equal(document.documentElement.lang,'ar');
+  assert.equal(document.documentElement.dir,'rtl');
+  assert.equal(nodes[0].nodeValue,'إصدار البرنامج الثابت');
+  assert.equal(nodes[3].nodeValue,'TX 原始HEX 00 FF');
+
+  selector.value='zh';selector.change();
+  assert.equal(document.documentElement.lang,'zh-CN');
+  assert.equal(document.documentElement.dir,'ltr');
+  assert.equal(nodes[0].nodeValue,'固件版本');
 });
 
 test('user guide supports all 6 UN official languages, follows browser default, and includes BLE/SPP sections', () => {

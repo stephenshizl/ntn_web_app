@@ -1,7 +1,7 @@
 import { SerialClient } from "./serial-client.js";
 import { FACTORY_BUILD, loadFactoryModule } from "./build-profile.js";
 import { initBluetoothPage } from "./bt-page.js";
-import { initI18n, t } from "./i18n.js";
+import { initI18n, setUiLanguage, t } from "./i18n.js";
 import { initUserGuide } from "./user-guide.js";
 import { inspectMcuPackage, OtaInput, sendMcuPackage } from "./mcu-ota.js";
 import { NTN_STATE, openNtnUpgradeSession, prepareNtnPackage, queryNtnCapability } from "./ntn-upgrade.js";
@@ -947,10 +947,18 @@ function init() {
   }));
   byId("userGuideButton").addEventListener("click", () => byId("userGuideDialog").showModal());
   byId("userGuideClose").addEventListener("click", () => byId("userGuideDialog").close());
-  initI18n();
+  const uiLang = initI18n();
   const userGuide = typeof initUserGuide === "function" ? initUserGuide() : null;
+  if (userGuide && uiLang) {
+    userGuide.setLanguage(uiLang, { persist: false });
+  }
   byId("languageSelect")?.addEventListener("change", () => {
     userGuide?.setLanguage(byId("languageSelect").value, { persist: true });
+  });
+  byId("userGuideLangSelect")?.addEventListener("change", () => {
+    if (typeof setUiLanguage === "function") {
+      setUiLanguage(byId("userGuideLangSelect").value, { persist: true });
+    }
   });
   const supported = SerialClient.isSupported();
   if (supported) {

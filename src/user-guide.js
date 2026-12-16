@@ -63,7 +63,7 @@ export const USER_GUIDE_CONTENT = {
         heading: "6. PC 网页经典蓝牙业务连接（B2 · 经典蓝牙 SPP，需先在电脑配对）",
         paragraphs: [
           "B2 走经典蓝牙 SPP 串口协议（CTRL2），受浏览器 Web Serial 机制限制，网页无法直接搜索未配对的经典蓝牙设备。首次使用前，必须先在 Windows「设置 → 蓝牙和其他设备 → 添加设备 → 蓝牙」中搜索并完成目标终端（如 NTN-Terminal-<IMEI>）的配对（同一台电脑配对成功后，后续无需重复配对）。",
-          "配对完成后回到网页 B2，点击「连接已配对蓝牙终端 (标准 SPP)」选择已配对设备。若弹窗显示“找不到任何兼容设备”或浏览器内核不支持标准 SPP 过滤，请点击「兼容模式：系统蓝牙传出 COM 口」（在 Windows「更多蓝牙选项 → COM 端口」中对应终端的传出/Outgoing 端口；页面会自动拦截有线 USB 串口）。",
+          "配对完成后回到网页 B2，点击「连接已配对蓝牙终端 (标准 SPP)」选择已配对设备。若弹窗显示“找不到任何兼容设备”或浏览器内核不支持标准 SPP 过滤，请点击「兼容模式：系统蓝牙传出 COM 口」：页面会自动拦截带 USB 标识的有线串口；对缺少类型标识的 COM 口，需操作员在 Windows「更多蓝牙选项 → COM 端口」确认其为目标终端的传出 (Outgoing) 端口，再由 CTRL2 只读握手识别。",
           "业务连接成功后，下方 B3–B8 面板支持查询 MCU 版本/运行状态/终端自检、蓝牙名称与身份管理、GNSS 定位与 UTC 授时、NTN 卫星入网与 SIM 状态查询、终端参数顺序写入与逐项回读核验，以及 MCU / NTN 双目标手工 AT 调试。"
         ]
       },
@@ -133,7 +133,7 @@ export const USER_GUIDE_CONTENT = {
         heading: "6. PC Web Classic Bluetooth Business Link (B2 · Classic SPP, Windows Pairing Required)",
         paragraphs: [
           "B2 uses Classic Bluetooth SPP (CTRL2). Due to browser Web Serial security limits, web pages cannot scan for unpaired Classic Bluetooth devices. Before first use, open Windows Settings → Bluetooth & devices → Add device → Bluetooth, find the terminal (e.g., NTN-Terminal-<IMEI>), and complete pairing (once paired on this PC, you do not need to pair again).",
-          "Return to B2 and click Connect Paired Terminal (Standard SPP). If the dialog shows 'No compatible devices found' or your browser kernel lacks standard SPP filtering, click Compat Mode: OS Bluetooth Outgoing COM and choose the terminal's Outgoing COM port shown in Windows More Bluetooth options → COM Ports (wired USB serial ports are automatically blocked).",
+          "Return to B2 and click Connect Paired Terminal (Standard SPP). If the dialog shows 'No compatible devices found' or your browser kernel lacks standard SPP filtering, click Compat Mode: OS Bluetooth Outgoing COM: ports with USB VID/PID are automatically blocked; for untyped COM ports, the operator confirms the terminal's Outgoing COM mapping in Windows More Bluetooth options → COM Ports, followed by read-only CTRL2 handshake verification.",
           "Once connected, panels B3–B8 provide the same business capabilities as the mobile app: MCU version/status/self-test, Bluetooth name & identity, GNSS & UTC queries, NTN registration & SIM status, sequential parameter save with readback verification, and dual-target (MCU / NTN) manual AT debugging."
         ]
       },
