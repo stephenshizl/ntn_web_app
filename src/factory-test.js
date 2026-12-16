@@ -115,8 +115,28 @@ const FACTORY_EN = {
   "启动本机蓝牙精确匹配连接": "Start PC Bluetooth Exact-Name Match",
   "已确认被测模块唯一蓝牙名称，请点击下方按钮在浏览器设备列表中选择该设备：": "Target Bluetooth name confirmed. Click below to select the device in the browser chooser:",
   "🔵 点击选择并验证本机蓝牙": "🔵 Select & Verify PC Bluetooth",
-  "📱 改用手机辅助连接": "📱 Switch to Phone Mode"
+  "📱 改用手机辅助连接": "📱 Switch to Phone Mode",
+  "留空则仅读取不强校SN": "Leave empty to read without strict SN check",
+  "导出封存JSON": "Export Sealed JSON",
+  "模式0确认与出货持久化": "Mode 0 confirmation & shipping persistence",
+  "串口参数与帧校验": "Serial parameters & frame check",
+  "硅片UID / 固件版本 / SN": "Silicon UID / Firmware / SN",
+  "UART2 当轮双向探测 (NPL指令)": "UART2 bidirectional probe (NPL)",
+  "校验和有效导航帧流 (nmea_ok)": "Valid checksummed NMEA stream (nmea_ok)",
+  "新鲜卫星定位状态": "Fresh GNSS satellite fix",
+  "UART4 NTNL通信与MAC": "UART4 NTNL link & MAC",
+  "目标蓝牙名称 (当轮IMEI绑定)": "Target Bluetooth name (round IMEI bound)",
+  "空中同板跨链路连接验证": "Over-the-air same-board cross-link check",
+  "UART3 AT通信与固件版本": "UART3 AT link & firmware version",
+  "模组 15位IMEI 与 SIM卡识别": "15-digit IMEI & SIM detection",
+  "频段/频点只读核验 (249 / 196702)": "Band / EARFCN read-only check (249 / 196702)",
+  "综测仪入网状态 (AT+CEREG?)": "Instrument registration status (AT+CEREG?)",
+  "芯片识别与8MiB几何核验": "JEDEC ID & 8MiB geometry check",
+  "FAL分区与离线队列自检": "FAL partitions & offline queue self-test",
+  "ntn_spare 顶扇区(0x7FF000) 64B写读+4096B擦净": "ntn_spare top sector (0x7FF000) 64B R/W + 4096B erase"
 };
+
+const FACTORY_EN_TO_ZH = Object.fromEntries(Object.entries(FACTORY_EN).map(([zh, en]) => [en, zh]));
 
 function hexToBytes(hex) {
   const clean = String(hex ?? "").trim();
@@ -2796,7 +2816,7 @@ export function initFactoryTest(bridge, initOptions = {}) {
     document.head.appendChild(link);
   }
 
-  const getLang = () => (document.getElementById("languageSelect")?.value === "en" ? "en" : "zh");
+  const getLang = () => (document.getElementById("languageSelect")?.value !== "zh" ? "en" : "zh");
   const ft = zh => (getLang() === "en" ? (FACTORY_EN[zh] ?? zh) : zh);
 
   const authVerifier = globalThis.NTN_FACTORY_AUTH_VERIFIER ?? DEFAULT_AUTH_VERIFIER;
@@ -3106,7 +3126,7 @@ export function initFactoryTest(bridge, initOptions = {}) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "ghost";
-      btn.textContent = "导出封存JSON";
+      btn.textContent = ft("导出封存JSON");
       btn.addEventListener("click", () => {
         downloadRawFile(
           JSON.stringify(hist, null, 2) + "\n",
@@ -3188,7 +3208,7 @@ export function initFactoryTest(bridge, initOptions = {}) {
       card.querySelector("h3").textContent = ft(item.title);
       const rows = card.querySelectorAll(".subcheck-row");
       item.subchecks.forEach((sub, idx) => {
-        rows[idx].querySelector(".subcheck-label").textContent = sub.label;
+        rows[idx].querySelector(".subcheck-label").textContent = ft(sub.label);
         rows[idx].querySelector(".sub-val-text").textContent = sub.value;
       });
 
@@ -3298,12 +3318,38 @@ export function initFactoryTest(bridge, initOptions = {}) {
     refreshLogDom();
   }
 
+  function translateFactorySubtree(root) {
+    if (!root || typeof document.createTreeWalker !== "function") return;
+    const isEn = getLang() === "en";
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+      if (node.parentElement?.closest("#factoryEvidenceLog, script, style")) continue;
+      const raw = node.nodeValue;
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const zh = FACTORY_EN_TO_ZH[trimmed] ?? trimmed;
+      const next = isEn ? (FACTORY_EN[zh] ?? trimmed) : zh;
+      if (next !== trimmed) {
+        node.nodeValue = raw.replace(trimmed, next);
+      }
+    }
+    root.querySelectorAll?.("[placeholder]")?.forEach(el => {
+      const zh = FACTORY_EN_TO_ZH[el.placeholder] ?? el.placeholder;
+      el.placeholder = isEn ? (FACTORY_EN[zh] ?? zh) : zh;
+    });
+  }
+
   function applyStaticTranslations() {
     document.querySelectorAll("[data-ft]").forEach(el => {
       el.textContent = ft(el.dataset.ft);
     });
     const pwdInput = fById("factoryPasswordInput");
     if (pwdInput) pwdInput.placeholder = ft("请输入授权密码");
+    for (const root of [factoryView, authDialog, btPhoneDialog, btPcDialog]) {
+      translateFactorySubtree(root);
+    }
     renderView();
   }
 
@@ -3573,6 +3619,7 @@ export function initFactoryTest(bridge, initOptions = {}) {
   });
 
   document.getElementById("languageSelect")?.addEventListener("change", applyStaticTranslations);
+  applyStaticTranslations();
   navigator.bluetooth?.addEventListener?.("availabilitychanged", event => {
     pcBtAvailable = Boolean(event.value);
     renderView();

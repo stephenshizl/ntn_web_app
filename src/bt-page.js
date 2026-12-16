@@ -687,7 +687,7 @@ export class BluetoothPageController {
         if (w.desiredName && w.desiredName !== wiredName) parts.push(`配置名：${w.desiredName}`);
         if (w.mac) parts.push(`MAC：${w.mac}`);
         if (w.terminalSn) parts.push(`SN：${w.terminalSn}`);
-        banner.textContent = `★ 电脑连接设备的蓝牙：${parts.join(" · ")}`;
+        banner.textContent = t(`★ 电脑连接设备的蓝牙：${parts.join(" · ")}`);
         banner.className = "bt-wired-banner connected";
       } else {
         banner.textContent = `已连接有线串口（${w.portLabel || "COM口"}），尚未读到该设备的蓝牙名 — 请点击【识别当前串口设备蓝牙名】或扫描。`;
@@ -702,8 +702,8 @@ export class BluetoothPageController {
         summaryEl.textContent = "未连接有线串口。请扫描附近 NTN 蓝牙，或使用浏览器选择器人工选板。";
       } else {
         summaryEl.textContent = wiredName
-          ? `当前串口设备蓝牙为【${wiredName}】。扫描后可确认该设备，也可另选其他 NTN。`
-          : "已连接有线串口，点击【读取当前串口设备蓝牙名】或直接扫描附近 NTN 蓝牙。";
+          ? t(`当前串口设备蓝牙为【${wiredName}】。扫描后可确认该设备，也可另选其他 NTN。`)
+          : t("已连接有线串口，点击【读取当前串口设备蓝牙名】或直接扫描附近 NTN 蓝牙。");
       }
     }
 
@@ -1712,9 +1712,9 @@ export class BluetoothPageController {
     const time = connected ? this.timeReading : null;
     const fresh = Boolean(reading && reading.isFresh(nowMs));
 
-    let statusText = "尚未查询";
-    if (!connected) statusText = "蓝牙未连接";
-    else if (this.gnssBusy) statusText = "正在查询…";
+    let statusText = t("尚未查询");
+    if (!connected) statusText = t("蓝牙未连接");
+    else if (this.gnssBusy) statusText = t("正在查询…");
     else if (this.gnssFailed) statusText = "定位查询失败";
     else if (reading) {
       if (!reading.configured) statusText = "GNSS 未配置";
@@ -1743,8 +1743,8 @@ export class BluetoothPageController {
       `${fresh && reading.speedCmS !== null && reading.speedCmS >= 0 ? `${reading.speedText()} m/s` : "—"}`
     );
 
-    let utcText = "时间未知";
-    if (connected && this.timeFailed) utcText = "时间查询失败";
+    let utcText = t("时间未知");
+    if (connected && this.timeFailed) utcText = t("时间查询失败");
     else if (time) {
       if (!time.valid) utcText = "时间无效";
       else utcText = time.isFresh(nowMs) ? `${time.utc} (${time.source})` : `数据陈旧 (${time.utc})`;

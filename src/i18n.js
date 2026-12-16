@@ -247,6 +247,7 @@ const zhToEn = {
   "蓝牙协议帧与事件日志": "Bluetooth CTRL2 Frame & Event Log",
   "未连接": "Disconnected",
   "蓝牙未连接": "Bluetooth disconnected",
+  "时间未知": "Time unknown",
   "等待蓝牙连接…": "Waiting for Bluetooth connection…",
   "等待发送 MCU 本地指令…": "Waiting to send MCU command…",
   "等待发送 NTN 模组指令…": "Waiting to send NTN module command…",
@@ -1222,6 +1223,8 @@ function toChinese(value) {
     }
   }
   return value
+    .replace(/^★ PC-connected device Bluetooth: (.+)$/, "★ 电脑连接设备的蓝牙：$1")
+    .replace(/^Wired serial device Bluetooth: \[(.+)\]\. Scan to confirm this board or pick another NTN device\.$/, "当前串口设备蓝牙为【$1】。扫描后可确认该设备，也可另选其他 NTN。")
     .replace(/^Origin: (.+) \(changing port requires re-authorizing browser devices\)$/, "当前安全源: $1 （端口变更后需重新授权浏览器设备）")
     .replace(/^Origine : (.+) \(changer de port nécessite une nouvelle autorisation\)$/, "当前安全源: $1 （端口变更后需重新授权浏览器设备）")
     .replace(/^Источник: (.+) \(смена порта требует повторного разрешения устройств\)$/, "当前安全源: $1 （端口变更后需重新授权浏览器设备）")
@@ -1257,12 +1260,17 @@ function applyLanguage() {
     const zh = toChinese(element.placeholder);
     element.placeholder = language === "zh" ? zh : t(zh);
   });
-  for (const logId of ["serialLog", "btCtrl2Log"]) {
+  for (const logId of ["serialLog", "btCtrl2Log", "btLocalReplyBox", "btNtnReplyBox"]) {
     const el = document.getElementById?.(logId);
     if (!el || typeof el.textContent !== "string") continue;
     const trimmed = el.textContent.trim();
     const zh = toChinese(trimmed);
-    if (zh === "等待串口连接…" || zh === "等待蓝牙连接…") {
+    if (
+      zh === "等待串口连接…" ||
+      zh === "等待蓝牙连接…" ||
+      zh === "等待发送 MCU 本地指令…" ||
+      zh === "等待发送 NTN 模组指令…"
+    ) {
       el.textContent = language === "zh" ? zh : t(zh);
     }
   }
@@ -1396,6 +1404,14 @@ export function t(zh) {
   const dotZhMatch = zh.match(/^(.+) · (查询成功|等待设备应答|设备返回错误|查询超时：请检查波特率、连接和模式1维护状态|查询发送失败)$/);
   if (dotZhMatch) {
     return `${dotZhMatch[1]} · ${t(dotZhMatch[2])}`;
+  }
+  const wiredBannerMatch = zh.match(/^★ 电脑连接设备的蓝牙：(.+)$/);
+  if (wiredBannerMatch) {
+    return `★ PC-connected device Bluetooth: ${wiredBannerMatch[1]}`;
+  }
+  const wiredSummaryMatch = zh.match(/^当前串口设备蓝牙为【(.+)】。扫描后可确认该设备，也可另选其他 NTN。$/);
+  if (wiredSummaryMatch) {
+    return `Wired serial device Bluetooth: [${wiredSummaryMatch[1]}]. Scan to confirm this board or pick another NTN device.`;
   }
   const originHintMatch = zh.match(/^当前安全源:\s*(.+?)\s*[（(]端口变更后需重新授权浏览器设备[）)]$/);
   if (originHintMatch) {
