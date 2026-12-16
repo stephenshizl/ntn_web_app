@@ -1027,14 +1027,33 @@ test('Round 4 #1, #2 & #3: B7 missing required fields, writeRs232Baud cross-sess
   assert.notEqual(makeEl('btSettingsStatusVal').textContent, 'Synced with live device settings');
   assert.doesNotMatch(makeEl('btSettingsSummaryVal').textContent, /[\u4e00-\u9fff]/);
 
-  // 1c) Explicit empty host + zero ports -> valid unconfigured device
+  // 1c) Round 5: Coercible illegal field types (null, whitespace, boolean, empty array) must be rejected without replacing valid snapshot
+  localHandler = async cmd => {
+    if (cmd === 'AT+MCUMODE?') return '+MCUMODE:{"effective":null,"saved":0,"persisted":true}\r\nOK\r\n';
+    if (cmd === 'AT+MCUHOST?') return '+MCUHOST:{"host":""}\r\nOK\r\n';
+    if (cmd === 'AT+MCUPORT?') return '+MCUPORT:{"remote":" ","local":null}\r\nOK\r\n';
+    if (cmd === 'AT+MCURS232?') return '+MCURS232:{"effective_baud":true,"saved_baud":false,"format":"8N1"}\r\nOK\r\n';
+    return 'OK\r\n';
+  };
+  await assert.rejects(() => page.readAllTerminalSettings(), /MCUMODE\.effective.*MCUPORT\.remote\/local.*MCURS232\.effective_baud/);
+  assert.equal(makeEl('btHostInput').value, '192.0.2.20', 'illegal coerced payload must not overwrite valid host');
+  assert.equal(makeEl('btRemotePortInput').value, '9000', 'illegal coerced payload must not overwrite valid port');
+  assert.doesNotMatch(makeEl('btRs232CurrentVal').textContent, /\b1 bps/);
+  assert.match(makeEl('btRs232CurrentVal').textContent, /115200 bps.*Historical reading/);
+  assert.notEqual(makeEl('btSettingsStatusVal').textContent, 'Synced with live device settings');
+
+  // Empty array port must also be rejected
+  localHandler = async cmd => (cmd === 'AT+MCUPORT?' ? '+MCUPORT:{"remote":[],"local":0}\r\nOK\r\n' : validHandler()(cmd));
+  await assert.rejects(() => page.readAllTerminalSettings(), /MCUPORT\.remote\/local/);
+
+  // 1d) Explicit empty host + zero ports -> valid unconfigured device
   localHandler = validHandler(115200, '', 0, 0);
   await page.readAllTerminalSettings();
   assert.equal(makeEl('btHostInput').value, '');
   assert.equal(makeEl('btRemotePortInput').value, '');
   assert.equal(makeEl('btSettingsStatusVal').textContent, 'Synced with live device settings');
 
-  // 1d) Value mismatch in English -> localized error text with zero Chinese
+  // 1e) Value mismatch in English -> localized error text with zero Chinese
   localHandler = validHandler(57600, '', 0, 0);
   await assert.rejects(() => page.readAllTerminalSettings({ expectedEffectiveBaud: 115200 }));
   assert.doesNotMatch(makeEl('btSettingsSummaryVal').textContent, /[\u4e00-\u9fff]/);

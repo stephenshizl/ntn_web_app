@@ -23,6 +23,17 @@ import { BtBleOtaController, evaluateBleCandidateSelection, normalizeMac } from 
 const BT_NAME_PATTERN = /^[A-Za-z0-9_-]{1,31}$/;
 const SETTINGS_READ_SEQ = ["AT+MCUMODE?", "AT+MCUHOST?", "AT+MCUPORT?", "AT+MCURS232?"];
 
+function parseStrictJsonInteger(value) {
+  if (typeof value === "number") {
+    return Number.isInteger(value) ? value : null;
+  }
+  if (typeof value === "string" && /^\d+$/.test(value)) {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 function escapeHtml(text) {
   return String(text ?? "")
     .replace(/&/g, "&amp;")
@@ -2099,13 +2110,10 @@ export class BluetoothPageController {
     const portObj = snapshot?.portObj;
     const baudObj = snapshot?.baudObj;
 
-    const effMode = Number(modeObj?.effective);
-    if (
-      !modeObj ||
-      !Object.prototype.hasOwnProperty.call(modeObj, "effective") ||
-      !Number.isInteger(effMode) ||
-      (effMode !== 0 && effMode !== 1)
-    ) {
+    const effMode = modeObj && Object.prototype.hasOwnProperty.call(modeObj, "effective")
+      ? parseStrictJsonInteger(modeObj.effective)
+      : null;
+    if (effMode !== 0 && effMode !== 1) {
       missing.push("MCUMODE.effective");
     }
 
@@ -2117,29 +2125,27 @@ export class BluetoothPageController {
       missing.push("MCUHOST.host");
     }
 
-    const remotePort = Number(portObj?.remote);
-    const localPort = Number(portObj?.local);
+    const remotePort = portObj && Object.prototype.hasOwnProperty.call(portObj, "remote")
+      ? parseStrictJsonInteger(portObj.remote)
+      : null;
+    const localPort = portObj && Object.prototype.hasOwnProperty.call(portObj, "local")
+      ? parseStrictJsonInteger(portObj.local)
+      : null;
     if (
-      !portObj ||
-      !Object.prototype.hasOwnProperty.call(portObj, "remote") ||
-      !Object.prototype.hasOwnProperty.call(portObj, "local") ||
-      !Number.isInteger(remotePort) ||
+      remotePort === null ||
       remotePort < 0 ||
       remotePort > 65535 ||
-      !Number.isInteger(localPort) ||
+      localPort === null ||
       localPort < 0 ||
       localPort > 65535
     ) {
       missing.push("MCUPORT.remote/local");
     }
 
-    const effBaud = Number(baudObj?.effective_baud);
-    if (
-      !baudObj ||
-      !Object.prototype.hasOwnProperty.call(baudObj, "effective_baud") ||
-      !Number.isInteger(effBaud) ||
-      effBaud <= 0
-    ) {
+    const effBaud = baudObj && Object.prototype.hasOwnProperty.call(baudObj, "effective_baud")
+      ? parseStrictJsonInteger(baudObj.effective_baud)
+      : null;
+    if (effBaud === null || effBaud <= 0) {
       missing.push("MCURS232.effective_baud");
     }
 
@@ -2153,9 +2159,10 @@ export class BluetoothPageController {
 
   renderSettingsSnapshot({ modeObj, hostObj, portObj, baudObj }, overallPersistState = null, options = {}) {
     const { populateInputs = true, historical = false } = options;
-    const effectiveMode = Number(modeObj?.effective);
-    const hasSavedMode = modeObj?.saved !== undefined && modeObj?.saved !== null;
-    const savedMode = hasSavedMode ? Number(modeObj.saved) : NaN;
+    const effectiveMode = parseStrictJsonInteger(modeObj?.effective) ?? NaN;
+    const savedModeParsed = parseStrictJsonInteger(modeObj?.saved);
+    const hasSavedMode = savedModeParsed !== null;
+    const savedMode = hasSavedMode ? savedModeParsed : NaN;
     const modePersistRaw = classifyPersistFlag(modeObj);
     const modeMismatchVolatile = hasSavedMode && Number.isInteger(savedMode) && savedMode !== effectiveMode;
 
@@ -2166,11 +2173,12 @@ export class BluetoothPageController {
     );
 
     const actualHost = String(hostObj?.host ?? "");
-    const remotePort = Number(portObj?.remote ?? 0);
-    const localPort = Number(portObj?.local ?? 0);
-    const effectiveBaud = Number(baudObj?.effective_baud ?? 0);
-    const hasSavedBaud = baudObj?.saved_baud !== undefined && baudObj?.saved_baud !== null;
-    const savedBaud = hasSavedBaud ? Number(baudObj.saved_baud) : NaN;
+    const remotePort = parseStrictJsonInteger(portObj?.remote) ?? 0;
+    const localPort = parseStrictJsonInteger(portObj?.local) ?? 0;
+    const effectiveBaud = parseStrictJsonInteger(baudObj?.effective_baud) ?? 0;
+    const savedBaudParsed = parseStrictJsonInteger(baudObj?.saved_baud);
+    const hasSavedBaud = savedBaudParsed !== null && savedBaudParsed > 0;
+    const savedBaud = hasSavedBaud ? savedBaudParsed : NaN;
     const histSuffix = historical ? ` (${t("历史读数")})` : "";
 
     this.byId("btMode0Btn")?.classList.toggle("selected", effectiveMode === 0);
