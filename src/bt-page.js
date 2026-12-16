@@ -1326,7 +1326,7 @@ export class BluetoothPageController {
       const stat = extractPrefixedJson(text, "+MCUSTAT:");
       const el = this.byId("btRuntimeStatVal");
       if (el) {
-        el.textContent = `模式 ${stat.mode} · 注册 ${stat.registered} · 待发队列 RAM=${stat.ram_blocks}/Flash=${stat.flash_pending}`;
+        el.textContent = t(`模式 ${stat.mode} · 注册 ${stat.registered} · 待发队列 RAM=${stat.ram_blocks}/Flash=${stat.flash_pending}`);
       }
     }));
 
@@ -1448,8 +1448,8 @@ export class BluetoothPageController {
         }
       });
       const header = result.ok
-        ? "NTN 命令执行成功"
-        : (result.error === 1 ? "NTN 命令格式错误 (error=1)"
+        ? t("NTN 命令执行成功")
+        : t(result.error === 1 ? "NTN 命令格式错误 (error=1)"
           : result.error === 6 ? "NTN 通道忙 (error=6)"
             : result.error === 12 ? "NTN 模组响应超时 (error=12)"
               : `NTN 模组错误 (error=${result.error})`);
@@ -1566,7 +1566,7 @@ export class BluetoothPageController {
     }
     const detail = this.byId("btNameDetailVal");
     const existing = detail?.dataset?.nameLine ?? "";
-    const idLine = `终端 SN: ${ident.terminal_sn || "—"} | 模组 SN: ${ident.modem_sn || "—"} | IMEI: ${ident.imei || "—"}${ident.mcu_uid ? ` | UID: ${ident.mcu_uid}` : ""}`;
+    const idLine = t(`终端 SN: ${ident.terminal_sn || "—"} | 模组 SN: ${ident.modem_sn || "—"} | IMEI: ${ident.imei || "—"}${ident.mcu_uid ? ` | UID: ${ident.mcu_uid}` : ""}`);
     if (detail) {
       if (detail.dataset) detail.dataset.identLine = idLine;
       detail.textContent = [existing, idLine].filter(Boolean).join("\n");
@@ -1593,7 +1593,7 @@ export class BluetoothPageController {
     if (stateEl) {
       stateEl.textContent = `${data.mode} · ${data.source} · ${state}${state === "DEFERRED" ? "（已写入蓝牙 VM，断开蓝牙连接后自动生效）" : ""}`;
     }
-    const nameLine = `期望名称: ${data.desired} | 当前生效: ${data.applied} | MAC: ${data.mac || "—"} | 错误码: ${data.last_error}`;
+    const nameLine = t(`期望名称: ${data.desired} | 当前生效: ${data.applied} | MAC: ${data.mac || "—"} | 错误码: ${data.last_error}`);
     const detail = this.byId("btNameDetailVal");
     if (detail) {
       if (detail.dataset) detail.dataset.nameLine = nameLine;
@@ -1629,7 +1629,7 @@ export class BluetoothPageController {
     if (this.selfTestBusy) return;
     this.selfTestBusy = true;
     const outEl = this.byId("btSelfTestResult");
-    if (outEl) outEl.textContent = "正在执行终端设备自检…";
+    if (outEl) outEl.textContent = t("正在执行终端设备自检…");
     this.syncControls();
     try {
       const sessionEpoch = this.spp.epoch;
@@ -1646,20 +1646,20 @@ export class BluetoothPageController {
         ? (this.currentSppMac || "未上报")
         : "未上报";
       const lines = [
-        `总体结论：${pass ? "存储与核心检查通过" : "检测到终端存储异常"} (关联设备 MAC: ${activeMac})`,
-        `• 外置 NOR Flash：${data.nor_ready ? "可用" : "初始化或分区异常"}`,
-        `• 离线续传队列：${data.queue_ready ? "可用" : "不可用"}`,
-        `• 参数持久化：${data.config_saved ? "已加载保存配置" : "使用默认配置"}`,
-        `• GNSS 定位：${data.gnss_valid ? "定位有效" : "未定位"}`,
-        `• 卫星网络注册：${modemRegistrationLabel(Number(data.registered))}`
+        t(`总体结论：${pass ? "存储与核心检查通过" : "检测到终端存储异常"} (关联设备 MAC: ${activeMac})`),
+        `• ${t("外置 NOR Flash")}：${t(data.nor_ready ? "可用" : "初始化或分区异常")}`,
+        `• ${t("离线续传队列")}：${t(data.queue_ready ? "可用" : "不可用")}`,
+        `• ${t("参数持久化")}：${t(data.config_saved ? "已加载保存配置" : "使用默认配置")}`,
+        `• ${t("GNSS 定位")}：${t(data.gnss_valid ? "定位有效" : "未定位")}`,
+        `• ${t("卫星网络注册")}：${t(modemRegistrationLabel(Number(data.registered)))}`
       ];
-      if (data.sn) lines.push(`• 终端 SN：${data.sn}`);
+      if (data.sn) lines.push(`• ${t("终端 SN")}：${data.sn}`);
       if (Number.isInteger(data.ntn_error) && data.ntn_error !== 0) {
-        lines.push(`• NTN 最近错误码：${data.ntn_error}`);
+        lines.push(`• ${t("NTN 最近错误码")}：${data.ntn_error}`);
       }
       if (outEl) outEl.textContent = lines.join("\n");
     } catch {
-      if (outEl) outEl.textContent = "终端自检未完成，请确认蓝牙连接与固件支持";
+      if (outEl) outEl.textContent = t("终端自检未完成，请确认蓝牙连接与固件支持");
     } finally {
       this.selfTestBusy = false;
       this.syncControls();
@@ -1715,12 +1715,12 @@ export class BluetoothPageController {
     let statusText = t("尚未查询");
     if (!connected) statusText = t("蓝牙未连接");
     else if (this.gnssBusy) statusText = t("正在查询…");
-    else if (this.gnssFailed) statusText = "定位查询失败";
+    else if (this.gnssFailed) statusText = t("定位查询失败");
     else if (reading) {
-      if (!reading.configured) statusText = "GNSS 未配置";
-      else if (!reading.reportedValid) statusText = "未定位";
-      else if (!reading.hasCoordinates()) statusText = "定位数据异常";
-      else statusText = fresh ? "定位有效" : "数据陈旧 (>5s)";
+      if (!reading.configured) statusText = t("GNSS 未配置");
+      else if (!reading.reportedValid) statusText = t("未定位");
+      else if (!reading.hasCoordinates()) statusText = t("定位数据异常");
+      else statusText = t(fresh ? "定位有效" : "数据陈旧 (>5s)");
     }
 
     const set = (id, val) => {
@@ -1733,7 +1733,7 @@ export class BluetoothPageController {
     set(
       "btGnssSatsVal",
       reading
-        ? `${reading.satellites >= 0 ? reading.satellites : "—"} / 质量 ${reading.fixQuality >= 0 ? reading.fixQuality : "—"}`
+        ? `${reading.satellites >= 0 ? reading.satellites : "—"} / ${t("质量")} ${reading.fixQuality >= 0 ? reading.fixQuality : "—"}`
         : "—"
     );
     set("btGnssConstelVal", reading ? reading.constellations : "—");
@@ -1746,8 +1746,8 @@ export class BluetoothPageController {
     let utcText = t("时间未知");
     if (connected && this.timeFailed) utcText = t("时间查询失败");
     else if (time) {
-      if (!time.valid) utcText = "时间无效";
-      else utcText = time.isFresh(nowMs) ? `${time.utc} (${time.source})` : `数据陈旧 (${time.utc})`;
+      if (!time.valid) utcText = t("时间无效");
+      else utcText = time.isFresh(nowMs) ? `${time.utc} (${time.source})` : `${t("数据陈旧")} (${time.utc})`;
     }
     set("btGnssUtcVal", utcText);
     set(
@@ -1834,12 +1834,12 @@ export class BluetoothPageController {
     const modeDetail = this.byId("btModeDetailVal");
     if (modeDetail) {
       const persistText = persistState === "persisted"
-        ? "已落盘"
+        ? t("已落盘")
         : persistState === "volatile"
-          ? "仅 RAM 临时生效"
-          : "未知";
-      const savedModeText = Number.isInteger(savedMode) ? `模式 ${savedMode}` : "未知";
-      modeDetail.textContent = `运行生效 (effective): 模式 ${effectiveMode} · 掉电保存 (saved): ${savedModeText} · 持久化 (persisted): ${persistText}`;
+          ? t("仅 RAM 临时生效")
+          : t("未知");
+      const savedModeText = Number.isInteger(savedMode) ? `${t("模式")} ${savedMode}` : t("未知");
+      modeDetail.textContent = `${t("运行生效 (effective)")}: ${t("模式")} ${effectiveMode} · ${t("掉电保存 (saved)")}: ${savedModeText} · ${t("持久化 (persisted)")}: ${persistText}`;
     }
 
     const hostIn = this.byId("btHostInput");
@@ -1853,8 +1853,8 @@ export class BluetoothPageController {
     if (baudSel && effectiveBaud > 0) baudSel.value = String(effectiveBaud);
     const baudCur = this.byId("btRs232CurrentVal");
     if (baudCur) {
-      const savedBaudText = Number.isInteger(savedBaud) && savedBaud > 0 ? `${savedBaud} bps` : "未知";
-      baudCur.textContent = `当前 RS232 波特率：运行生效 ${effectiveBaud} bps / 掉电保存 ${savedBaudText} (${baudObj?.format ?? "8N1"})`;
+      const savedBaudText = Number.isInteger(savedBaud) && savedBaud > 0 ? `${savedBaud} bps` : t("未知");
+      baudCur.textContent = t(`当前 RS232 波特率：运行生效 ${effectiveBaud} bps / 掉电保存 ${savedBaudText} (${baudObj?.format ?? "8N1"})`);
     }
 
     const volBanner = this.byId("btSettingsVolatileBanner");
@@ -1976,22 +1976,22 @@ export class BluetoothPageController {
         throw new Error("设备回读值与写入预期不一致，请检查终端状态");
       }
 
-      const modeLabel = rendered.effectiveMode === 0 ? "模式 0 (AT 透传)" : "模式 1 (数据终端)";
+      const modeLabel = rendered.effectiveMode === 0 ? t("模式 0 (AT 透传)") : t("模式 1 (数据终端)");
       if (summaryEl) {
         summaryEl.textContent = !rendered.actualHost || rendered.remotePort === 0
-          ? `当前为 ${modeLabel} · UDP 目标服务器尚未配置`
-          : `当前为 ${modeLabel} · 目标服务器 ${rendered.actualHost}:${rendered.remotePort} (本地端口 ${rendered.localPort})`;
+          ? t(`当前为 ${modeLabel} · UDP 目标服务器尚未配置`)
+          : t(`当前为 ${modeLabel} · 目标服务器 ${rendered.actualHost}:${rendered.remotePort} (本地端口 ${rendered.localPort})`);
         summaryEl.className = "connection-message ok";
       }
       if (statusEl) {
         if (!isSaving) {
-          statusEl.textContent = "已同步设备真实配置";
+          statusEl.textContent = t("已同步设备真实配置");
         } else if (aggregatePersist === "persisted") {
-          statusEl.textContent = "配置已保存并回读核验通过";
+          statusEl.textContent = t("配置已保存并回读核验通过");
         } else if (aggregatePersist === "volatile") {
-          statusEl.textContent = "配置已临时生效（未持久化至 Flash）";
+          statusEl.textContent = t("配置已临时生效（未持久化至 Flash）");
         } else {
-          statusEl.textContent = "配置已生效（持久化状态未知）";
+          statusEl.textContent = t("配置已生效（持久化状态未知）");
         }
       }
       return { ...snapshot, rendered, aggregatePersist };

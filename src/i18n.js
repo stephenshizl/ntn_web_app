@@ -364,7 +364,39 @@ const zhToEn = {
   "串口意外断开，请检查 USB 连接和 USB 转 RS232 设备。": "The serial port disconnected unexpectedly. Check the USB connection and USB-to-RS232 adapter.",
   "未选择串口，或浏览器没有发现可选端口。请确认 USB 转 RS232 已在设备管理器中显示为 COM 口。": "No serial port was selected, or the browser found no available port. Confirm that the USB-to-RS232 adapter appears as a COM port in Device Manager.",
   "浏览器阻止了串口权限。请用 Chrome/Edge 桌面版，并通过 http://127.0.0.1:18787 打开本页面。": "The browser blocked serial permission. Use desktop Chrome or Edge and open this page through http://127.0.0.1:18787.",
-  "串口无法打开，通常是被 VS Code 串口监视器、串口助手等程序占用。请关闭占用程序后重试。": "The serial port cannot be opened. It is usually in use by VS Code Serial Monitor, a terminal program, or another tool. Close it and retry."
+  "串口无法打开，通常是被 VS Code 串口监视器、串口助手等程序占用。请关闭占用程序后重试。": "The serial port cannot be opened. It is usually in use by VS Code Serial Monitor, a terminal program, or another tool. Close it and retry.",
+  "NTN 命令执行成功": "NTN command succeeded",
+  "NTN 命令格式错误 (error=1)": "NTN command syntax error (error=1)",
+  "NTN 通道忙 (error=6)": "NTN channel busy (error=6)",
+  "NTN 模组响应超时 (error=12)": "NTN module response timed out (error=12)",
+  "正在执行终端设备自检…": "Running terminal self-test…",
+  "终端自检未完成，请确认蓝牙连接与固件支持": "Terminal self-test incomplete; check Bluetooth link and firmware support",
+  "外置 NOR Flash": "External NOR Flash",
+  "离线续传队列": "Offline queue",
+  "参数持久化": "Settings persistence",
+  "使用默认配置": "Using default settings",
+  "GNSS 定位": "GNSS fix",
+  "卫星网络注册": "Satellite network registration",
+  "终端 SN": "Terminal SN",
+  "尚未查询": "Not queried yet",
+  "正在查询…": "Querying…",
+  "定位数据异常": "Invalid GNSS data",
+  "数据陈旧 (>5s)": "Stale data (>5s)",
+  "数据陈旧": "Stale data",
+  "质量": "Quality",
+  "时间查询失败": "Time query failed",
+  "已落盘": "Persisted",
+  "仅 RAM 临时生效": "Volatile (RAM only)",
+  "未知": "Unknown",
+  "运行生效 (effective)": "Effective",
+  "掉电保存 (saved)": "Saved",
+  "持久化 (persisted)": "Persisted",
+  "模式 0 (AT 透传)": "Mode 0 (AT pass-through)",
+  "模式 1 (数据终端)": "Mode 1 (Data terminal)",
+  "已同步设备真实配置": "Synced with live device settings",
+  "配置已保存并回读核验通过": "Settings saved and verified by readback",
+  "配置已临时生效（未持久化至 Flash）": "Settings applied temporarily (not persisted to Flash)",
+  "配置已生效（持久化状态未知）": "Settings applied (persistence unknown)"
 };
 
 const zhToFr = {
@@ -1260,7 +1292,7 @@ function applyLanguage() {
     const zh = toChinese(element.placeholder);
     element.placeholder = language === "zh" ? zh : t(zh);
   });
-  for (const logId of ["serialLog", "btCtrl2Log", "btLocalReplyBox", "btNtnReplyBox"]) {
+  for (const logId of ["serialLog", "btCtrl2Log", "btLocalReplyBox", "btNtnReplyBox", "btSelfTestResult"]) {
     const el = document.getElementById?.(logId);
     if (!el || typeof el.textContent !== "string") continue;
     const trimmed = el.textContent.trim();
@@ -1269,7 +1301,8 @@ function applyLanguage() {
       zh === "等待串口连接…" ||
       zh === "等待蓝牙连接…" ||
       zh === "等待发送 MCU 本地指令…" ||
-      zh === "等待发送 NTN 模组指令…"
+      zh === "等待发送 NTN 模组指令…" ||
+      zh === "尚未执行终端自检"
     ) {
       el.textContent = language === "zh" ? zh : t(zh);
     }
@@ -1404,6 +1437,35 @@ export function t(zh) {
   const dotZhMatch = zh.match(/^(.+) · (查询成功|等待设备应答|设备返回错误|查询超时：请检查波特率、连接和模式1维护状态|查询发送失败)$/);
   if (dotZhMatch) {
     return `${dotZhMatch[1]} · ${t(dotZhMatch[2])}`;
+  }
+  const runtimeMatch = zh.match(/^模式 (\S+) · 注册 (\S+) · 待发队列 RAM=(\S+)\/Flash=(\S+)$/);
+  if (runtimeMatch) {
+    return `Mode ${runtimeMatch[1]} · Reg ${runtimeMatch[2]} · Queue RAM=${runtimeMatch[3]}/Flash=${runtimeMatch[4]}`;
+  }
+  const nameLineMatch = zh.match(/^期望名称: (.*) \| 当前生效: (.*) \| MAC: (.*) \| 错误码: (.*)$/);
+  if (nameLineMatch) {
+    return `Desired: ${nameLineMatch[1]} | Applied: ${nameLineMatch[2]} | MAC: ${nameLineMatch[3]} | Error: ${nameLineMatch[4]}`;
+  }
+  const identLineMatch = zh.match(/^终端 SN: (.*) \| 模组 SN: (.*) \| IMEI: (.*)$/);
+  if (identLineMatch) {
+    return `Terminal SN: ${identLineMatch[1]} | Modem SN: ${identLineMatch[2]} | IMEI: ${identLineMatch[3]}`;
+  }
+  const selfTestHeaderMatch = zh.match(/^总体结论：(存储与核心检查通过|检测到终端存储异常) \(关联设备 MAC: (.*)\)$/);
+  if (selfTestHeaderMatch) {
+    const verdict = selfTestHeaderMatch[1] === "存储与核心检查通过" ? "Storage & core checks passed" : "Terminal storage issue detected";
+    return `Summary: ${verdict} (Device MAC: ${selfTestHeaderMatch[2]})`;
+  }
+  const rs232CurMatch = zh.match(/^当前 RS232 波特率：运行生效 (\S+) bps \/ 掉电保存 (.*) \((.*)\)$/);
+  if (rs232CurMatch) {
+    return `Current RS232 baud: effective ${rs232CurMatch[1]} bps / saved ${rs232CurMatch[2]} (${rs232CurMatch[3]})`;
+  }
+  const cfgSummaryUnset = zh.match(/^当前为 (.+) · UDP 目标服务器尚未配置$/);
+  if (cfgSummaryUnset) {
+    return `Current: ${cfgSummaryUnset[1]} · UDP target server not configured`;
+  }
+  const cfgSummarySet = zh.match(/^当前为 (.+) · 目标服务器 (.+) \(本地端口 (\S+)\)$/);
+  if (cfgSummarySet) {
+    return `Current: ${cfgSummarySet[1]} · Target server ${cfgSummarySet[2]} (local port ${cfgSummarySet[3]})`;
   }
   const wiredBannerMatch = zh.match(/^★ 电脑连接设备的蓝牙：(.+)$/);
   if (wiredBannerMatch) {

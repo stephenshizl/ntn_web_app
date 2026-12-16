@@ -3347,7 +3347,7 @@ export function initFactoryTest(bridge, initOptions = {}) {
     });
     const pwdInput = fById("factoryPasswordInput");
     if (pwdInput) pwdInput.placeholder = ft("请输入授权密码");
-    for (const root of [factoryView, authDialog, btPhoneDialog, btPcDialog]) {
+    for (const root of [view, authDialog, btPhoneDialog, btPcDialog]) {
       translateFactorySubtree(root);
     }
     renderView();
@@ -3385,6 +3385,7 @@ export function initFactoryTest(bridge, initOptions = {}) {
     if (mainBaud) fById("factoryBaudSelect").value = mainBaud;
     mainConsole.hidden = true;
     view.hidden = false;
+    applyStaticTranslations();
     void refreshBluetoothAvailability();
     if (idleWatchTimer) clearInterval(idleWatchTimer);
     idleWatchTimer = setInterval(() => {
