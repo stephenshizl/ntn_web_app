@@ -259,7 +259,31 @@ const zhToEn = {
   "升级后回读核验未通过": "Post-update version verification failed",
   "SPP 握手中…": "SPP handshaking…",
   "业务蓝牙 SPP 已连接": "Business Bluetooth SPP connected",
-  "经典蓝牙 SPP 已断开。": "Classic Bluetooth SPP disconnected."
+  "经典蓝牙 SPP 已断开。": "Classic Bluetooth SPP disconnected.",
+  "网页会等待至少1.1秒串口静默，一次写入": "The page waits for at least 1.1 seconds of serial silence, sends",
+  "，再等待1.1秒并发送": ", waits another 1.1 seconds, then sends",
+  "。连续传感器流无法形成静默时请改用Android蓝牙配置。": ". Use Bluetooth configuration when a continuous sensor stream cannot form a silent interval.",
+  "整机 HEX 或 App 签名 BIN": "Whole-device HEX or signed App BIN",
+  "NTN终端 PC Web Serial · P0演示版 · 浏览器表单值不代表设备已保存": "NTN Terminal PC Web Serial · Browser form values are not device-saved values.",
+  "此通道通过电脑自身 BLE 直接连接 AC6323A 蓝牙芯片 (服务 0xAE00 / RCSP)，不经过 MCU。实机验收请先拔掉 RS232 串口线并断开手机蓝牙；启动升级前会自动断开下方经典蓝牙 SPP 业务连接。": "This channel connects directly from the PC BLE radio to the AC6323A chip (service 0xAE00 / RCSP), bypassing the MCU. Unplug RS232 and disconnect phone Bluetooth before live acceptance; starting an update automatically disconnects Classic SPP below.",
+  "当前有线串口：未连接（无法自动识别串口设备对应的蓝牙，请人工确认要连接的终端）": "Wired serial: disconnected (cannot auto-identify wired terminal Bluetooth; please confirm the target manually).",
+  "只有 1 台设备可直接点【直接连接蓝牙设备】；周围有多台 NTN 设备时，点【多台设备：先扫描区分再连接】查看列表并区分当前串口板。": "With 1 device, click [Direct Connect Bluetooth Device]; with multiple NTN boards nearby, click [Multi-device: Scan & Identify First] to list and distinguish the wired board.",
+  "重要：": "Important: ",
+  "浏览器无法直接搜索未配对的经典蓝牙。请先在 Windows「设置 → 蓝牙和其他设备」中完成目标终端（如 NTN-Terminal-<IMEI>）的": "Browsers cannot scan for unpaired Classic Bluetooth devices. First open Windows Settings → Bluetooth & devices to ",
+  "配对": "pair",
+  "，再点击下方按钮连接。若标准模式弹窗显示“找不到任何兼容设备”，请确认已在 Windows 完成配对，或改用【兼容模式：系统蓝牙传出 COM 口】/ Edge / Chrome 浏览器。": " the target terminal (e.g., NTN-Terminal-<IMEI>), then connect below. If Standard SPP shows no compatible devices, verify Windows pairing or use [Compat: OS Bluetooth Outgoing COM] / Edge / Chrome.",
+  "手动蓝牙名称 (1–31位字母/数字/_/-)": "Manual Bluetooth name (1–31 ASCII letters/digits/_/-)",
+  "通过 CTRL2 NTN 通道发送只读 AT+CEREG? / AT+CPIN?（支持模式 0 与模式 1，单事务超时 65 秒）。": "Sends read-only AT+CEREG? / AT+CPIN? via CTRL2 NTN channel (works in Mode 0 and Mode 1, 65s timeout).",
+  "尚未读取终端设置（蓝牙通道在模式 1 连续串口采集中亦可免 +++ 静默读写配置）。": "Terminal settings not read yet (Bluetooth can read/write settings in Mode 1 without +++ serial silence).",
+  "注意：设备报告当前配置仅在 RAM 临时生效（persisted=false），断电重启后将恢复为 Flash 保存值！": "Warning: Device reports settings are temporary in RAM only (persisted=false) and will revert to Flash values after reboot!",
+  "运行生效 (effective): — · 掉电保存 (saved): — · 持久化 (persisted): —": "Effective: — · Saved: — · Persisted: —",
+  "域名或 IPv4 地址": "Domain or IPv4 address",
+  "远端端口 (1–65535)": "Remote port (1–65535)",
+  "本地端口 (0=自动)": "Local port (0 = auto)",
+  "当前 RS232 波特率：未知": "Current RS232 baud rate: unknown",
+  "目标波特率 (8N1)": "Target baud rate (8N1)",
+  "MCU 本地命令 (TYPE=0x01 · 如 AT+MCUCAP? / AT+MCUAPN?)": "MCU local command (TYPE=0x01 · e.g., AT+MCUCAP? / AT+MCUAPN?)",
+  "NTN 模组原始 AT 命令 (TYPE=0x03 · 如 ATI / AT+CGMR / AT+CSQ)": "NTN module raw AT command (TYPE=0x03 · e.g., ATI / AT+CGMR / AT+CSQ)"
 };
 
 const zhToFr = {
