@@ -248,6 +248,7 @@ test('P1-1/P1-2/P1-4: dynamic BT errors/missing MAC translate and setUiLanguage 
   globalThis.NodeFilter = { SHOW_TEXT: 4 };
 
   const page = new BluetoothPageController({ doc: globalThis.document, win: globalThis.window }).mount();
+  page.spp.isConnected = () => true;
   const listenerHits = [];
   const unsub = onUiLanguageChange(l => listenerHits.push(l));
 
@@ -264,7 +265,8 @@ test('P1-1/P1-2/P1-4: dynamic BT errors/missing MAC translate and setUiLanguage 
   page.lastBtNameData = { mode: 'MANUAL', source: 'VM', state: 'DEFERRED', desired: 'NTN-Test', applied: 'NTN-Old', mac: 'A0:AE:AE:27:66:F0', last_error: 0 };
   page.renderBtNameDisplay(page.lastBtNameData);
   page.lastNtnReply = { ok: false, error: 99, fragments: 'RAW_AT_BODY_OK' };
-  page.renderNtnManualReply(page.lastNtnReply);
+  page.b8NtnState = { kind: 'done', raw: 'RAW_AT_BODY_OK', result: page.lastNtnReply, errorMessage: '' };
+  page.renderNtnManualState();
 
   // Switch to English via setUiLanguage (same path used by User Guide selector!)
   setUiLanguage('en', { persist: false });
@@ -276,6 +278,9 @@ test('P1-1/P1-2/P1-4: dynamic BT errors/missing MAC translate and setUiLanguage 
   assert.doesNotMatch(makeEl('btSelfTestResult').textContent, /未上报/);
   assert.match(makeEl('btNameStateVal').textContent, /DEFERRED \(saved to BT VM/);
   assert.match(makeEl('btNtnReplyBox').textContent, /^NTN module error \(error=99\)\nRAW_AT_BODY_OK$/);
+  // B1 disconnected hint must also translate cleanly to English
+  assert.doesNotMatch(makeEl('btBleWiredBanner').textContent, /[\u4e00-\u9fff]/);
+  assert.doesNotMatch(makeEl('btBleScanSummary').textContent, /[\u4e00-\u9fff]/);
   assert.ok(langEvents.includes('ntn:languagechange:en'));
   assert.ok(listenerHits.includes('en'));
 
@@ -288,6 +293,457 @@ test('P1-1/P1-2/P1-4: dynamic BT errors/missing MAC translate and setUiLanguage 
   assert.match(makeEl('btNtnReplyBox').textContent, /^NTN 模组错误 \(error=99\)\nRAW_AT_BODY_OK$/);
   unsub();
 });
+
+test('Round 2 P1-1 & P1-2: SPP disconnect clears snapshots, late replies ignored, B7 drafts/errors preserved, B8 in-flight preserved', async () => {
+  const { setUiLanguage } = await import('../src/i18n.js');
+  const { BluetoothPageController } = await import('../src/bt-page.js');
+
+  const els = new Map();
+  const makeEl = id => {
+    if (!els.has(id)) {
+      els.set(id, {
+        id, value: '', textContent: '', innerHTML: '', className: '',
+        hidden: false, disabled: false, checked: false, style: {}, dataset: {},
+        handlers: {},
+        addEventListener(type, fn) { this.handlers[type] = fn; },
+        classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+        querySelectorAll: () => []
+      });
+    }
+    return els.get(id);
+  };
+  globalThis.document = {
+    getElementById: id => makeEl(id),
+    querySelectorAll: () => [],
+    documentElement: { lang: 'zh-CN', dir: 'ltr' },
+    body: {},
+    title: 'NTN终端 PC配置台',
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+  globalThis.localStorage = { getItem: () => 'zh', setItem() {} };
+  globalThis.window = { location: { origin: 'http://127.0.0.1:8765' }, dispatchEvent() {} };
+  globalThis.CustomEvent = class CustomEvent { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } };
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+
+  setUiLanguage('zh', { persist: false });
+  const page = new BluetoothPageController({ doc: globalThis.document, win: globalThis.window }).mount();
+
+  let connected = true;
+  let epoch = 1;
+  let sentCmds = 0;
+  let localHandler = async () => 'OK\r\n';
+  let ntnHandler = async () => ({ ok: true, error: 0, fragments: '' });
+  page.spp.isConnected = () => connected;
+  Object.defineProperty(page.spp, 'epoch', { get: () => epoch });
+  page.spp.sendLocal = async cmd => { sentCmds += 1; return localHandler(cmd); };
+  page.spp.sendNtn = async (cmd, opts) => { sentCmds += 1; return ntnHandler(cmd, opts); };
+
+  // 1) Device A: read B3, B4, B7
+  localHandler = async cmd => {
+    if (cmd === 'AT+MCUSTAT?') return '+MCUSTAT:{"mode":0,"registered":1,"ram_blocks":2,"flash_pending":3}\r\nOK\r\n';
+    if (cmd === 'AT+MCUBTNAME?') return '+MCUBTNAME:{"mode":"AUTO","source":"IMEI","state":"APPLIED","desired":"NTN-A","applied":"NTN-A","mac":"AA:BB:CC:DD:EE:01","last_error":0}\r\nOK\r\n';
+    if (cmd === 'AT+MCUBTIDENT?') return '+MCUBTIDENT:{"terminal_sn":"BOARD-A","modem_sn":"MOD-A","imei":"862130042600001","mac":"AA:BB:CC:DD:EE:01"}\r\nOK\r\n';
+    if (cmd === 'AT+MCUMODE?') return '+MCUMODE:{"effective":0,"saved":0,"persisted":true}\r\nOK\r\n';
+    if (cmd === 'AT+MCUHOST?') return '+MCUHOST:{"host":"192.0.2.20"}\r\nOK\r\n';
+    if (cmd === 'AT+MCUPORT?') return '+MCUPORT:{"remote":9000,"local":0}\r\nOK\r\n';
+    if (cmd === 'AT+MCURS232?') return '+MCURS232:{"effective_baud":115200,"saved_baud":115200,"format":"8N1"}\r\nOK\r\n';
+    return 'OK\r\n';
+  };
+  await makeEl('btStatQueryBtn').handlers.click();
+  await page.queryBtNameAndIdentity();
+  await page.readAllTerminalSettings();
+  assert.equal(page.currentSppMac, 'AA:BB:CC:DD:EE:01');
+  assert.equal(makeEl('btHostInput').value, '192.0.2.20');
+  assert.equal(makeEl('btRemotePortInput').value, '9000');
+  assert.equal(makeEl('btBaudSelect').value, '115200');
+
+  // 2) P1-2 B7 Draft preservation on language switch (0 commands sent!)
+  makeEl('btHostInput').value = '192.0.2.99';
+  makeEl('btRemotePortInput').value = '9999';
+  makeEl('btBaudSelect').value = '230400';
+  const cmdsBeforeSwitch = sentCmds;
+  setUiLanguage('en', { persist: false });
+  assert.equal(sentCmds, cmdsBeforeSwitch, 'language switch must send 0 commands');
+  assert.equal(makeEl('btHostInput').value, '192.0.2.99');
+  assert.equal(makeEl('btRemotePortInput').value, '9999');
+  assert.equal(makeEl('btBaudSelect').value, '230400');
+
+  // 3) P1-2 B7 Failed second read must NOT revert to "Synced with live device settings" on language switch
+  localHandler = async () => 'ERROR\r\n';
+  await assert.rejects(() => page.readAllTerminalSettings());
+  assert.equal(makeEl('btSettingsStatusVal').textContent, 'Settings read/write or readback verification failed');
+  setUiLanguage('zh', { persist: false });
+  assert.equal(makeEl('btSettingsStatusVal').textContent, '配置读写或回读核验失败');
+  setUiLanguage('en', { persist: false });
+  assert.equal(makeEl('btSettingsStatusVal').textContent, 'Settings read/write or readback verification failed');
+  assert.notEqual(makeEl('btSettingsStatusVal').textContent, 'Synced with live device settings');
+
+  // 4) P1-2 B8 First command completes with error=99, second command is in-flight waiting & partial
+  ntnHandler = async () => ({ ok: false, error: 99, fragments: 'RAW_AT_BODY_OK' });
+  await makeEl('btSendNtnBtn').handlers.click();
+  assert.match(makeEl('btNtnReplyBox').textContent, /error=99[\s\S]*RAW_AT_BODY_OK/);
+
+  let resolveSecondNtn;
+  let emitFragment;
+  ntnHandler = (cmd, opts) => new Promise(resolve => {
+    emitFragment = opts.onFragment;
+    resolveSecondNtn = resolve;
+  });
+  const secondNtnPromise = makeEl('btSendNtnBtn').handlers.click();
+  assert.equal(makeEl('btNtnReplyBox').textContent, 'Waiting for NTN module reply…');
+  setUiLanguage('zh', { persist: false });
+  assert.equal(makeEl('btNtnReplyBox').textContent, '正在等待 NTN 模组响应…');
+  assert.doesNotMatch(makeEl('btNtnReplyBox').textContent, /RAW_AT_BODY_OK/);
+
+  emitFragment('PARTIAL_CHUNK_1');
+  setUiLanguage('en', { persist: false });
+  assert.match(makeEl('btNtnReplyBox').textContent, /Receiving fragmented NTN module reply…\nPARTIAL_CHUNK_1/);
+  resolveSecondNtn({ ok: true, error: 0, fragments: 'SECOND_OK_BODY' });
+  await secondNtnPromise;
+  assert.match(makeEl('btNtnReplyBox').textContent, /NTN command succeeded\nSECOND_OK_BODY/);
+
+  // 5) P1-1 Disconnect A, switch language -> ZERO stale BOARD-A / RAM=2/Flash=3 / Synced restored!
+  let resolveLateA;
+  localHandler = () => new Promise(resolve => { resolveLateA = resolve; });
+  const lateQueryA = page.queryBtNameAndIdentity();
+
+  connected = false;
+  epoch += 1;
+  page.resetSppSessionState();
+  setUiLanguage('zh', { persist: false });
+  setUiLanguage('en', { persist: false });
+  assert.equal(page.currentSppMac, '');
+  assert.equal(makeEl('btRuntimeStatVal').textContent, '—');
+  assert.equal(makeEl('btNameDetailVal').textContent, '—');
+  assert.equal(makeEl('btSettingsStatusVal').textContent, 'Disconnected');
+  assert.doesNotMatch(makeEl('btNameDetailVal').textContent, /BOARD-A/);
+
+  // Reconnect B and resolve A's late reply -> A's late reply must be discarded!
+  connected = true;
+  epoch += 1;
+  page.sppSessionToken += 1;
+  page.currentSppMac = 'AA:BB:CC:DD:EE:02';
+  resolveLateA('+MCUBTNAME:{"mode":"AUTO","source":"IMEI","state":"APPLIED","desired":"NTN-A","applied":"NTN-A","mac":"AA:BB:CC:DD:EE:01","last_error":0}\r\nOK\r\n');
+  await lateQueryA;
+  assert.equal(page.currentSppMac, 'AA:BB:CC:DD:EE:02', 'late reply from A must not overwrite B MAC');
+  assert.doesNotMatch(makeEl('btNameDetailVal').textContent, /NTN-A/);
+});
+
+test('Round 2 P0, P1-3 & P1-4: factory CSS hides [hidden], gate handles init error & retry, factory mounts 5 cards/16 subchecks, single language subscription', async () => {
+  const css = await readFile(new URL('../src/factory-test.css', import.meta.url), 'utf8');
+  assert.match(css, /\.factory-shell\[hidden\]\s*\{[^}]*display\s*:\s*none\s*!important/s);
+
+  const factorySrc = await readFile(new URL('../src/factory-test.js', import.meta.url), 'utf8');
+  assert.equal(/\bbtPhoneDialog\b|\bbtPcDialog\b/.test(factorySrc), false, 'must not reference undeclared btPhoneDialog/btPcDialog');
+  assert.equal(
+    factorySrc.includes('document.getElementById("languageSelect")?.addEventListener("change", applyStaticTranslations)'),
+    false,
+    'must not register duplicate #languageSelect change listener in factory-test.js'
+  );
+
+  // Verify build-profile.js server auth dialog translates to English for es/fr/ru/ar, handles init failure & retry cleanly
+  const { loadFactoryModule } = await import('../src/build-profile.js');
+  const gateMod = await loadFactoryModule();
+
+  // Lightweight DOM harness supporting createElement, innerHTML ids, dialog open/showModal/close, and window events
+  const domById = new Map();
+  const winListeners = new Map();
+  const makeNode = (tag = 'div', id = '') => {
+    const node = {
+      tagName: tag.toUpperCase(),
+      id,
+      value: '',
+      placeholder: '',
+      textContent: '',
+      className: '',
+      hidden: false,
+      disabled: false,
+      open: false,
+      style: {},
+      dataset: {},
+      children: [],
+      listeners: new Map(),
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+      },
+      async dispatch(type, ev = {}) {
+        for (const fn of this.listeners.get(type) ?? []) await fn(ev);
+      },
+      appendChild(child) {
+        this.children.push(child);
+        if (child.id) domById.set(child.id, child);
+        return child;
+      },
+      insertAdjacentElement(_pos, el) {
+        if (el?.id) domById.set(el.id, el);
+        return el;
+      },
+      replaceChildren(...items) {
+        this.children = items;
+        for (const c of items) if (c.id) domById.set(c.id, c);
+      },
+      remove() {
+        if (this.id) domById.delete(this.id);
+      },
+      focus() {},
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+      querySelector(sel) {
+        if (sel.startsWith('#')) return domById.get(sel.slice(1)) ?? null;
+        return null;
+      },
+      querySelectorAll() { return []; }
+    };
+    let rawHtml = '';
+    Object.defineProperty(node, 'innerHTML', {
+      get: () => rawHtml,
+      set: html => {
+        rawHtml = String(html);
+        for (const m of rawHtml.matchAll(/id="([^"]+)"/g)) {
+          if (!domById.has(m[1])) domById.set(m[1], makeNode('div', m[1]));
+        }
+      }
+    });
+    if (id) domById.set(id, node);
+    return node;
+  };
+
+  const slot = makeNode('span', 'factoryEntrySlot');
+  const mainConsole = makeNode('main', 'mainConsoleView');
+  const langSelect = makeNode('select', 'languageSelect');
+  langSelect.value = 'es';
+  const body = makeNode('body');
+  const head = makeNode('head');
+
+  globalThis.document = {
+    body,
+    head,
+    documentElement: { lang: 'es', dir: 'ltr' },
+    getElementById: id => domById.get(id) ?? null,
+    querySelectorAll: () => [],
+    createElement: tag => makeNode(tag),
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+  globalThis.window = {
+    alert() {},
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = winListeners.get(type);
+      if (arr) winListeners.set(type, arr.filter(x => x !== fn));
+    },
+    dispatchEvent(ev) {
+      for (const fn of winListeners.get(ev.type) ?? []) fn(ev);
+    }
+  };
+  globalThis.fetch = async url => {
+    if (url.includes('/status')) return { ok: true, status: 200, json: async () => ({ provisioned: true, locked: false }) };
+    if (url.includes('/login')) return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+
+  let initAttempts = 0;
+  let openedCount = 0;
+  let disposedCount = 0;
+  const bridge = {
+    isConsoleBusy: () => false,
+    __importFactoryModule: async () => ({
+      initFactoryTest() {
+        initAttempts += 1;
+        if (initAttempts === 1) {
+          throw new Error('simulated init failure');
+        }
+        const view = makeNode('section', 'factoryTestView');
+        view.hidden = true;
+        return {
+          isUnlocked: () => true,
+          unlockFromServer() {},
+          dispose() { disposedCount += 1; view.hidden = true; },
+          openView() {
+            openedCount += 1;
+            mainConsole.hidden = true;
+            view.hidden = false;
+          }
+        };
+      }
+    })
+  };
+
+  gateMod.initFactoryTest(bridge);
+  // Spanish must render English in factory server auth dialog (P1-3)
+  assert.equal(domById.get('fGateTitle').textContent, 'Factory Station Authorization');
+  assert.equal(domById.get('factoryEntryButton').textContent, '🔒 Factory Test');
+
+  // Switch to zh via ntn:languagechange (covers both top selector and user-guide selector)
+  langSelect.value = 'zh';
+  globalThis.window.dispatchEvent({ type: 'ntn:languagechange', detail: { language: 'zh' } });
+  assert.equal(domById.get('fGateTitle').textContent, '工厂测试工位授权验证');
+
+  // Open dialog and submit -> first attempt fails cleanly, dialog stays open with visible error, mainConsole stays visible
+  const gateDialog = domById.get('factoryServerAuthDialog');
+  await domById.get('factoryEntryButton').dispatch('click');
+  assert.equal(gateDialog.open, true);
+  domById.get('fGatePwdInput').value = 'test-pass';
+  await domById.get('fGateForm').dispatch('submit', { preventDefault() {} });
+  assert.equal(gateDialog.open, true, 'auth dialog must stay open when module init fails');
+  assert.equal(domById.get('fGateMsg').hidden, false);
+  assert.match(domById.get('fGateMsg').textContent, /simulated init failure/);
+  assert.equal(mainConsole.hidden, false);
+
+  // Retry submit -> succeeds, dialog closes, factoryTestView visible, mainConsole hidden
+  domById.get('fGatePwdInput').value = 'test-pass';
+  await domById.get('fGateForm').dispatch('submit', { preventDefault() {} });
+  assert.equal(gateDialog.open, false);
+  assert.equal(openedCount, 1);
+  assert.equal(mainConsole.hidden, true);
+  assert.equal(domById.get('factoryTestView').hidden, false);
+  assert.equal(disposedCount, 0);
+});
+
+test('Round 2 P0 real initFactoryTest mounts 5 cards / 16 subchecks with zero ReferenceError and localizes dynamic diagnosis/subchecks', async () => {
+  const { initFactoryTest } = await import('../src/factory-test.js');
+
+  const domById = new Map();
+  const winListeners = new Map();
+  const makeNode = (tag = 'div', id = '') => {
+    const node = {
+      tagName: tag.toUpperCase(),
+      id,
+      value: id === 'factoryGnssTimeout' ? '60000' : '',
+      placeholder: '',
+      textContent: '',
+      className: '',
+      hidden: false,
+      disabled: false,
+      open: false,
+      style: {},
+      dataset: {},
+      children: [],
+      listeners: new Map(),
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+      },
+      appendChild(child) {
+        this.children.push(child);
+        if (child.id) domById.set(child.id, child);
+        return child;
+      },
+      insertAdjacentElement(_pos, el) {
+        if (el?.id) domById.set(el.id, el);
+        return el;
+      },
+      replaceChildren(...items) {
+        this.children = items;
+        for (const c of items) if (c.id) domById.set(c.id, c);
+      },
+      remove() {
+        if (this.id) domById.delete(this.id);
+      },
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+      querySelector(sel) {
+        if (sel === 'h3') return this._h3 ?? (this._h3 = makeNode('h3'));
+        if (sel === '.factory-card-diag') return this._diag ?? (this._diag = makeNode('p'));
+        if (sel === '.retest-single-btn') return this._retest ?? (this._retest = makeNode('button'));
+        if (sel === '.subcheck-label') return this._subLabel ?? (this._subLabel = makeNode('span'));
+        if (sel === '.sub-val-text') return this._subVal ?? (this._subVal = makeNode('span'));
+        if (sel.startsWith('#')) return domById.get(sel.slice(1)) ?? null;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === '.subcheck-row') return this._subRows ?? [];
+        return [];
+      }
+    };
+    let rawHtml = '';
+    Object.defineProperty(node, 'innerHTML', {
+      get: () => rawHtml,
+      set: html => {
+        rawHtml = String(html);
+        for (const m of rawHtml.matchAll(/id="([^"]+)"/g)) {
+          if (!domById.has(m[1])) domById.set(m[1], makeNode('div', m[1]));
+        }
+        const subRowCount = (rawHtml.match(/class="subcheck-row"/g) || []).length;
+        if (subRowCount > 0) {
+          node._subRows = Array.from({ length: subRowCount }, () => makeNode('li'));
+        }
+      }
+    });
+    if (id) domById.set(id, node);
+    return node;
+  };
+
+  makeNode('span', 'factoryEntrySlot');
+  const mainConsole = makeNode('main', 'mainConsoleView');
+  const langSelect = makeNode('select', 'languageSelect');
+  langSelect.value = 'zh';
+  const body = makeNode('body');
+  const head = makeNode('head');
+
+  globalThis.document = {
+    body,
+    head,
+    documentElement: { lang: 'zh-CN', dir: 'ltr' },
+    getElementById: id => domById.get(id) ?? null,
+    querySelectorAll: () => [],
+    createElement: tag => makeNode(tag),
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+  globalThis.window = {
+    alert() {},
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = winListeners.get(type);
+      if (arr) winListeners.set(type, arr.filter(x => x !== fn));
+    },
+    dispatchEvent(ev) {
+      for (const fn of winListeners.get(ev.type) ?? []) fn(ev);
+    }
+  };
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+
+  const fakeClient = { connected: false, baudRate: 115200, addEventListener() {}, removeEventListener() {} };
+  const ctrl = initFactoryTest(
+    { client: fakeClient, isConsoleBusy: () => false, onEnterExclusive() {}, onExitExclusive() {} },
+    { preAuthorized: true, mountEntryButton: false }
+  );
+  try {
+    assert.ok(ctrl, 'initFactoryTest must succeed without ReferenceError');
+    assert.equal(domById.get('factoryTestView').hidden, true, 'factoryTestView must start hidden');
+
+    // Open view -> 5 cards and 16 subchecks rendered!
+    ctrl.openView();
+    assert.equal(domById.get('factoryTestView').hidden, false);
+    assert.equal(mainConsole.hidden, true);
+    const cards = domById.get('factoryCardsContainer').children;
+    assert.equal(cards.length, 5, 'must render all 5 factory test cards');
+    const totalSubchecks = cards.reduce((sum, c) => sum + (c._subRows?.length ?? 0), 0);
+    assert.equal(totalSubchecks, 16, 'must render all 16 subchecks');
+
+    // Verify single ntn:languagechange subscription
+    assert.equal((winListeners.get('ntn:languagechange') ?? []).length, 1, 'must subscribe to ntn:languagechange exactly once');
+
+    // Exit and re-enter cleanly
+    ctrl.lockAndExit();
+    assert.equal(domById.get('factoryTestView').hidden, true);
+    assert.equal(mainConsole.hidden, false);
+    ctrl.unlockFromServer();
+    ctrl.openView();
+    assert.equal(domById.get('factoryTestView').hidden, false);
+    assert.equal(domById.get('factoryCardsContainer').children.length, 5);
+  } finally {
+    ctrl?.dispose?.();
+  }
+});
+
+
 
 
 

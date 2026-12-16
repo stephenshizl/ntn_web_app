@@ -25,6 +25,10 @@
   position: relative;
 }
 
+.factory-shell[hidden] {
+  display: none !important;
+}
+
 .factory-station-panel {
   background: rgba(255, 255, 255, 0.98);
   border: 1px solid rgba(217, 226, 236, 0.95);

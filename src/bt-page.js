@@ -441,6 +441,24 @@ export class BluetoothPageController {
     this.timeFailed = false;
     this.gnssUpdatedWallMs = 0;
     this.tickTimer = null;
+    this.sppSessionToken = 0;
+    this.lastRuntimeStat = null;
+    this.lastSelfTestState = null;
+    this.lastBtNameData = null;
+    this.lastIdentityData = null;
+    this.lastSettingsView = null;
+    this.settingsTxState = { kind: "disconnected", message: "", partialApplied: false, isSaving: false };
+    this.b8LocalState = { kind: "idle", raw: "", errorMessage: "" };
+    this.b8NtnState = { kind: "idle", raw: "", result: null, errorMessage: "" };
+    this.lastNtnReply = null;
+  }
+
+  isSppSessionValid(sessionToken, sessionEpoch) {
+    return Boolean(
+      this.spp.isConnected() &&
+      this.sppSessionToken === sessionToken &&
+      this.spp.epoch === sessionEpoch
+    );
   }
 
   byId(id) {
@@ -518,28 +536,37 @@ export class BluetoothPageController {
       originEl.textContent = t(`当前安全源: ${this.win.location.origin}（端口变更后需重新授权浏览器设备）`);
     }
     this.renderBleDiscoveryPanel();
-    if (this.lastRuntimeStat) {
+    const connected = this.spp.isConnected();
+    if (connected && this.lastRuntimeStat) {
       this.renderRuntimeStatDisplay(this.lastRuntimeStat);
     }
-    if (this.lastSelfTestState) {
+    if (connected && this.lastSelfTestState) {
       this.renderSelfTestDisplay();
+    } else if (!connected) {
+      const selfEl = this.byId("btSelfTestResult");
+      if (selfEl) selfEl.textContent = t("尚未执行终端自检");
     }
-    if (this.lastBtNameData) {
-      this.renderBtNameDisplay(this.lastBtNameData);
-    }
-    if (this.lastIdentityData) {
-      this.renderIdentityData(this.lastIdentityData);
+    if (connected && (this.lastBtNameData || this.lastIdentityData)) {
+      if (this.lastBtNameData) {
+        this.renderBtNameDisplay(this.lastBtNameData);
+      }
+      if (this.lastIdentityData) {
+        this.renderIdentityDisplay(this.lastIdentityData);
+      }
+    } else if (!connected) {
+      const nameStateEl = this.byId("btNameStateVal");
+      if (nameStateEl) nameStateEl.textContent = t("蓝牙已断开");
+      const netEl = this.byId("btNetStatusVal");
+      if (netEl) netEl.textContent = t("网络状态未知");
+      const simEl = this.byId("btSimStatusVal");
+      if (simEl) simEl.textContent = t("SIM状态未知");
     }
     if (typeof this.renderGnss === "function") {
       this.renderGnss();
     }
-    if (this.lastSettingsView) {
-      this.renderSettingsSnapshot(this.lastSettingsView.snapshot, this.lastSettingsView.aggregatePersist);
-      this.renderSettingsOutcome(this.lastSettingsView);
-    }
-    if (this.lastNtnReply) {
-      this.renderNtnManualReply(this.lastNtnReply);
-    }
+    this.renderSettingsState();
+    this.renderLocalManualReply();
+    this.renderNtnManualState();
   }
 
   bindViewTabs() {
@@ -712,27 +739,27 @@ export class BluetoothPageController {
 
     if (banner) {
       if (!w.connected) {
-        banner.textContent = "电脑连接设备的蓝牙：未连接有线串口（无法自动识别当前串口设备，请人工确认要连接的蓝牙）";
+        banner.textContent = t("电脑连接设备的蓝牙：未连接有线串口（无法自动识别当前串口设备，请人工确认要连接的蓝牙）");
         banner.className = "bt-wired-banner disconnected";
       } else if (wiredName || w.mac) {
         const parts = [];
         if (wiredName) parts.push(`${wiredName}`);
-        if (w.desiredName && w.desiredName !== wiredName) parts.push(`配置名：${w.desiredName}`);
+        if (w.desiredName && w.desiredName !== wiredName) parts.push(`${t("配置名")}：${w.desiredName}`);
         if (w.mac) parts.push(`MAC：${w.mac}`);
         if (w.terminalSn) parts.push(`SN：${w.terminalSn}`);
         banner.textContent = t(`★ 电脑连接设备的蓝牙：${parts.join(" · ")}`);
         banner.className = "bt-wired-banner connected";
       } else {
-        banner.textContent = `已连接有线串口（${w.portLabel || "COM口"}），尚未读到该设备的蓝牙名 — 请点击【识别当前串口设备蓝牙名】或扫描。`;
+        banner.textContent = t(`已连接有线串口（${w.portLabel || "COM口"}），尚未读到该设备的蓝牙名 — 请点击【识别当前串口设备蓝牙名】或扫描。`);
         banner.className = "bt-wired-banner";
       }
     }
 
     if (summaryEl) {
       if (this.bleSelectionEval?.message) {
-        summaryEl.textContent = this.bleSelectionEval.message;
+        summaryEl.textContent = t(this.bleSelectionEval.message);
       } else if (!w.connected) {
-        summaryEl.textContent = "未连接有线串口。请扫描附近 NTN 蓝牙，或使用浏览器选择器人工选板。";
+        summaryEl.textContent = t("未连接有线串口。请扫描附近 NTN 蓝牙，或使用浏览器选择器人工选板。");
       } else {
         summaryEl.textContent = wiredName
           ? t(`当前串口设备蓝牙为【${wiredName}】。扫描后可确认该设备，也可另选其他 NTN。`)
@@ -1260,6 +1287,16 @@ export class BluetoothPageController {
           msg.className = "connection-message info";
         }
       } else if (st.state === "connected") {
+        this.sppSessionToken += 1;
+        this.lastRuntimeStat = null;
+        this.lastSelfTestState = null;
+        this.lastBtNameData = null;
+        this.lastIdentityData = null;
+        this.lastSettingsView = null;
+        this.settingsTxState = { kind: "idle", message: "", partialApplied: false, isSaving: false };
+        this.b8LocalState = { kind: "idle", raw: "", errorMessage: "" };
+        this.b8NtnState = { kind: "idle", raw: "", result: null, errorMessage: "" };
+        this.lastNtnReply = null;
         if (badge) {
           badge.textContent = t("业务蓝牙 SPP 已连接");
           badge.className = "bt-pill ok";
@@ -1347,17 +1384,22 @@ export class BluetoothPageController {
 
     this.byId("btVerQueryBtn")?.addEventListener("click", () => this.runUiAction(async () => {
       this.guardNoWiredConflict("查询 MCU 版本");
+      const sessionToken = this.sppSessionToken;
+      const sessionEpoch = this.spp.epoch;
       const text = await this.spp.sendLocal("AT+MCUVER?");
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
       if (!hasCtrl2LocalOk(text)) throw new Error(`AT+MCUVER? 返回错误：${text.trim()}`);
       this.renderMcuVersion(extractPrefixedJson(text, "+MCUVER:"));
     }));
 
     this.byId("btStatQueryBtn")?.addEventListener("click", () => this.runUiAction(async () => {
       this.guardNoWiredConflict("查询运行状态");
+      const sessionToken = this.sppSessionToken;
+      const sessionEpoch = this.spp.epoch;
       const text = await this.spp.sendLocal("AT+MCUSTAT?");
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
       if (!hasCtrl2LocalOk(text)) throw new Error(`AT+MCUSTAT? 返回错误：${text.trim()}`);
       const stat = extractPrefixedJson(text, "+MCUSTAT:");
-      const el = this.byId("btRuntimeStatVal");
       this.lastRuntimeStat = stat;
       this.renderRuntimeStatDisplay(stat);
     }));
@@ -1460,27 +1502,67 @@ export class BluetoothPageController {
     this.byId("btSendLocalBtn")?.addEventListener("click", () => this.runUiAction(async () => {
       this.guardNoWiredConflict("发送 MCU 本地命令");
       const cmd = String(this.byId("btLocalAtInput")?.value ?? "");
-      const localReplyEl = this.byId("btLocalReplyBox");
-      if (localReplyEl) localReplyEl.textContent = t("正在等待 MCU 本地响应…");
-      const rawReply = await this.spp.sendLocal(cmd);
-      // Preserve raw MCU reply verbatim (including +MCUERROR:x / ERROR) for manual AT debugging.
-      if (localReplyEl) {
-        localReplyEl.textContent = String(rawReply ?? "").trim() || t("(空响应)");
+      const sessionToken = this.sppSessionToken;
+      const sessionEpoch = this.spp.epoch;
+      this.b8LocalState = { kind: "waiting", raw: "", errorMessage: "" };
+      this.renderLocalManualReply();
+      try {
+        const rawReply = await this.spp.sendLocal(cmd);
+        if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
+        // Preserve raw MCU reply verbatim (including +MCUERROR:x / ERROR) for manual AT debugging.
+        this.b8LocalState = { kind: "done", raw: String(rawReply ?? "").trim(), errorMessage: "" };
+        this.renderLocalManualReply();
+      } catch (err) {
+        if (this.isSppSessionValid(sessionToken, sessionEpoch)) {
+          this.b8LocalState = { kind: "error", raw: "", errorMessage: String(err?.message ?? err) };
+          this.renderLocalManualReply();
+        }
+        throw err;
       }
     }));
 
     this.byId("btSendNtnBtn")?.addEventListener("click", () => this.runUiAction(async () => {
       this.guardNoWiredConflict("发送 NTN 模组命令");
       const cmd = String(this.byId("btNtnAtInput")?.value ?? "");
-      const replyEl = this.byId("btNtnReplyBox");
-      if (replyEl) replyEl.textContent = t("正在等待 NTN 模组响应…");
-      const result = await this.spp.sendNtn(cmd, {
-        onFragment: accumulated => {
-          if (replyEl) replyEl.textContent = accumulated.trim();
+      const sessionToken = this.sppSessionToken;
+      const sessionEpoch = this.spp.epoch;
+      this.lastNtnReply = null;
+      this.b8NtnState = { kind: "waiting", raw: "", result: null, errorMessage: "" };
+      this.renderNtnManualState();
+      try {
+        const result = await this.spp.sendNtn(cmd, {
+          onFragment: accumulated => {
+            if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
+            this.b8NtnState = {
+              kind: "partial",
+              raw: String(accumulated ?? "").trim(),
+              result: null,
+              errorMessage: ""
+            };
+            this.renderNtnManualState();
+          }
+        });
+        if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
+        this.lastNtnReply = result;
+        this.b8NtnState = {
+          kind: "done",
+          raw: String(result?.fragments ?? "").trim(),
+          result,
+          errorMessage: ""
+        };
+        this.renderNtnManualState();
+      } catch (err) {
+        if (this.isSppSessionValid(sessionToken, sessionEpoch)) {
+          this.b8NtnState = {
+            kind: "error",
+            raw: this.b8NtnState?.raw ?? "",
+            result: null,
+            errorMessage: String(err?.message ?? err)
+          };
+          this.renderNtnManualState();
         }
-      });
-      this.lastNtnReply = result;
-      this.renderNtnManualReply(result);
+        throw err;
+      }
     }));
 
     this.byId("btClearLogBtn")?.addEventListener("click", () => {
@@ -1512,6 +1594,7 @@ export class BluetoothPageController {
   }
 
   resetSppSessionState() {
+    this.sppSessionToken += 1;
     this.currentSppMac = "";
     this.settingsBusy = false;
     this.modemBusy = false;
@@ -1523,6 +1606,15 @@ export class BluetoothPageController {
     this.gnssFailed = false;
     this.timeFailed = false;
     this.gnssUpdatedWallMs = 0;
+    this.lastRuntimeStat = null;
+    this.lastSelfTestState = null;
+    this.lastBtNameData = null;
+    this.lastIdentityData = null;
+    this.lastSettingsView = null;
+    this.settingsTxState = { kind: "disconnected", message: "", partialApplied: false, isSaving: false };
+    this.b8LocalState = { kind: "idle", raw: "", errorMessage: "" };
+    this.b8NtnState = { kind: "idle", raw: "", result: null, errorMessage: "" };
+    this.lastNtnReply = null;
 
     const netAuto = this.byId("btNetAutoCheck");
     if (netAuto) netAuto.checked = false;
@@ -1548,11 +1640,14 @@ export class BluetoothPageController {
       ["btSettingsSummaryVal", "蓝牙未连接，尚未读取终端设置。"],
       ["btModeDetailVal", "运行生效 (effective): — · 掉电保存 (saved): — · 持久化 (persisted): —"],
       ["btRs232CurrentVal", "当前 RS232 波特率：未知"],
-      ["btLocalReplyBox", "等待发送 MCU 本地指令…"]
+      ["btLocalReplyBox", "等待发送 MCU 本地指令…"],
+      ["btNtnReplyBox", "等待发送 NTN 模组指令…"]
     ]) {
       const el = this.byId(id);
-      if (el) el.textContent = val;
+      if (el) el.textContent = val === "—" ? "—" : t(val);
     }
+    const summaryEl = this.byId("btSettingsSummaryVal");
+    if (summaryEl) summaryEl.className = "connection-message info";
     const volBanner = this.byId("btSettingsVolatileBanner");
     if (volBanner) volBanner.hidden = true;
     const baudNotice = this.byId("btBaudWriteNotice");
@@ -1591,6 +1686,40 @@ export class BluetoothPageController {
     }
   }
 
+  renderLocalManualReply() {
+    const localReplyEl = this.byId("btLocalReplyBox");
+    if (!localReplyEl) return;
+    const st = this.b8LocalState ?? { kind: "idle", raw: "", errorMessage: "" };
+    if (st.kind === "waiting") {
+      localReplyEl.textContent = t("正在等待 MCU 本地响应…");
+    } else if (st.kind === "done") {
+      localReplyEl.textContent = st.raw || t("(空响应)");
+    } else if (st.kind === "error") {
+      localReplyEl.textContent = `${t("MCU 命令请求失败")}: ${st.errorMessage}`;
+    } else {
+      localReplyEl.textContent = t("等待发送 MCU 本地指令…");
+    }
+  }
+
+  renderNtnManualState() {
+    const replyEl = this.byId("btNtnReplyBox");
+    if (!replyEl) return;
+    const st = this.b8NtnState ?? { kind: "idle", raw: "", result: null, errorMessage: "" };
+    if (st.kind === "waiting") {
+      replyEl.textContent = t("正在等待 NTN 模组响应…");
+    } else if (st.kind === "partial") {
+      replyEl.textContent = st.raw
+        ? `${t("正在接收 NTN 模组分段响应…")}\n${st.raw}`
+        : t("正在等待 NTN 模组响应…");
+    } else if (st.kind === "done" && st.result) {
+      this.renderNtnManualReply(st.result);
+    } else if (st.kind === "error") {
+      replyEl.textContent = `${t("NTN 命令请求失败")}: ${st.errorMessage}${st.raw ? `\n${st.raw}` : ""}`;
+    } else {
+      replyEl.textContent = t("等待发送 NTN 模组指令…");
+    }
+  }
+
   renderNtnManualReply(result) {
     if (!result) return;
     const replyEl = this.byId("btNtnReplyBox");
@@ -1605,13 +1734,8 @@ export class BluetoothPageController {
     }
   }
 
-  renderIdentityData(ident) {
+  renderIdentityDisplay(ident) {
     if (!ident) return;
-    this.lastIdentityData = ident;
-    const mac = normalizeMac(ident.mac);
-    if (mac && this.spp.isConnected()) {
-      this.currentSppMac = mac;
-    }
     const detail = this.byId("btNameDetailVal");
     const existing = detail?.dataset?.nameLine ?? "";
     const idLine = t(`终端 SN: ${ident.terminal_sn || "—"} | 模组 SN: ${ident.modem_sn || "—"} | IMEI: ${ident.imei || "—"}${ident.mcu_uid ? ` | UID: ${ident.mcu_uid}` : ""}`);
@@ -1619,6 +1743,16 @@ export class BluetoothPageController {
       if (detail.dataset) detail.dataset.identLine = idLine;
       detail.textContent = [existing, idLine].filter(Boolean).join("\n");
     }
+  }
+
+  renderIdentityData(ident) {
+    if (!ident) return;
+    this.lastIdentityData = ident;
+    const mac = normalizeMac(ident.mac);
+    if (mac && this.spp.isConnected()) {
+      this.currentSppMac = mac;
+    }
+    this.renderIdentityDisplay(ident);
   }
 
   consumeBtNameReply(text, commandLabel = "AT+MCUBTNAME") {
@@ -1660,21 +1794,28 @@ export class BluetoothPageController {
   }
 
   async queryBtNameOnly() {
+    const sessionToken = this.sppSessionToken;
+    const sessionEpoch = this.spp.epoch;
     try {
       this.lastNameQueryMs = Date.now();
       const text = await this.spp.sendLocal("AT+MCUBTNAME?");
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
       this.consumeBtNameReply(text, "AT+MCUBTNAME?");
     } catch {
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
       this.namePollActive = false;
       const stateEl = this.byId("btNameStateVal");
-      if (stateEl) stateEl.textContent = "蓝牙名称状态读取失败";
+      if (stateEl) stateEl.textContent = t("蓝牙名称状态读取失败");
     }
   }
 
   async queryBtNameAndIdentity() {
+    const sessionToken = this.sppSessionToken;
+    const sessionEpoch = this.spp.epoch;
     await this.queryBtNameOnly();
-    if (!this.spp.isConnected()) return;
+    if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
     const idText = await this.spp.sendLocal("AT+MCUBTIDENT?");
+    if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
     if (hasCtrl2LocalOk(idText) && idText.includes("+MCUBTIDENT:")) {
       this.renderIdentityData(extractPrefixedJson(idText, "+MCUBTIDENT:"));
     }
@@ -1879,7 +2020,8 @@ export class BluetoothPageController {
     return { modeObj, hostObj, portObj, baudObj };
   }
 
-  renderSettingsSnapshot({ modeObj, hostObj, portObj, baudObj }, overallPersistState = null) {
+  renderSettingsSnapshot({ modeObj, hostObj, portObj, baudObj }, overallPersistState = null, options = {}) {
+    const { populateInputs = true } = options;
     const effectiveMode = Number(modeObj?.effective);
     const hasSavedMode = modeObj?.saved !== undefined && modeObj?.saved !== null;
     const savedMode = hasSavedMode ? Number(modeObj.saved) : NaN;
@@ -1912,15 +2054,17 @@ export class BluetoothPageController {
       modeDetail.textContent = `${t("运行生效 (effective)")}: ${t("模式")} ${effectiveMode} · ${t("掉电保存 (saved)")}: ${savedModeText} · ${t("持久化 (persisted)")}: ${persistText}`;
     }
 
-    const hostIn = this.byId("btHostInput");
-    const remIn = this.byId("btRemotePortInput");
-    const locIn = this.byId("btLocalPortInput");
-    if (hostIn) hostIn.value = actualHost;
-    if (remIn) remIn.value = remotePort === 0 ? "" : String(remotePort);
-    if (locIn) locIn.value = String(localPort);
+    if (populateInputs) {
+      const hostIn = this.byId("btHostInput");
+      const remIn = this.byId("btRemotePortInput");
+      const locIn = this.byId("btLocalPortInput");
+      if (hostIn) hostIn.value = actualHost;
+      if (remIn) remIn.value = remotePort === 0 ? "" : String(remotePort);
+      if (locIn) locIn.value = String(localPort);
 
-    const baudSel = this.byId("btBaudSelect");
-    if (baudSel && effectiveBaud > 0) baudSel.value = String(effectiveBaud);
+      const baudSel = this.byId("btBaudSelect");
+      if (baudSel && effectiveBaud > 0) baudSel.value = String(effectiveBaud);
+    }
     const baudCur = this.byId("btRs232CurrentVal");
     if (baudCur) {
       const savedBaudText = Number.isInteger(savedBaud) && savedBaud > 0 ? `${savedBaud} bps` : t("未知");
@@ -1931,10 +2075,10 @@ export class BluetoothPageController {
     if (volBanner) {
       if (persistState === "volatile") {
         volBanner.hidden = false;
-        volBanner.textContent = "注意：设备报告当前配置仅在 RAM 临时生效（persisted=false），断电重启后将恢复为 Flash 保存值！";
+        volBanner.textContent = t("注意：设备报告当前配置仅在 RAM 临时生效（persisted=false），断电重启后将恢复为 Flash 保存值！");
       } else if (persistState === "unknown") {
         volBanner.hidden = false;
-        volBanner.textContent = "提示：设备响应未携带明确的持久化布尔标志，当前 Flash 持久化状态未知。";
+        volBanner.textContent = t("提示：设备响应未携带明确的持久化布尔标志，当前 Flash 持久化状态未知。");
       } else {
         volBanner.hidden = true;
       }
@@ -1951,6 +2095,54 @@ export class BluetoothPageController {
       hasSavedBaud,
       persistState
     };
+  }
+
+  renderSettingsState() {
+    const statusEl = this.byId("btSettingsStatusVal");
+    const summaryEl = this.byId("btSettingsSummaryVal");
+    const tx = this.settingsTxState ?? { kind: "disconnected", message: "", partialApplied: false, isSaving: false };
+    const connected = this.spp.isConnected();
+
+    if (!connected || tx.kind === "disconnected") {
+      if (statusEl) statusEl.textContent = t("未连接");
+      if (summaryEl) {
+        summaryEl.textContent = t("蓝牙未连接，尚未读取终端设置。");
+        summaryEl.className = "connection-message info";
+      }
+      const modeDetail = this.byId("btModeDetailVal");
+      if (modeDetail) modeDetail.textContent = t("运行生效 (effective): — · 掉电保存 (saved): — · 持久化 (persisted): —");
+      const baudCur = this.byId("btRs232CurrentVal");
+      if (baudCur) baudCur.textContent = t("当前 RS232 波特率：未知");
+      return;
+    }
+
+    if (this.lastSettingsView) {
+      this.renderSettingsSnapshot(this.lastSettingsView.snapshot, this.lastSettingsView.aggregatePersist, {
+        populateInputs: false
+      });
+    }
+
+    if (tx.kind === "busy") {
+      if (statusEl) {
+        statusEl.textContent = t(tx.isSaving ? "正在顺序写入并回读核验…" : "正在读取终端设置…");
+      }
+      return;
+    }
+
+    if (tx.kind === "partial" || tx.kind === "error") {
+      if (statusEl) {
+        statusEl.textContent = t(tx.partialApplied ? "部分配置已生效，后续写入失败" : "配置读写或回读核验失败");
+      }
+      if (summaryEl) {
+        summaryEl.textContent = `${t("设置事务失败：")}${tx.message}`;
+        summaryEl.className = "connection-message error";
+      }
+      return;
+    }
+
+    if (tx.kind === "ok" && this.lastSettingsView) {
+      this.renderSettingsOutcome(this.lastSettingsView);
+    }
   }
 
   renderSettingsOutcome(viewState) {
@@ -1986,9 +2178,10 @@ export class BluetoothPageController {
     if (this.settingsBusy) throw new Error("终端设置读写正在进行中");
     this.settingsBusy = true;
     const isSaving = writeCommands.length > 0;
-    const statusEl = this.byId("btSettingsStatusVal");
-    const summaryEl = this.byId("btSettingsSummaryVal");
-    if (statusEl) statusEl.textContent = isSaving ? "正在顺序写入并回读核验…" : "正在读取终端设置…";
+    const sessionToken = this.sppSessionToken;
+    const sessionEpoch = this.spp.epoch;
+    this.settingsTxState = { kind: "busy", message: "", partialApplied: false, isSaving };
+    this.renderSettingsState();
     this.syncControls();
 
     const appliedWrites = [];
@@ -1998,6 +2191,7 @@ export class BluetoothPageController {
         const writeCmd = writeCommands[idx];
         try {
           const reply = await this.spp.sendLocal(writeCmd);
+          if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
           const verifiedWrite = verifyMcuLocalWriteReply(writeCmd, reply);
           appliedWrites.push(verifiedWrite);
         } catch (writeErr) {
@@ -2008,11 +2202,14 @@ export class BluetoothPageController {
           // Second/subsequent write failed after an earlier write already succeeded:
           // report partial apply AND re-read actual terminal settings so UI reflects real device state.
           let refreshedNote = "回读设备实际值失败";
-          if (this.spp.isConnected()) {
+          if (this.isSppSessionValid(sessionToken, sessionEpoch)) {
             try {
               const snap = await this.querySettingsSnapshot();
-              this.renderSettingsSnapshot(snap);
-              refreshedNote = "已重新读取并同步设备当前实际值";
+              if (this.isSppSessionValid(sessionToken, sessionEpoch)) {
+                const partialRendered = this.renderSettingsSnapshot(snap);
+                this.lastSettingsView = { snapshot: snap, rendered: partialRendered, aggregatePersist: partialRendered.persistState, isSaving };
+                refreshedNote = "已重新读取并同步设备当前实际值";
+              }
             } catch {
               // Keep refreshedNote failure text if link also dropped.
             }
@@ -2026,6 +2223,7 @@ export class BluetoothPageController {
       }
 
       const snapshot = await this.querySettingsSnapshot();
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
       const { modeObj, baudObj } = snapshot;
 
       const states = appliedWrites.map(w => w.persistState);
@@ -2054,7 +2252,7 @@ export class BluetoothPageController {
         aggregatePersist = "unknown";
       }
 
-      const rendered = this.renderSettingsSnapshot(snapshot, aggregatePersist);
+      const rendered = this.renderSettingsSnapshot(snapshot, aggregatePersist, { populateInputs: true });
 
       const verified =
         (rendered.effectiveMode === 0 || rendered.effectiveMode === 1) &&
@@ -2072,17 +2270,18 @@ export class BluetoothPageController {
       }
 
       this.lastSettingsView = { snapshot, rendered, aggregatePersist, isSaving };
-      this.renderSettingsOutcome(this.lastSettingsView);
+      this.settingsTxState = { kind: "ok", message: "", partialApplied: false, isSaving };
+      this.renderSettingsState();
       return { ...snapshot, rendered, aggregatePersist };
     } catch (error) {
-      if (statusEl) {
-        statusEl.textContent = error?.partialApplied
-          ? "部分配置已生效，后续写入失败"
-          : "配置读写或回读核验失败";
-      }
-      if (summaryEl) {
-        summaryEl.textContent = `设置事务失败：${String(error?.message ?? error)}`;
-        summaryEl.className = "connection-message error";
+      if (this.isSppSessionValid(sessionToken, sessionEpoch)) {
+        this.settingsTxState = {
+          kind: error?.partialApplied ? "partial" : "error",
+          message: String(error?.message ?? error),
+          partialApplied: Boolean(error?.partialApplied),
+          isSaving
+        };
+        this.renderSettingsState();
       }
       throw error;
     } finally {

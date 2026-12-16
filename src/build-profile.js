@@ -12,7 +12,12 @@ const GATE_EN = {
   "验证并进入": "Verify & Load",
   "口令不能为空": "Password is required",
   "口令错误": "Incorrect password",
-  "连续输错次数过多，已临时冻结": "Too many failed attempts; temporarily locked"
+  "剩余尝试次数": "Attempts left",
+  "连续输错次数过多，已临时冻结": "Too many failed attempts; temporarily locked",
+  "当前配置台正在执行升级或串口查询，请等待完成后再进入工厂测试。": "The console is busy with an update or serial query. Wait until it finishes before opening Factory Test.",
+  "本工位尚未配置授权口令 (缺少 station-auth.local.json)，请先运行工位初始化脚本。": "Station password is not provisioned (missing station-auth.local.json). Run the station setup script first.",
+  "工位尚未配置授权口令": "Station password is not provisioned",
+  "加载工厂测试模块失败": "Failed to load factory test module"
 };
 
 export function loadFactoryModule() {
@@ -23,10 +28,16 @@ export function loadFactoryModule() {
       const mainConsole = document.getElementById("mainConsoleView");
       if (!slot || !mainConsole) return null;
 
-      const getLang = () => (document.getElementById("languageSelect")?.value === "en" ? "en" : "zh");
+      const getLang = () => {
+        const raw = (document.getElementById("languageSelect")?.value || document.documentElement?.lang || "zh")
+          .trim()
+          .toLowerCase();
+        return raw.startsWith("zh") ? "zh" : "en";
+      };
       const tr = zh => (getLang() === "en" ? (GATE_EN[zh] ?? zh) : zh);
       let loadedController = null;
       let lockoutTimer = null;
+      let lastErrorState = null;
 
       slot.hidden = false;
       const entryBtn = document.createElement("button");
@@ -58,6 +69,30 @@ export function loadFactoryModule() {
       `;
       document.body.appendChild(dialog);
 
+      const renderErrorState = () => {
+        const msg = dialog.querySelector("#fGateMsg");
+        if (!msg) return;
+        if (!lastErrorState) {
+          msg.hidden = true;
+          msg.textContent = "";
+          return;
+        }
+        msg.hidden = false;
+        if (lastErrorState.kind === "locked") {
+          msg.textContent = `${tr("连续输错次数过多，已临时冻结")} (${lastErrorState.remainingSeconds}s)`;
+        } else if (lastErrorState.kind === "wrong_pwd") {
+          msg.textContent = getLang() === "en"
+            ? `${tr("口令错误")} (${tr("剩余尝试次数")}: ${lastErrorState.attemptsLeft})`
+            : `${tr("口令错误")}（剩余尝试次数：${lastErrorState.attemptsLeft}）`;
+        } else if (lastErrorState.kind === "load_error") {
+          msg.textContent = `${tr("加载工厂测试模块失败")}: ${lastErrorState.detail}`;
+        } else if (lastErrorState.kind === "key") {
+          msg.textContent = tr(lastErrorState.key);
+        } else {
+          msg.textContent = lastErrorState.raw ?? "";
+        }
+      };
+
       const syncLabels = () => {
         entryBtn.textContent = tr("🔒 工厂测试");
         dialog.querySelector("#fGateTitle").textContent = tr("工厂测试工位授权验证");
@@ -66,19 +101,21 @@ export function loadFactoryModule() {
         dialog.querySelector("#fGatePwdInput").placeholder = tr("请输入授权口令");
         dialog.querySelector("#fGateCancel").textContent = tr("取消");
         dialog.querySelector("#fGateSubmit").textContent = tr("验证并进入");
+        renderErrorState();
       };
       syncLabels();
-      document.getElementById("languageSelect")?.addEventListener("change", syncLabels);
+      if (typeof window !== "undefined") {
+        window.addEventListener("ntn:languagechange", syncLabels);
+      }
 
-      const showError = text => {
-        const msg = dialog.querySelector("#fGateMsg");
-        msg.hidden = false;
-        msg.textContent = text;
+      const showErrorState = state => {
+        lastErrorState = state;
+        renderErrorState();
       };
 
       entryBtn.addEventListener("click", async () => {
         if (bridge.isConsoleBusy?.()) {
-          window.alert("当前配置台正在执行升级或串口查询，请等待完成后再进入工厂测试。");
+          window.alert(tr("当前配置台正在执行升级或串口查询，请等待完成后再进入工厂测试。"));
           return;
         }
         if (loadedController?.isUnlocked?.()) {
@@ -86,15 +123,15 @@ export function loadFactoryModule() {
           return;
         }
         dialog.querySelector("#fGatePwdInput").value = "";
-        dialog.querySelector("#fGateMsg").hidden = true;
+        showErrorState(null);
         dialog.querySelector("#fGateSubmit").disabled = false;
         try {
           const st = await fetch("/api/station-auth/status", { cache: "no-store" }).then(r => r.json());
           if (!st.provisioned) {
-            showError("本工位尚未配置授权口令 (缺少 station-auth.local.json)，请先运行工位初始化脚本。");
+            showErrorState({ kind: "key", key: "本工位尚未配置授权口令 (缺少 station-auth.local.json)，请先运行工位初始化脚本。" });
             dialog.querySelector("#fGateSubmit").disabled = true;
           } else if (st.locked) {
-            showError(`${tr("连续输错次数过多，已临时冻结")} (${st.remainingSeconds}s)`);
+            showErrorState({ kind: "locked", remainingSeconds: st.remainingSeconds });
             dialog.querySelector("#fGateSubmit").disabled = true;
           }
         } catch {
@@ -114,9 +151,12 @@ export function loadFactoryModule() {
         const pwd = dialog.querySelector("#fGatePwdInput").value;
         dialog.querySelector("#fGatePwdInput").value = "";
         if (!pwd) {
-          showError(tr("口令不能为空"));
+          showErrorState({ kind: "key", key: "口令不能为空" });
           return;
         }
+        const submitBtn = dialog.querySelector("#fGateSubmit");
+        submitBtn.disabled = true;
+        showErrorState(null);
         try {
           const resp = await fetch("/api/station-auth/login", {
             method: "POST",
@@ -126,28 +166,51 @@ export function loadFactoryModule() {
           const body = await resp.json().catch(() => ({}));
           if (!resp.ok || !body.ok) {
             if (resp.status === 503) {
-              showError(body.message || "工位尚未配置授权口令");
+              showErrorState(body.message ? { kind: "raw", raw: body.message } : { kind: "key", key: "工位尚未配置授权口令" });
             } else if (body.locked || resp.status === 429) {
-              showError(`${tr("连续输错次数过多，已临时冻结")} (${body.remainingSeconds ?? 60}s)`);
+              showErrorState({ kind: "locked", remainingSeconds: body.remainingSeconds ?? 60 });
             } else {
-              showError(`${tr("口令错误")}（剩余尝试次数：${body.attemptsLeft ?? "?"}）`);
+              showErrorState({ kind: "wrong_pwd", attemptsLeft: body.attemptsLeft ?? "?" });
             }
             return;
           }
-          dialog.close();
-          const mod = await import("./factory-test.js");
-          if (!loadedController) {
-            loadedController = mod.initFactoryTest(bridge, {
+          const mod = await (bridge.__importFactoryModule ? bridge.__importFactoryModule() : import("./factory-test.js"));
+          let controller = loadedController;
+          let createdFresh = false;
+          if (!controller) {
+            controller = mod.initFactoryTest(bridge, {
               preAuthorized: true,
               mountEntryButton: false,
               onServerLogout: () => fetch("/api/station-auth/logout", { method: "POST" }).catch(() => {})
             });
+            createdFresh = true;
           } else {
-            loadedController.unlockFromServer();
+            controller.unlockFromServer();
           }
-          loadedController?.openView?.();
+          if (!controller?.openView) {
+            throw new Error("Factory controller failed to initialize");
+          }
+          try {
+            controller.openView();
+          } catch (openErr) {
+            if (createdFresh) {
+              try { controller.dispose?.(); } catch {}
+              loadedController = null;
+            }
+            throw openErr;
+          }
+          loadedController = controller;
+          dialog.close();
         } catch (err) {
-          showError(`加载工厂测试模块失败: ${err?.message ?? err}`);
+          const viewEl = document.getElementById("factoryTestView");
+          if (viewEl) viewEl.hidden = true;
+          mainConsole.hidden = false;
+          showErrorState({ kind: "load_error", detail: String(err?.message ?? err) });
+          if (!dialog.open) {
+            try { dialog.showModal(); } catch {}
+          }
+        } finally {
+          submitBtn.disabled = false;
         }
       });
 

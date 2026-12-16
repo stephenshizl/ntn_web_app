@@ -133,10 +133,68 @@ const FACTORY_EN = {
   "综测仪入网状态 (AT+CEREG?)": "Instrument registration status (AT+CEREG?)",
   "芯片识别与8MiB几何核验": "JEDEC ID & 8MiB geometry check",
   "FAL分区与离线队列自检": "FAL partitions & offline queue self-test",
-  "ntn_spare 顶扇区(0x7FF000) 64B写读+4096B擦净": "ntn_spare top sector (0x7FF000) 64B R/W + 4096B erase"
+  "ntn_spare 顶扇区(0x7FF000) 64B写读+4096B擦净": "ntn_spare top sector (0x7FF000) 64B R/W + 4096B erase",
+  "测试已人工中止": "Test aborted by operator",
+  "MCU本地AT应答不完整或JSON损坏": "Incomplete MCU local AT response or malformed JSON",
+  "RS232 双向通信、硅片 UID 绑定及模式 0 校验通过": "RS232 bidirectional link, silicon UID binding, and Mode 0 check passed",
+  "因 UART2 双向探测失败终止": "Stopped due to UART2 bidirectional probe failure",
+  "因 UART2 双向探测失败跳过等待": "Skipped waiting due to UART2 bidirectional probe failure",
+  "MCU固件缺少 nmea_ok 校验和统计字段": "MCU firmware lacks nmea_ok checksum counter field",
+  "因导航语句流异常跳过等待": "Skipped waiting due to abnormal NMEA stream",
+  "UART2 当轮双向握手与校验和帧流正常，但卫星定位超时（请检查 GNSS 天线或转发器信号）": "UART2 handshake and checksummed NMEA stream OK, but GNSS fix timed out (check GNSS antenna or repeater signal)",
+  "UM220 当轮 UART2 双向通信、校验和帧流与新鲜卫星定位全部通过": "UM220 UART2 bidirectional link, checksummed NMEA stream, and fresh GNSS fix all passed",
+  "AT+CGMR 未返回有效非空固件版本": "AT+CGMR did not return a valid non-empty firmware version",
+  "AT+CGSN=1 未返回15位IMEI": "AT+CGSN=1 did not return a 15-digit IMEI",
+  "MKBAND?/MKEARFCN? 查询返回错误": "MKBAND?/MKEARFCN? query returned an error",
+  "注册被拒 (CEREG stat=3)": "Registration denied (CEREG stat=3)",
+  "NTN 模组 UART3、严格版本、SIM 卡、只读频点与综测仪入网验证通过": "NTN module UART3, strict firmware version, SIM, read-only RF band/EARFCN, and instrument attach passed",
+  "缺少本轮实读 15 位 NTN IMEI": "Missing 15-digit NTN IMEI read in this round",
+  "测试前已被外部设备连接占用": "Bluetooth already occupied by an external device before test",
+  "AT+MCUFLASH? 无有效应答": "No valid response from AT+MCUFLASH?",
+  "旧版 MCU 固件不支持安全擦写契约 (已阻断)": "Legacy MCU firmware does not support safe erase/write contract (blocked)",
+  "AT+MCUFLASHTEST=RUN 执行失败": "AT+MCUFLASHTEST=RUN failed",
+  "外部 8MiB NOR Flash 几何契约、分区自检及 0x7FF000 顶扇区 64B 写读 / 4096B 还原通过": "External 8MiB NOR Flash geometry, FAL self-test, and 0x7FF000 top-sector 64B R/W + 4096B restore passed",
+  "已封存上一轮并重置，可接入下一台被测板。": "Previous round sealed and reset. Ready for next DUT board.",
+  "正在写入综测仪频段/频点并受控重启模组…": "Writing instrument band/EARFCN and performing controlled module reboot…",
+  "人工点击停止测试": "Operator clicked Stop Test"
 };
 
 const FACTORY_EN_TO_ZH = Object.fromEntries(Object.entries(FACTORY_EN).map(([zh, en]) => [en, zh]));
+
+const FACTORY_DYNAMIC_EN_RULES = [
+  [/^等待新鲜定位…\s*sats=(\S+)\s*\(剩余\s*(\d+)s\)$/, "Waiting for fresh fix… sats=$1 ($2s left)"],
+  [/^超时未获当轮有效定位\s*\(sats=(\S+),\s*valid=(\S+)\)$/, "Timed out waiting for fresh fix (sats=$1, valid=$2)"],
+  [/^已定位\s*sats=(\S+)\s*\((.+)\)$/, "Fixed sats=$1 ($2)"],
+  [/^UID\/boot_id 异常\s*\((.+)\)$/, "UID/boot_id anomaly ($1)"],
+  [/^扫码\s*(.+?)\s*≠\s*读回\s*(.+)$/, "Scanned SN $1 ≠ readback $2"],
+  [/^UART3 正常\s*·\s*(.+)$/, "UART3 OK · $1"],
+  [/^IMEI:(\S+)\s*·\s*SIM:无响应$/, "IMEI:$1 · SIM:No response"],
+  [/^响应格式错误\s*\(BAND=(.+?),\s*EARFCN=(.+)\)$/, (m, b, e) => `Malformed response (BAND=${b === "空" ? "empty" : b}, EARFCN=${e === "空" ? "empty" : e})`],
+  [/^频点不符\s*\(读回\s*(.+?)\s*\/\s*(.+)\)$/, "Band/EARFCN mismatch (readback $1 / $2)"],
+  [/^搜网中\s*stat=(\S+)\s*\(剩余\s*(\d+)s\)$/, "Searching network stat=$1 ($2s left)"],
+  [/^超时未入网\s*\(CEREG stat=(.+)\)$/, (m, s) => `Timed out waiting for attach (CEREG stat=${s === "无" ? "none" : s})`],
+  [/^扩展仪表指令未通过:\s*(.+)$/, "Extended instrument command failed: $1"],
+  [/^当前为手动命名\s*\((.+)\)$/, "Currently manual BT name ($1)"],
+  [/^正在按名称\s*(.+?)\s*建立同板闭环验证…$/, "Establishing same-board cross-link check for $1…"],
+  [/^频点准备完成：BAND=(.+?)\s*\/\s*EARFCN=(.+)$/, "RF provisioning complete: BAND=$1 / EARFCN=$2"],
+  [/^来源:\s*(.+?)\s*·\s*MAC:\s*(.+)$/, "Source: $1 · MAC: $2"],
+  [/^需执行数据事务：请向 BLE 0xAE10 写入 4B 十六进制 (\S+)，或经 SPP CTRL2 发送 AT\+MCUBTTOKEN=(\S+)$/, "Data token required: write 4B hex $1 to BLE 0xAE10, or send AT+MCUBTTOKEN=$2 over SPP CTRL2"],
+  [/^● 正在通过串口实时检测模块蓝牙连接状态…\s*剩余等待:\s*(\d+)\s*秒$/, "● Monitoring module BT link via RS232… $1s remaining"]
+];
+
+function formatFactoryDisplayText(raw, isEn) {
+  const text = String(raw ?? "");
+  if (!isEn || !text) return text;
+  if (Object.prototype.hasOwnProperty.call(FACTORY_EN, text)) {
+    return FACTORY_EN[text];
+  }
+  for (const [pattern, replacement] of FACTORY_DYNAMIC_EN_RULES) {
+    if (pattern.test(text)) {
+      return text.replace(pattern, replacement);
+    }
+  }
+  return text;
+}
 
 function hexToBytes(hex) {
   const clean = String(hex ?? "").trim();
@@ -2816,8 +2874,14 @@ export function initFactoryTest(bridge, initOptions = {}) {
     document.head.appendChild(link);
   }
 
-  const getLang = () => (document.getElementById("languageSelect")?.value !== "zh" ? "en" : "zh");
+  const getLang = () => {
+    const raw = (document.getElementById("languageSelect")?.value || document.documentElement?.lang || "zh")
+      .trim()
+      .toLowerCase();
+    return raw.startsWith("zh") ? "zh" : "en";
+  };
   const ft = zh => (getLang() === "en" ? (FACTORY_EN[zh] ?? zh) : zh);
+  const ftd = text => formatFactoryDisplayText(text, getLang() === "en");
 
   const authVerifier = globalThis.NTN_FACTORY_AUTH_VERIFIER ?? DEFAULT_AUTH_VERIFIER;
   const authGate = new FactoryAuthGate({ verifier: authVerifier });
@@ -2827,6 +2891,12 @@ export function initFactoryTest(bridge, initOptions = {}) {
   let pcBtAvailable = false;
   let lockoutTimer = null;
   let idleWatchTimer = null;
+  let lastOpMessageState = { raw: "", isError: false };
+  let lastPhoneDialogState = null;
+
+  for (const staleId of ["factoryAuthDialog", "factoryBtPhoneDialog", "factoryBtGestureDialog", "factoryTestView"]) {
+    document.getElementById(staleId)?.remove?.();
+  }
 
   let entryBtn = document.getElementById("factoryEntryButton");
   if (initOptions.mountEntryButton !== false) {
@@ -3042,24 +3112,27 @@ export function initFactoryTest(bridge, initOptions = {}) {
   const btConnector = createBrowserBluetoothConnector({
     openPhoneDialog({ targetName, targetMac, source, requireDataTx, challengeHex, remainingSec, onAbort }) {
       phoneAbortHandler = onAbort;
+      lastPhoneDialogState = { targetName, targetMac, source, requireDataTx, challengeHex, remainingSec };
       fById("factoryPhoneTargetName").textContent = targetName;
-      fById("factoryPhoneTargetMeta").textContent = `来源: ${source} · MAC: ${targetMac}`;
+      fById("factoryPhoneTargetMeta").textContent = ftd(`来源: ${source} · MAC: ${targetMac}`);
       const chBox = fById("factoryPhoneChallengeBox");
       if (requireDataTx) {
         chBox.hidden = false;
-        chBox.textContent = `需执行数据事务：请向 BLE 0xAE10 写入 4B 十六进制 ${challengeHex}，或经 SPP CTRL2 发送 AT+MCUBTTOKEN=${challengeHex}`;
+        chBox.textContent = ftd(`需执行数据事务：请向 BLE 0xAE10 写入 4B 十六进制 ${challengeHex}，或经 SPP CTRL2 发送 AT+MCUBTTOKEN=${challengeHex}`);
       } else {
         chBox.hidden = true;
         chBox.textContent = "";
       }
-      fById("factoryPhoneCountdown").textContent = `● 正在通过串口实时检测模块蓝牙连接状态… 剩余等待: ${remainingSec} 秒`;
+      fById("factoryPhoneCountdown").textContent = ftd(`● 正在通过串口实时检测模块蓝牙连接状态… 剩余等待: ${remainingSec} 秒`);
       if (!phoneDialog.open) phoneDialog.showModal();
     },
     updatePhoneDialogCountdown(remainingSec) {
-      fById("factoryPhoneCountdown").textContent = `● 正在通过串口实时检测模块蓝牙连接状态… 剩余等待: ${remainingSec} 秒`;
+      if (lastPhoneDialogState) lastPhoneDialogState.remainingSec = remainingSec;
+      fById("factoryPhoneCountdown").textContent = ftd(`● 正在通过串口实时检测模块蓝牙连接状态… 剩余等待: ${remainingSec} 秒`);
     },
     closePhoneDialog() {
       phoneAbortHandler = null;
+      lastPhoneDialogState = null;
       if (phoneDialog.open) phoneDialog.close();
     },
     promptPcBtGesture({ targetName, targetMac, requestDevice }) {
@@ -3210,13 +3283,13 @@ export function initFactoryTest(bridge, initOptions = {}) {
       const rows = card.querySelectorAll(".subcheck-row");
       item.subchecks.forEach((sub, idx) => {
         rows[idx].querySelector(".subcheck-label").textContent = ft(sub.label);
-        rows[idx].querySelector(".sub-val-text").textContent = sub.value;
+        rows[idx].querySelector(".sub-val-text").textContent = ftd(sub.value);
       });
 
       const diag = card.querySelector(".factory-card-diag");
       if (item.diagnosis) {
         diag.hidden = false;
-        diag.textContent = item.diagnosis;
+        diag.textContent = ftd(item.diagnosis);
         diag.className = `factory-card-diag ${item.status === "pass" ? "diag-pass" : "diag-fail"}`;
       }
 
@@ -3358,17 +3431,33 @@ export function initFactoryTest(bridge, initOptions = {}) {
     });
     const pwdInput = fById("factoryPasswordInput");
     if (pwdInput) pwdInput.placeholder = ft("请输入授权密码");
-    for (const root of [view, authDialog, btPhoneDialog, btPcDialog]) {
+    for (const root of [view, authDialog, phoneDialog, gestureDialog]) {
       translateFactorySubtree(root);
+    }
+    if (lastOpMessageState.raw) {
+      renderOpMessage();
+    }
+    if (lastPhoneDialogState && phoneDialog.open) {
+      const st = lastPhoneDialogState;
+      fById("factoryPhoneTargetMeta").textContent = ftd(`来源: ${st.source} · MAC: ${st.targetMac}`);
+      if (st.requireDataTx) {
+        fById("factoryPhoneChallengeBox").textContent = ftd(`需执行数据事务：请向 BLE 0xAE10 写入 4B 十六进制 ${st.challengeHex}，或经 SPP CTRL2 发送 AT+MCUBTTOKEN=${st.challengeHex}`);
+      }
+      fById("factoryPhoneCountdown").textContent = ftd(`● 正在通过串口实时检测模块蓝牙连接状态… 剩余等待: ${st.remainingSec} 秒`);
     }
     renderView();
   }
 
-  function setOpMessage(message, isError = false) {
+  function renderOpMessage() {
     const el = fById("factoryOpMessage");
     if (!el) return;
-    el.textContent = message;
-    el.style.color = isError ? "#b83222" : "";
+    el.textContent = ftd(lastOpMessageState.raw);
+    el.style.color = lastOpMessageState.isError ? "#b83222" : "";
+  }
+
+  function setOpMessage(message, isError = false) {
+    lastOpMessageState = { raw: String(message ?? ""), isError: Boolean(isError) };
+    renderOpMessage();
   }
 
   function syncEngineInputs() {
@@ -3391,12 +3480,12 @@ export function initFactoryTest(bridge, initOptions = {}) {
       return;
     }
     ensureEngine();
-    onEnterExclusive?.();
     const mainBaud = document.getElementById("baudSelect")?.value;
     if (mainBaud) fById("factoryBaudSelect").value = mainBaud;
+    applyStaticTranslations();
+    onEnterExclusive?.();
     mainConsole.hidden = true;
     view.hidden = false;
-    applyStaticTranslations();
     void refreshBluetoothAvailability();
     if (idleWatchTimer) clearInterval(idleWatchTimer);
     idleWatchTimer = setInterval(() => {
@@ -3630,9 +3719,35 @@ export function initFactoryTest(bridge, initOptions = {}) {
     renderView();
   });
 
-  document.getElementById("languageSelect")?.addEventListener("change", applyStaticTranslations);
+  function dispose() {
+    if (lockoutTimer) {
+      clearInterval(lockoutTimer);
+      lockoutTimer = null;
+    }
+    if (idleWatchTimer) {
+      clearInterval(idleWatchTimer);
+      idleWatchTimer = null;
+    }
+    if (runner) {
+      runner.dispose();
+      runner = null;
+    }
+    engine = null;
+    window.removeEventListener("ntn:languagechange", applyStaticTranslations);
+    view.hidden = true;
+    view.remove?.();
+    authDialog.remove?.();
+    phoneDialog.remove?.();
+    gestureDialog.remove?.();
+  }
+
   window.addEventListener("ntn:languagechange", applyStaticTranslations);
-  applyStaticTranslations();
+  try {
+    applyStaticTranslations();
+  } catch (err) {
+    dispose();
+    throw err;
+  }
   navigator.bluetooth?.addEventListener?.("availabilitychanged", event => {
     pcBtAvailable = Boolean(event.value);
     renderView();
@@ -3641,6 +3756,7 @@ export function initFactoryTest(bridge, initOptions = {}) {
   return {
     authGate,
     lockAndExit,
+    dispose,
     isUnlocked: () => authGate.unlocked,
     unlockFromServer: () => authGate.markUnlocked(),
     openView: () => enterFactoryView()

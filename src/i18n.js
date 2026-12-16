@@ -409,6 +409,12 @@ const zhToEn = {
   "配置读写或回读核验失败": "Settings read/write or readback verification failed",
   "正在等待 MCU 本地响应…": "Waiting for MCU local reply…",
   "正在等待 NTN 模组响应…": "Waiting for NTN module reply…",
+  "正在接收 NTN 模组分段响应…": "Receiving fragmented NTN module reply…",
+  "NTN 命令请求失败": "NTN command request failed",
+  "MCU 命令请求失败": "MCU command request failed",
+  "设置事务失败：": "Settings transaction failed: ",
+  "配置名": "Configured name",
+  "提示：设备响应未携带明确的持久化布尔标志，当前 Flash 持久化状态未知。": "Note: The device response did not include an explicit persistence boolean flag; Flash persistence status is unknown.",
   "(空响应)": "(empty reply)"
 };
 
