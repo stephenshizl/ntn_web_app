@@ -126,3 +126,90 @@ test('user guide supports all 6 UN official languages, follows browser default, 
   assert.match(makeEl('userGuideContent').innerHTML, /B2/);
 });
 
+test('app.js wired connect and +MCUBTIDENT events throw zero ReferenceError when setUiLanguage is present', async () => {
+  const appSrc = await readFile(new URL('../src/app.js', import.meta.url), 'utf8');
+  // Ensure uiLang is never referenced outside init()
+  const initIdx = appSrc.indexOf('function init()');
+  assert.ok(initIdx > 0);
+  const beforeInit = appSrc.slice(0, initIdx);
+  assert.equal(/\buiLang\b/.test(beforeInit), false, 'uiLang must not be referenced outside init()');
+
+  // Execute app.js in VM with real setUiLanguage/getUiLanguage stubs and emit connect + +MCUBTIDENT in zh & fr
+  let currentLang = 'fr';
+  const els = new Map();
+  const makeEl = id => {
+    if (!els.has(id)) {
+      els.set(id, {
+        id, value: id === 'baudSelect' ? '115200' : '', textContent: '', innerHTML: '', className: '',
+        hidden: false, disabled: false, checked: false, options: [{ value: '115200' }],
+        style: {}, dataset: {},
+        addEventListener() {}, removeEventListener() {}, showModal() {}, close() {},
+        querySelectorAll: () => [], closest: () => null
+      });
+    }
+    return els.get(id);
+  };
+  let serialListeners = {};
+  class FakeSerialClient {
+    constructor() { this.connected = false; this.baudRate = 115200; }
+    static isSupported() { return true; }
+    addEventListener(type, fn) { serialListeners[type] = fn; }
+    async listAuthorizedPorts() { return []; }
+  }
+  const stripped = appSrc
+    .replace(/^import[\s\S]*?;\r?\n/gm, '')
+    .replace(/^export /gm, '');
+  const ctx = {
+    document: {
+      getElementById: id => makeEl(id),
+      querySelectorAll: () => [],
+      documentElement: { lang: 'fr', dir: 'ltr' },
+      body: {},
+      title: 'NTN终端 PC配置台'
+    },
+    window: { addEventListener() {}, location: { origin: 'http://127.0.0.1:8765' } },
+    navigator: { languages: ['fr-FR'], language: 'fr-FR' },
+    localStorage: { getItem: () => 'fr', setItem() {} },
+    TextDecoder, TextEncoder, URL, Blob, FormData: class {}, CustomEvent: class {},
+    setTimeout, clearTimeout, setInterval, clearInterval, console,
+    SerialClient: FakeSerialClient,
+    FACTORY_BUILD: false,
+    loadFactoryModule: async () => null,
+    initBluetoothPage: () => ({ updateWiredSerialContext() {}, isBusy: () => false, setExternalExclusive() {} }),
+    initI18n: () => currentLang,
+    getUiLanguage: () => currentLang,
+    setUiLanguage: lang => { currentLang = lang; return currentLang; },
+    initUserGuide: () => ({ setLanguage() {} }),
+    t: s => s,
+    inspectMcuPackage: () => ({}), OtaInput: class {}, sendMcuPackage: async () => {},
+    NTN_STATE: {}, openNtnUpgradeSession: async () => {}, prepareNtnPackage: async () => {}, queryNtnCapability: async () => {},
+    extractReleaseApp: () => ({}),
+    buildAtBytes: () => new Uint8Array(), buildTextBytes: () => new Uint8Array(),
+    bytesToEscapedText: () => '', bytesToHex: () => '',
+    extractJsonResponse: (line, prefix) => line.startsWith(prefix + ':') ? JSON.parse(line.slice(prefix.length + 1)) : null,
+    lineEndingValue: () => '\r\n', parseHex: () => new Uint8Array(), safeCommandValue: s => s,
+    ReadableSerialLog: class { clear() {} append() {} format() { return ''; } },
+    parseRegistration: () => null, registrationLabel: () => '', parseSimState: () => null, simStateLabel: () => ''
+  };
+  vm.runInNewContext(stripped, ctx);
+
+  // Trigger wired serial connect in fr
+  assert.doesNotThrow(() => {
+    serialListeners.state({ detail: { connected: true, baudRate: 115200, portLabel: 'COM8' } });
+  });
+  // Trigger +MCUBTIDENT in fr
+  assert.doesNotThrow(() => {
+    serialListeners.rx({ detail: new TextEncoder().encode('+MCUBTIDENT:{"terminal_sn":"SN1","modem_sn":"M1","imei":"862130042600001"}\r\nOK\r\n') });
+  });
+  assert.match(makeEl('btNameIdentity').textContent, /862130042600001/);
+
+  // Switch to zh and receive late +MCUBTIDENT
+  currentLang = 'zh';
+  assert.doesNotThrow(() => {
+    serialListeners.rx({ detail: new TextEncoder().encode('+MCUBTIDENT:{"terminal_sn":"SN2","modem_sn":"M2","imei":"862130042600002"}\r\nOK\r\n') });
+  });
+  assert.equal(currentLang, 'zh');
+  assert.match(makeEl('btNameIdentity').textContent, /862130042600002/);
+});
+
+

@@ -1,7 +1,7 @@
 import { SerialClient } from "./serial-client.js";
 import { FACTORY_BUILD, loadFactoryModule } from "./build-profile.js";
 import { initBluetoothPage } from "./bt-page.js";
-import { initI18n, setUiLanguage, t } from "./i18n.js";
+import { getUiLanguage, initI18n, setUiLanguage, t } from "./i18n.js";
 import { initUserGuide } from "./user-guide.js";
 import { inspectMcuPackage, OtaInput, sendMcuPackage } from "./mcu-ota.js";
 import { NTN_STATE, openNtnUpgradeSession, prepareNtnPackage, queryNtnCapability } from "./ntn-upgrade.js";
@@ -429,9 +429,6 @@ function processLine(rawLine) {
     wiredBtContext.imei = String(identity.imei ?? "").trim();
     wiredBtContext.updatedAt = new Date().toISOString();
     pushWiredBtContext();
-    if (typeof setUiLanguage === "function" && uiLang && uiLang !== "zh") {
-      setUiLanguage(uiLang, { persist: false });
-    }
   }
   const pending = extractJsonResponse(line, "+MCUPENDING");
   const applied = extractJsonResponse(line, "+MCUAPPLY");
@@ -563,9 +560,6 @@ client.addEventListener("state", event => {
       updatedAt: ""
     });
     pushWiredBtContext();
-    if (typeof setUiLanguage === "function" && uiLang && uiLang !== "zh") {
-      setUiLanguage(uiLang, { persist: false });
-    }
   } else {
     resetWiredBtContext();
     commandInFlight = false;
@@ -1156,8 +1150,9 @@ function init() {
       }
     });
     pushWiredBtContext();
-    if (typeof setUiLanguage === "function" && uiLang && uiLang !== "zh") {
-      setUiLanguage(uiLang, { persist: false });
+    const activeLang = typeof getUiLanguage === "function" ? getUiLanguage() : uiLang;
+    if (typeof setUiLanguage === "function" && activeLang && activeLang !== "zh") {
+      setUiLanguage(activeLang, { persist: false });
     }
   }
   if (typeof FACTORY_BUILD !== "undefined" && FACTORY_BUILD && typeof loadFactoryModule === "function") {
