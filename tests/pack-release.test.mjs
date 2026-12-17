@@ -148,6 +148,7 @@ test("双目标白名单打包裁剪与仓库外干净目录双启动路径 (Nod
     assert.ok(factoryRes.files.includes("station-gate.mjs"));
     assert.ok(factoryRes.files.includes("station_gate.py"));
     assert.ok(factoryRes.files.includes("provision-station-auth.mjs"));
+    assert.ok(factoryRes.files.includes("setup-station-auth.bat"));
     assert.ok(!factoryRes.files.some(f => f.startsWith("tests/") || f.startsWith("scripts/")));
 
     const customerRes = await packRelease("customer", { distRoot: tempDist });
@@ -157,6 +158,7 @@ test("双目标白名单打包裁剪与仓库外干净目录双启动路径 (Nod
     assert.ok(!customerRes.files.includes("station-gate.mjs"));
     assert.ok(!customerRes.files.includes("station_gate.py"));
     assert.ok(!customerRes.files.includes("provision-station-auth.mjs"));
+    assert.ok(!customerRes.files.includes("setup-station-auth.bat"));
 
     const customerProfile = await readFile(join(customerRes.outDir, "src", "build-profile.js"), "utf8");
     assert.match(customerProfile, /FACTORY_BUILD = false/);
@@ -212,5 +214,42 @@ test("双目标白名单打包裁剪与仓库外干净目录双启动路径 (Nod
     );
   } finally {
     await rm(tempDist, { recursive: true, force: true });
+  }
+});
+
+test("工位口令交互式脚本校验长度与二次确认并生成 station-auth.local.json", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "ntn-pc-interactive-auth-"));
+  try {
+    const child = spawn(process.execPath, ["scripts/provision-station-auth.mjs", "--dir", tempDir, "--interactive"], {
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", c => { stdout += c.toString("utf8"); });
+    child.stderr.on("data", c => { stderr += c.toString("utf8"); });
+
+    // 1. Too short (<6), 2. Mismatch, 3. Valid match
+    child.stdin.write("123\n");
+    child.stdin.write("Worker#2026\n");
+    child.stdin.write("WrongConfirm\n");
+    child.stdin.write("Worker#2026\n");
+    child.stdin.write("Worker#2026\n");
+    child.stdin.end();
+
+    const code = await new Promise(resolve => child.once("exit", resolve));
+    assert.equal(code, 0, `interactive script failed: ${stderr}`);
+    assert.match(stdout, /口令长度不足 6 位/);
+    assert.match(stdout, /两次输入的口令不一致/);
+    assert.match(stdout, /工位口令配置已写入/);
+
+    const port = await getFreePort();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const authJson = JSON.parse(await readFile(join(tempDir, "station-auth.local.json"), "utf8"));
+    assert.match(authJson.saltHex, /^[0-9a-f]{32}$/);
+    assert.match(authJson.hashHex, /^[0-9a-f]{64}$/);
+    assert.equal(authJson.iterations, 100000);
+    assert.ok(port > 0);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
   }
 });

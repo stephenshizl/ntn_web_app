@@ -157,6 +157,10 @@ export async function packRelease(target, options = {}) {
       join(repoRoot, "scripts", "provision-station-auth.mjs"),
       join(outDir, "provision-station-auth.mjs")
     );
+    await copyFile(
+      join(repoRoot, "setup-station-auth.bat"),
+      join(outDir, "setup-station-auth.bat")
+    );
     for (const rel of SRC_FACTORY_FILES) {
       const dest = join(outDir, rel);
       await mkdir(dirname(dest), { recursive: true });
