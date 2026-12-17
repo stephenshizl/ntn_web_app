@@ -583,8 +583,9 @@ function processLine(rawLine) {
   }
   const btName=extractJsonResponse(line,"+MCUBTNAME");
   if (btName) {
-    byId("btNameState").textContent=`${btName.mode} · ${btName.source} · ${btName.state}`;
+    byId("btNameState").textContent=`${btName.mode} · ${btName.source} · ${btName.state}${btName.state==="DEFERRED" ? t("（已写入蓝牙 VM，断开蓝牙连接后自动生效）") : ""}`;
     byId("btNameActual").textContent=`Desired: ${btName.desired}\nApplied: ${btName.applied}\nMAC: ${btName.mac} · Error: ${btName.last_error}`;
+    updateWiredBtIdentity(btName);
     if (btName.state==="APPLIED" || btName.state==="SAVE_FAILED" || btName.state==="INVALID_NAME") stopBtNamePoll();
   }
   const identity=extractJsonResponse(line,"+MCUBTIDENT");

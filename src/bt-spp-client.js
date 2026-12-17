@@ -439,9 +439,16 @@ export class BtSppClient extends EventTarget {
       }
       const elapsedMs = Date.now() - startedAt;
       const rawMsg = String(error?.message ?? error ?? "");
+      const rawName = String(error?.name ?? "Error");
+      const isPortOpenFailure = failedStage === "port_open" &&
+        (rawName === "NetworkError" || rawName === "InvalidStateError" || /Failed to open serial port|already open/i.test(rawMsg));
       const detail = (error?.code === "HANDSHAKE_TIMEOUT" || /超时/.test(rawMsg))
         ? `蓝牙 SPP 握手在 ${elapsedMs} ms 内超时，未收到有效 CTRL2 终态应答（停滞阶段：${stageLabel(failedStage)}）。请检查：① 电脑系统蓝牙是否已与终端配对；② 终端已上电且在有效距离内；③ 未误选 Windows 蓝牙“传入(Incoming)”端口或其他设备。`
-        : rawMsg;
+        : isPortOpenFailure
+          ? (mode === "standard_spp"
+            ? `蓝牙标准 SPP 端口打开失败（可能因 Windows 已绑定虚拟 COM 口、SPP 被手机/其他标签页占用，或改名后配对缓存未刷新）。建议改用【兼容模式：系统蓝牙传出 COM 口】并选择设备对应的传出 COM 口；若刚修改蓝牙名称，请在 Windows 蓝牙设置中删除旧配对后重新配对。 [${rawName}: ${rawMsg}]`
+            : `蓝牙虚拟 COM 口打开失败（可能被其他程序/标签页占用、误选“传入(Incoming)”端口，或终端蓝牙未就绪）。请关闭占用程序，确认在 Windows「更多蓝牙选项 → COM 端口」中选择【传出(Outgoing)】端口后重试。 [${rawName}: ${rawMsg}]`)
+          : rawMsg;
       const wrapped = new Error(detail);
       wrapped.code = error?.code;
       wrapped.stage = failedStage;
