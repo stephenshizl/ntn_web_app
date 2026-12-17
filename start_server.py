@@ -9,6 +9,7 @@ import http.server
 import importlib.util
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import threading
@@ -17,6 +18,108 @@ import webbrowser
 
 
 _BT_SCAN_LOCK = threading.Lock()
+
+
+def list_host_bt_spp_ports() -> dict:
+    if sys.platform != "win32":
+        return {"supported": False, "platform": sys.platform, "ports": []}
+    try:
+        import winreg
+    except ImportError:
+        return {"supported": False, "platform": sys.platform, "ports": []}
+    bt_names: dict[str, str] = {}
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices",
+        ) as dev_root:
+            idx = 0
+            while True:
+                try:
+                    mac_key = winreg.EnumKey(dev_root, idx)
+                    idx += 1
+                except OSError:
+                    break
+                mac_clean = re.sub(r"[^0-9A-Fa-f]", "", mac_key).upper()
+                if len(mac_clean) != 12:
+                    continue
+                try:
+                    with winreg.OpenKey(dev_root, mac_key) as mk:
+                        raw_name, _ = winreg.QueryValueEx(mk, "Name")
+                        if isinstance(raw_name, bytes):
+                            bt_names[mac_clean] = raw_name.rstrip(b"\x00").decode("utf-8", "replace").strip()
+                        else:
+                            bt_names[mac_clean] = str(raw_name).strip()
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    active_coms: set[str] = set()
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DEVICEMAP\SERIALCOMM") as sk:
+            k = 0
+            while True:
+                try:
+                    _, val, _ = winreg.EnumValue(sk, k)
+                    k += 1
+                    active_coms.add(str(val).upper())
+                except OSError:
+                    break
+    except OSError:
+        pass
+
+    ports: list[dict[str, str]] = []
+    seen_coms: set[str] = set()
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\BTHENUM") as rk:
+            i = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(rk, i)
+                    i += 1
+                except OSError:
+                    break
+                if "00001101-0000-1000-8000-00805F9B34FB" not in sub.upper():
+                    continue
+                with winreg.OpenKey(rk, sub) as dk:
+                    j = 0
+                    while True:
+                        try:
+                            inst = winreg.EnumKey(dk, j)
+                            j += 1
+                        except OSError:
+                            break
+                        try:
+                            with winreg.OpenKey(dk, inst) as ik:
+                                fn, _ = winreg.QueryValueEx(ik, "FriendlyName")
+                                m_com = re.search(r"\((COM\d+)\)", str(fn), re.IGNORECASE)
+                                if not m_com:
+                                    continue
+                                com = m_com.group(1).upper()
+                                if active_coms and com not in active_coms:
+                                    continue
+                                if com in seen_coms:
+                                    continue
+                                seen_coms.add(com)
+                                m_mac = re.search(r"&([0-9A-Fa-f]{12})_C\d+", inst)
+                                if m_mac and m_mac.group(1) != "000000000000":
+                                    mac_raw = m_mac.group(1).upper()
+                                    direction = "outgoing"
+                                    mac_fmt = ":".join(mac_raw[x:x + 2] for x in range(0, 12, 2))
+                                    name = bt_names.get(mac_raw, "")
+                                else:
+                                    direction = "incoming"
+                                    mac_fmt = ""
+                                    name = ""
+                                ports.append({"com": com, "direction": direction, "mac": mac_fmt, "name": name})
+                        except OSError:
+                            pass
+    except OSError:
+        pass
+
+    ports.sort(key=lambda item: (0 if item["direction"] == "outgoing" else 1, item["com"]))
+    return {"supported": True, "platform": sys.platform, "ports": ports}
 
 
 def run_host_bt_scan(root: pathlib.Path, duration_ms: int = 2000) -> dict:
@@ -79,6 +182,14 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         pathname = self._clean_path()
         if self.station_gate is not None and self.station_gate.handle_request(self, "GET", pathname):
+            return
+        if pathname == "/api/bt/spp-ports":
+            payload = json.dumps(list_host_bt_spp_ports(), ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
             return
         if pathname == "/api/bt/scan":
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)

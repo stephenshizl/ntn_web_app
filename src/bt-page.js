@@ -204,7 +204,8 @@ export function buildBluetoothConsoleMarkup() {
         <button id="btSppCancelBtn" type="button" disabled>取消握手</button>
         <button id="btSppDisconnectBtn" type="button" disabled>断开业务蓝牙</button>
       </div>
-      <p id="btSppMessage" class="connection-message info" role="status">未连接经典蓝牙 SPP。连接握手机制为只读查询 AT+MCUVER?（总预算 3 秒分阶段超时保护）。</p>
+      <p id="btSppPortHint" class="hint" hidden></p>
+      <p id="btSppMessage" class="connection-message info" role="status">未连接经典蓝牙 SPP。连接握手机制为只读查询 AT+MCUVER?（分阶段超时保护）。</p>
     </section>
 
     <section class="panel">
@@ -588,6 +589,37 @@ export class BluetoothPageController {
     this.renderNtnManualState();
   }
 
+  async refreshHostSppPorts({ returnSummary = false } = {}) {
+    if (typeof fetch !== "function" || typeof location === "undefined" || !/^https?:/.test(String(location?.protocol ?? ""))) {
+      return "";
+    }
+    try {
+      const resp = await fetch("/api/bt/spp-ports", { cache: "no-store" });
+      if (!resp.ok) return "";
+      const data = await resp.json();
+      const ports = Array.isArray(data?.ports) ? data.ports : [];
+      const outgoing = ports.filter(p => p?.direction === "outgoing" && p?.com);
+      const incoming = ports.filter(p => p?.direction === "incoming" && p?.com);
+      const hintEl = this.byId("btSppPortHint");
+      if (outgoing.length === 0) {
+        if (hintEl) hintEl.hidden = true;
+        return "";
+      }
+      const outDesc = outgoing
+        .map(p => `${p.name || "已配对蓝牙"} → ${p.com}${p.mac ? `（MAC ${p.mac}）` : ""}`)
+        .join("；");
+      const inDesc = incoming.length ? `；请勿选择传入端口 ${incoming.map(p => p.com).join("/")}` : "";
+      const summary = `${outDesc}${inDesc}`;
+      if (hintEl) {
+        hintEl.textContent = `本机检测到的蓝牙传出端口：${summary}`;
+        hintEl.hidden = false;
+      }
+      return returnSummary ? summary : "";
+    } catch {
+      return "";
+    }
+  }
+
   bindViewTabs() {
     const wiredTab = this.byId("tabWiredConsoleBtn");
     const btTab = this.byId("tabBluetoothConsoleBtn");
@@ -616,6 +648,7 @@ export class BluetoothPageController {
 
     if (this.visible) {
       this.startBackgroundTick();
+      void this.refreshHostSppPorts();
     } else {
       this.stopBackgroundTick();
     }
@@ -1387,16 +1420,31 @@ export class BluetoothPageController {
     this.byId("btSppConnectBtn")?.addEventListener("click", () => this.runUiAction(async () => {
       this.guardNoWiredConflict("经典蓝牙 SPP 连接");
       if (this.isBleSessionBusy()) throw new Error("BLE 蓝牙固件升级会话未结束，请完成后再连接业务 SPP");
-      await this.spp.connectStandardSpp();
+      try {
+        await this.spp.connectStandardSpp();
+      } catch (err) {
+        if (err?.stage === "port_open") {
+          const hint = await this.refreshHostSppPorts({ returnSummary: true });
+          if (hint) {
+            throw new Error(`蓝牙标准 SPP 打开失败（Windows 已将该设备绑定为虚拟串口）。请点击【兼容模式：系统蓝牙传出 COM 口】并直接选择：${hint}`);
+          }
+        }
+        throw err;
+      }
     }, "btSppMessage"));
 
     this.byId("btSppCompatBtn")?.addEventListener("click", () => this.runUiAction(async () => {
       this.guardNoWiredConflict("经典蓝牙兼容端口连接");
       if (this.isBleSessionBusy()) throw new Error("BLE 蓝牙固件升级会话未结束，请完成后再连接业务 SPP");
+      const hint = await this.refreshHostSppPorts({ returnSummary: true });
+      if (hint) {
+        this.setMessage("btSppMessage", `请在浏览器弹窗中选择传出端口：${hint}`, "info");
+      }
       await this.spp.connectCompatOutgoingCom({
         confirmUntypedPort: async () => this.confirmDialog(
-          "所选端口未携带浏览器标准蓝牙服务标识（且已确认不是 USB 有线串口）。\n\n" +
-          "请确认该 COM 口在 Windows“蓝牙设置 → 更多蓝牙选项 → COM 端口”中对应目标终端的【传出 (Outgoing)】端口，是否发送只读 CTRL2 握手帧？"
+          `所选端口未携带浏览器标准蓝牙服务标识（且已确认不是 USB 有线串口）。\n\n` +
+          (hint ? `本机检测到的蓝牙传出端口：${hint}\n\n` : "") +
+          `请确认该 COM 口对应目标终端的【传出 (Outgoing)】端口，是否发送只读 CTRL2 握手帧？`
         )
       });
     }, "btSppMessage"));

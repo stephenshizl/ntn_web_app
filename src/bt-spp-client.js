@@ -11,7 +11,7 @@ import {
 } from "./ctrl2-codec.js";
 
 export const STANDARD_SPP_UUID = "00001101-0000-1000-8000-00805f9b34fb";
-export const SPP_HANDSHAKE_TIMEOUT_MS = 3000;
+export const SPP_HANDSHAKE_TIMEOUT_MS = 8000;
 export const SPP_LOCAL_TIMEOUT_MS = 7000;
 export const SPP_NTN_TIMEOUT_MS = 65000;
 export const NTN_FRAGMENT_CHAR_CAP = 8192;
@@ -313,26 +313,43 @@ export class BtSppClient extends EventTarget {
     };
 
     try {
-      const openPromise = port.open({
-        baudRate: 115200,
-        dataBits: 8,
-        stopBits: 1,
-        parity: "none",
-        flowControl: "none",
-        bufferSize: 4096
-      });
-      // If port.open resolves late after timeout/cancel/new-epoch, close the orphan port immediately with 0 writes.
-      openPromise.then(
-        () => {
-          openCompleted = true;
-          if (myEpoch !== this.epoch || !this.handshaking && !this.connected || this.port !== port) {
-            try { void port.close(); } catch { /* ignore */ }
-          }
-        },
-        () => {}
-      );
+      const attemptOpen = async () => {
+        const openPromise = port.open({
+          baudRate: 115200,
+          dataBits: 8,
+          stopBits: 1,
+          parity: "none",
+          flowControl: "none",
+          bufferSize: 4096
+        });
+        // If port.open resolves late after timeout/cancel/new-epoch, close the orphan port immediately with 0 writes.
+        openPromise.then(
+          () => {
+            openCompleted = true;
+            if (myEpoch !== this.epoch || (!this.handshaking && !this.connected) || this.port !== port) {
+              try { void port.close(); } catch { /* ignore */ }
+            }
+          },
+          () => {}
+        );
+        await raceWithHandshakeGuard(openPromise);
+      };
 
-      await raceWithHandshakeGuard(openPromise);
+      try {
+        await attemptOpen();
+      } catch (openErr) {
+        const isTransientOpenErr =
+          (openErr?.name === "NetworkError" || /Failed to open serial port/i.test(String(openErr?.message ?? ""))) &&
+          openErr?.code !== "HANDSHAKE_TIMEOUT" &&
+          openErr?.code !== "HANDSHAKE_CANCELLED" &&
+          myEpoch === this.epoch &&
+          !this.closing &&
+          (deadlineMs - Date.now()) > 1200;
+        if (!isTransientOpenErr) throw openErr;
+        await raceWithHandshakeGuard(new Promise(resolve => setTimeout(resolve, 400)));
+        if (myEpoch !== this.epoch || this.closing) throw openErr;
+        await attemptOpen();
+      }
       if (myEpoch !== this.epoch) {
         throw makeHandshakeError("连接会话已被新操作替代。", "EPOCH_SUPERSEDED", "port_open");
       }

@@ -49,6 +49,38 @@ function runHostBtScan(durationMs = 2000) {
   return inFlightBtScan;
 }
 
+function runHostBtSppPorts() {
+  if (process.platform !== "win32") {
+    return Promise.resolve({ supported: false, platform: process.platform, ports: [] });
+  }
+  const psScript = [
+    "$btMap = @{}",
+    "Get-PnpDevice -Class Bluetooth -Status OK -ErrorAction SilentlyContinue | ForEach-Object { if ($_.InstanceId -match 'DEV_([0-9A-Fa-f]{12})') { $btMap[$matches[1].ToUpper()] = $_.FriendlyName } }",
+    "$ports = @()",
+    "Get-PnpDevice -Class Ports -Status OK -ErrorAction SilentlyContinue | ForEach-Object { if ($_.InstanceId -match '00001101-0000-1000-8000-00805F9B34FB' -and $_.FriendlyName -match '\\((COM\\d+)\\)') { $com = $matches[1].ToUpper(); $macRaw = ''; $dir = 'incoming'; if ($_.InstanceId -match '&([0-9A-Fa-f]{12})_C\\d+' -and $matches[1] -ne '000000000000') { $macRaw = $matches[1].ToUpper(); $dir = 'outgoing' }; $macFmt = if ($macRaw) { $macRaw -replace '(.{2})(?=.)','$1:' } else { '' }; $name = if ($macRaw -and $btMap.ContainsKey($macRaw)) { $btMap[$macRaw] } else { '' }; $ports += [PSCustomObject]@{ com = $com; direction = $dir; mac = $macFmt; name = $name } } }",
+    "[PSCustomObject]@{ supported = $true; platform = 'win32'; ports = @($ports) } | ConvertTo-Json -Compress -Depth 4"
+  ].join("; ");
+  return new Promise(resolvePorts => {
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", psScript],
+      { cwd: root, timeout: 9000, windowsHide: true },
+      (err, stdout) => {
+        if (err && !stdout?.trim()) {
+          resolvePorts({ supported: false, platform: process.platform, error: String(err.message || err), ports: [] });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(String(stdout || "").trim());
+          resolvePorts({ supported: true, platform: process.platform, ports: Array.isArray(parsed?.ports) ? parsed.ports : [] });
+        } catch (parseErr) {
+          resolvePorts({ supported: false, platform: process.platform, error: String(parseErr.message || parseErr), ports: [] });
+        }
+      }
+    );
+  });
+}
+
 createServer(async (request, response) => {
   let reqUrl;
   let pathname;
@@ -60,6 +92,15 @@ createServer(async (request, response) => {
     return;
   }
   if (stationGate && await stationGate.handleRequest(request, response, pathname)) {
+    return;
+  }
+  if (pathname === "/api/bt/spp-ports" && request.method === "GET") {
+    const result = await runHostBtSppPorts();
+    response.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store"
+    });
+    response.end(JSON.stringify(result));
     return;
   }
   if (pathname === "/api/bt/scan" && request.method === "GET") {
