@@ -1,7 +1,7 @@
 import { SerialClient } from "./serial-client.js";
 import { FACTORY_BUILD, loadFactoryModule } from "./build-profile.js";
 import { initBluetoothPage } from "./bt-page.js";
-import { getUiLanguage, initI18n, setUiLanguage, t } from "./i18n.js";
+import { getUiLanguage, initI18n, onUiLanguageChange, setUiLanguage, t } from "./i18n.js";
 import { initUserGuide } from "./user-guide.js";
 import { inspectMcuPackage, OtaInput, sendMcuPackage } from "./mcu-ota.js";
 import { NTN_STATE, openNtnUpgradeSession, prepareNtnPackage, queryNtnCapability } from "./ntn-upgrade.js";
@@ -41,19 +41,67 @@ let otaReopening = false;
 let extensionExclusive = false;
 let wiredViewVisible = true;
 let btPageController = null;
+let btBaudCoordLock = null;
+let knownDeviceBaud = null;
+let wiredIdentitySessionId = 0;
+let lastConnectionNotice = { zh: "", rawSuffix: "", kind: "info" };
+let lastBadgeState = { text: "串口未连接", kind: "" };
+const SUPPORTED_RS232_BAUDS = new Set([9600, 19200, 38400, 57600, 115200]);
 const wiredBtContext = {
   connected: false,
+  sessionId: 0,
   portLabel: "",
   baudRate: 0,
   appliedName: "",
   desiredName: "",
   btState: "",
   mac: "",
+  mcuUid: "",
   terminalSn: "",
   modemSn: "",
   imei: "",
   updatedAt: ""
 };
+
+function normalizeIdToken(value, { hex = false } = {}) {
+  const s = String(value ?? "").trim();
+  if (!s || s === "—" || s === "-" || /^unknown$/i.test(s)) return "";
+  if (hex) {
+    const clean = s.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+    if (!clean || /^0+$/.test(clean)) return "";
+    return clean;
+  }
+  return s;
+}
+
+function compareTerminalIdentity(wiredIdent, btIdent) {
+  if (!wiredIdent || !btIdent || !(Number(wiredIdent.sessionId) > 0) || !(Number(btIdent.sessionEpoch) > 0)) {
+    return { relation: "unknown", reason: "session_unbound", matchedFields: [], mismatchedFields: [] };
+  }
+  const fields = [
+    ["mcuUid", true],
+    ["mac", true],
+    ["imei", false],
+    ["terminalSn", false],
+    ["modemSn", false]
+  ];
+  const matchedFields = [];
+  const mismatchedFields = [];
+  for (const [key, isHex] of fields) {
+    const w = normalizeIdToken(wiredIdent[key], { hex: isHex });
+    const b = normalizeIdToken(btIdent[key], { hex: isHex });
+    if (!w || !b) continue;
+    if (w === b) matchedFields.push(key);
+    else mismatchedFields.push(key);
+  }
+  if (mismatchedFields.length > 0) {
+    return { relation: "different", reason: "field_mismatch", matchedFields, mismatchedFields };
+  }
+  if (matchedFields.length > 0) {
+    return { relation: "same", reason: "verified_match", matchedFields, mismatchedFields };
+  }
+  return { relation: "unknown", reason: "no_shared_identity", matchedFields, mismatchedFields };
+}
 
 function pushWiredBtContext() {
   btPageController?.setWiredSerialContext?.({ ...wiredBtContext });
@@ -65,6 +113,7 @@ function clearWiredBtIdentity() {
     desiredName: "",
     btState: "",
     mac: "",
+    mcuUid: "",
     terminalSn: "",
     modemSn: "",
     imei: "",
@@ -74,24 +123,60 @@ function clearWiredBtIdentity() {
 }
 
 function resetWiredBtContext() {
-  Object.assign(wiredBtContext, { connected: false, portLabel: "", baudRate: 0 });
+  Object.assign(wiredBtContext, { connected: false, sessionId: 0, portLabel: "", baudRate: 0 });
   clearWiredBtIdentity();
 }
 
 function setBadge(element, text, kind = "") {
+  if (element === byId("connectionBadge")) {
+    lastBadgeState = { text, kind };
+  }
   element.textContent = t(text);
   element.className = `badge ${kind ? `badge-${kind}` : ""}`.trim();
 }
 
-function setConnectionMessage(message, kind = "info") {
+function setConnectionMessage(message, kind = "info", rawSuffix = "") {
+  lastConnectionNotice = { zh: message, rawSuffix, kind };
   const target = byId("connectionMessage");
-  target.textContent = t(message);
+  const translated = t(message);
+  target.textContent = rawSuffix ? `${translated} ${rawSuffix}` : translated;
   target.className = `connection-message ${kind}`;
+}
+
+function rerenderWiredConnectionUiForLanguage() {
+  if (lastBadgeState.text) {
+    const badge = byId("connectionBadge");
+    if (badge) {
+      badge.textContent = t(lastBadgeState.text);
+      badge.className = `badge ${lastBadgeState.kind ? `badge-${lastBadgeState.kind}` : ""}`.trim();
+    }
+  }
+  if (lastConnectionNotice.zh) {
+    const target = byId("connectionMessage");
+    if (target) {
+      const translated = t(lastConnectionNotice.zh);
+      target.textContent = lastConnectionNotice.rawSuffix
+        ? `${translated} ${lastConnectionNotice.rawSuffix}`
+        : translated;
+      target.className = `connection-message ${lastConnectionNotice.kind}`;
+    }
+  }
+  const disconnectBtn = byId("disconnectButton");
+  if (disconnectBtn) {
+    disconnectBtn.textContent = t(client.state === "cleanup_failed" ? "重试释放串口" : "断开");
+  }
 }
 
 function restoreConnectedMessage() {
   if (!client.connected) return;
-  setConnectionMessage(t(`串口已连接，当前参数：${client.baudRate}、8N1、无流控。`), "ok");
+  if (knownDeviceBaud && client.baudRate && knownDeviceBaud !== client.baudRate) {
+    setConnectionMessage(
+      `串口已连接，但波特率可能不一致（电脑 ${client.baudRate} / 设备 ${knownDeviceBaud}）。`,
+      "warn"
+    );
+    return;
+  }
+  setConnectionMessage(`串口已连接，当前参数：${client.baudRate}、8N1、无流控。`, "ok");
 }
 
 function showTransientActionError(error) {
@@ -104,19 +189,93 @@ function showTransientActionError(error) {
   }, 4000);
 }
 
-function serialErrorMessage(error) {
-  const name = error?.name ?? "";
-  const message = String(error?.message ?? error ?? "未知错误");
+function buildSerialDiagSuffix(error, { stage, pcBaud, deviceBaud } = {}) {
+  const effStage = stage || error?.stage || "";
+  const name = String(error?.rawName ?? error?.name ?? "Error");
+  const message = String(error?.rawMessage ?? error?.message ?? error ?? "未知错误");
+  const sid = error?.sessionId ?? client.sessionId ?? 0;
+  const baud = pcBaud || error?.baudRate || client.baudRate || Number(byId("baudSelect")?.value) || 0;
+  const devBaud = deviceBaud ?? knownDeviceBaud;
+  const parts = [];
+  if (effStage) parts.push(`stage=${effStage}`);
+  parts.push(`${name}: ${message}`);
+  if (sid) parts.push(`session=#${sid}`);
+  if (baud) parts.push(`PC=${baud}`);
+  if (devBaud) parts.push(`Device=${devBaud}`);
+  return `[${parts.join(" | ")}]`;
+}
+
+function serialErrorParts(error, { stage, pcBaud, deviceBaud } = {}) {
+  const name = String(error?.rawName ?? error?.name ?? "");
+  const message = String(error?.rawMessage ?? error?.message ?? error ?? "未知错误");
+  const effStage = stage || error?.stage || "open";
+  const rawSuffix = buildSerialDiagSuffix(error, { stage: effStage, pcBaud, deviceBaud });
   if (name === "NotFoundError") {
-    return "未选择串口，或浏览器没有发现可选端口。请确认 USB 转 RS232 已在设备管理器中显示为 COM 口。";
+    return {
+      zh: "未选择串口，或浏览器没有发现可选端口。请确认 USB 转 RS232 已在设备管理器中显示为 COM 口。",
+      rawSuffix
+    };
   }
   if (name === "SecurityError") {
-    return "浏览器阻止了串口权限。请用 Chrome/Edge 桌面版，并通过 http://127.0.0.1:18787 打开本页面。";
+    return {
+      zh: "浏览器阻止了串口权限。请用 Chrome/Edge 桌面版，并通过本地安全地址打开本页面。",
+      rawSuffix
+    };
+  }
+  if (name === "FramingError" || name === "BreakError" || name === "ParityError") {
+    return {
+      zh: "串口接收异常（帧/校验/Break 错误），请检查波特率与线路；正在关闭并释放当前会话以便重连。",
+      rawSuffix
+    };
+  }
+  if (name === "BufferOverrunError") {
+    return {
+      zh: "串口接收缓冲区溢出，正在关闭并释放当前会话以便重连。",
+      rawSuffix
+    };
+  }
+  if (name === "InvalidStateError") {
+    return {
+      zh: "串口状态冲突（端口仍处于打开状态），请先完成释放后再重新连接。",
+      rawSuffix
+    };
+  }
+  if (name === "TimeoutError" && effStage === "close") {
+    return {
+      zh: "串口关闭超时，底层端口可能仍未释放。请点击“重试释放串口”；若仍失败请关闭占用标签页并检查驱动。",
+      rawSuffix
+    };
+  }
+  if (effStage === "close") {
+    return {
+      zh: "串口释放失败，底层句柄可能仍未关闭。请点击“重试释放串口”；若仍失败请关闭占用标签页并检查驱动。",
+      rawSuffix
+    };
+  }
+  if (name === "NetworkError" && effStage === "read") {
+    return {
+      zh: "串口读取异常中断（驱动、线路或参数异常），正在释放当前会话以便重连。",
+      rawSuffix
+    };
+  }
+  if (name === "NetworkError" && effStage === "write") {
+    return {
+      zh: "串口发送异常中断，请检查连接、线路和波特率设置。",
+      rawSuffix
+    };
   }
   if (name === "NetworkError" || /open serial port|无法打开/i.test(message)) {
-    return "串口无法打开，通常是被 VS Code 串口监视器、串口助手等程序占用。请关闭占用程序后重试。";
+    return {
+      zh: "串口无法打开，可能涉及端口占用、驱动异常或设备状态异常。请确认已释放且无其他程序/标签页占用后重试。",
+      rawSuffix
+    };
   }
-  return `串口操作失败：${message}`;
+  return { zh: `串口操作失败：${message}`, rawSuffix: effStage ? rawSuffix : "" };
+}
+
+function serialErrorMessage(error, opts = {}) {
+  const { zh, rawSuffix } = serialErrorParts(error, opts);
+  return rawSuffix ? `${t(zh)} ${rawSuffix}` : t(zh);
 }
 
 function appendLog(direction, bytes, note = "") {
@@ -146,16 +305,22 @@ function appendSystem(message) {
 }
 
 function setControls(connected) {
-  byId("connectButton").disabled = connected || !SerialClient.isSupported();
-  byId("disconnectButton").disabled = !connected;
-  byId("connectAuthorizedButton").disabled = connected || !SerialClient.isSupported();
+  const cleanupFailed = client.state === "cleanup_failed";
+  const closing = client.state === "closing";
+  const opening = client.state === "opening";
+  const coordLocked = Boolean(btBaudCoordLock);
+  const lingering = Boolean(client.hasLingeringResource?.());
+  byId("connectButton").disabled = connected || opening || closing || coordLocked || !SerialClient.isSupported();
+  byId("disconnectButton").disabled = (!connected && !cleanupFailed && !lingering) || closing || coordLocked;
+  byId("disconnectButton").textContent = t(cleanupFailed ? "重试释放串口" : "断开");
+  byId("connectAuthorizedButton").disabled = connected || opening || closing || coordLocked || !SerialClient.isSupported();
   document.querySelectorAll("[data-at], form button, #sendTextButton, #sendHexButton, #enterMaintenanceButton, #exitMaintenanceButton, #changeBaudButton, #networkQueryButton, #simQueryButton")
-    .forEach(button => { button.disabled = !connected || Boolean(otaInput); });
-  byId("mcuOtaStart").disabled = !connected || Boolean(otaInput);
-  byId("mcuOtaRecovery").disabled = !connected || Boolean(otaInput);
+    .forEach(button => { button.disabled = !connected || Boolean(otaInput) || coordLocked; });
+  byId("mcuOtaStart").disabled = !connected || Boolean(otaInput) || coordLocked;
+  byId("mcuOtaRecovery").disabled = !connected || Boolean(otaInput) || coordLocked;
   byId("mcuOtaCancel").disabled = !otaCanCancel;
   for (const id of ["ntnUpgradeProbe", "ntnUpgradeStart", "ntnUpgradeRecover"]) {
-    byId(id).disabled = !connected || Boolean(otaInput);
+    byId(id).disabled = !connected || Boolean(otaInput) || coordLocked;
   }
 }
 
@@ -393,6 +558,7 @@ function showBootDiagnostic(line) {
 }
 
 function updateWiredBtIdentity(btName) {
+  wiredBtContext.sessionId = client.sessionId || wiredIdentitySessionId || (client.connected ? 1 : 0);
   wiredBtContext.appliedName = String(btName.applied ?? "").trim();
   wiredBtContext.desiredName = String(btName.desired ?? "").trim();
   wiredBtContext.btState = String(btName.state ?? "").trim();
@@ -424,15 +590,23 @@ function processLine(rawLine) {
   const identity=extractJsonResponse(line,"+MCUBTIDENT");
   if (identity) {
     byId("btNameIdentity").textContent=`Terminal SN: ${identity.terminal_sn}\nModem SN: ${identity.modem_sn}\nIMEI: ${identity.imei}`;
+    wiredBtContext.sessionId = client.sessionId || wiredIdentitySessionId || (client.connected ? 1 : 0);
     wiredBtContext.terminalSn = String(identity.terminal_sn ?? "").trim();
     wiredBtContext.modemSn = String(identity.modem_sn ?? "").trim();
     wiredBtContext.imei = String(identity.imei ?? "").trim();
+    if (identity.mcu_uid) wiredBtContext.mcuUid = String(identity.mcu_uid).trim();
+    if (identity.mac) wiredBtContext.mac = String(identity.mac).trim();
     wiredBtContext.updatedAt = new Date().toISOString();
     pushWiredBtContext();
   }
   const pending = extractJsonResponse(line, "+MCUPENDING");
   const applied = extractJsonResponse(line, "+MCUAPPLY");
   const baud = extractJsonResponse(line, "+MCURS232");
+  if (Number.isInteger(baud?.effective_baud) && SUPPORTED_RS232_BAUDS.has(baud.effective_baud)) {
+    knownDeviceBaud = baud.effective_baud;
+  } else if (applied?.state === "APPLIED" && Number.isInteger(applied.baud) && SUPPORTED_RS232_BAUDS.has(applied.baud)) {
+    knownDeviceBaud = applied.baud;
+  }
   if (applied?.state === "APPLIED" && typeof applied.persisted === "boolean") {
     const status = byId("configWriteStatus");
     status.hidden = false;
@@ -491,33 +665,41 @@ function consumeText(bytes) {
   lines.forEach(processLine);
 }
 
-function guardNoBluetoothConflict(actionName = "有线串口操作") {
-  if (btPageController?.isBusy?.()) {
+function guardNoBluetoothConflict(actionName = "有线串口操作", { coordTxId = null } = {}) {
+  if (btBaudCoordLock && btBaudCoordLock.txId !== coordTxId) {
+    throw new Error(`蓝牙正在协调修改当前终端 RS232 波特率，已暂停${actionName}，请等待改速完成`);
+  }
+  if (!coordTxId && btPageController?.isBusy?.()) {
     throw new Error(`蓝牙无线控制台当前有未完成事务（握手/固件升级/Loader等待/待回读或业务指令），为避免同终端冲突，请等待其完成或退出后再执行${actionName}`);
   }
 }
 
-async function sendBytes(bytes, note = "") {
+async function sendBytes(bytes, note = "", options = {}) {
   if (otaInput) throw new Error("固件升级正在使用串口");
-  guardNoBluetoothConflict("有线串口指令发送");
+  guardNoBluetoothConflict("有线串口指令发送", options);
   commandInFlight = true;
   try { await client.write(bytes); }
   catch (error) { commandInFlight = false; throw error; }
   appendLog("TX", bytes, note);
 }
 
-async function sendAt(command) {
+async function sendAt(command, options = {}) {
   lastRequestIsName=/^AT\+MCUBT/.test(command);
-  await sendBytes(buildAtBytes(command), "AT");
+  await sendBytes(buildAtBytes(command), "AT", options);
 }
 
 async function runAction(action, options = {}) {
   try {
     await action();
   } catch (error) {
-    appendSystem(`错误：${error.message ?? error}`);
-    if (options.connection) setConnectionMessage(serialErrorMessage(error), "error");
-    else showTransientActionError(error);
+    const diag = buildSerialDiagSuffix(error, { stage: options.stage });
+    appendSystem(`错误：${error.message ?? error}${options.connection ? ` ${diag}` : ""}`);
+    if (options.connection) {
+      const { zh, rawSuffix } = serialErrorParts(error, { stage: options.stage });
+      setConnectionMessage(zh, "error", rawSuffix);
+    } else {
+      showTransientActionError(error);
+    }
   }
 }
 
@@ -531,13 +713,45 @@ client.addEventListener("rx", event => {
   consumeText(event.detail);
 });
 client.addEventListener("error", event => {
-  appendSystem(`串口异常：${event.detail.message ?? event.detail}`);
-  setConnectionMessage(serialErrorMessage(event.detail), "error");
+  const err = event.detail;
+  const diag = buildSerialDiagSuffix(err);
+  appendSystem(`串口异常：${err?.message ?? err} ${diag}`);
+  const { zh, rawSuffix } = serialErrorParts(err);
+  setConnectionMessage(zh, "error", rawSuffix);
 });
 client.addEventListener("state", event => {
   const state = event.detail;
+  const lifecycle = state.state ?? (state.connected ? "connected" : "disconnected");
   setControls(Boolean(state.connected));
+  if (lifecycle === "opening") {
+    setBadge(byId("connectionBadge"), "正在打开串口", "warn");
+    return;
+  }
+  if (lifecycle === "closing") {
+    setBadge(byId("connectionBadge"), "正在释放串口", "warn");
+    if (!btBaudCoordLock && state.unexpected) {
+      const { zh, rawSuffix } = state.error
+        ? serialErrorParts(state.error)
+        : { zh: "串口读取异常中断，正在释放当前会话以便重连。", rawSuffix: "" };
+      setConnectionMessage(zh, "error", rawSuffix);
+    }
+    return;
+  }
+  if (lifecycle === "cleanup_failed" || state.cleanupFailed) {
+    resetWiredBtContext();
+    commandInFlight = false;
+    stopBtNamePoll();
+    stopNetworkRefresh();
+    clearPendingBaud();
+    clearPendingMaintenance();
+    setBadge(byId("connectionBadge"), "释放失败", "error");
+    const { zh, rawSuffix } = serialErrorParts(state.error ?? new Error("端口释放失败"), { stage: "close" });
+    appendSystem(`串口释放失败：${rawSuffix}`);
+    setConnectionMessage(zh, "error", rawSuffix);
+    return;
+  }
   if (state.connected) {
+    wiredIdentitySessionId = state.sessionId || (wiredIdentitySessionId + 1);
     const usb = state.info ?? {};
     const identity = usb.usbVendorId
       ? `VID:${usb.usbVendorId.toString(16).padStart(4, "0")} PID:${(usb.usbProductId ?? 0).toString(16).padStart(4, "0")}`.toUpperCase()
@@ -545,15 +759,24 @@ client.addEventListener("state", event => {
     setBadge(byId("connectionBadge"), `${state.baudRate} · 已连接`, "ok");
     byId("portInfo").textContent = identity;
     appendSystem(`串口已连接：${state.baudRate} 8N1`);
-    setConnectionMessage(`已连接 ${identity}，当前串口参数：${state.baudRate}、8N1、无流控。`, "ok");
+    if (knownDeviceBaud && Number(state.baudRate) && knownDeviceBaud !== Number(state.baudRate)) {
+      setConnectionMessage(
+        `串口已连接，但波特率可能不一致（电脑 ${state.baudRate} / 设备 ${knownDeviceBaud}）。`,
+        "warn"
+      );
+    } else {
+      setConnectionMessage(`已连接 ${identity}，当前串口参数：${state.baudRate}、8N1、无流控。`, "ok");
+    }
     Object.assign(wiredBtContext, {
       connected: true,
+      sessionId: wiredIdentitySessionId,
       portLabel: identity,
       baudRate: Number(state.baudRate) || 0,
       appliedName: "",
       desiredName: "",
       btState: "",
       mac: "",
+      mcuUid: "",
       terminalSn: "",
       modemSn: "",
       imei: "",
@@ -576,14 +799,27 @@ client.addEventListener("state", event => {
     readableLog.endReceive();
     setBadge(byId("maintenanceBadge"), "维护状态未知");
     setBadge(byId("connectionBadge"), "串口未连接");
+    if (btBaudCoordLock) {
+      if (!otaReopening) otaInput?.close();
+      return;
+    }
+    if (state.openFailed) {
+      return;
+    }
     if (!state.unexpected) {
       if (!otaReopening) otaInput?.close();
       setConnectionMessage("串口已断开，可重新连接已授权串口。", "info");
     }
     if (state.unexpected) {
       otaInput?.close();
-      appendSystem("串口意外断开，请检查拔插状态");
-      setConnectionMessage("串口意外断开，请检查 USB 连接和 USB 转 RS232 设备。", "error");
+      if (state.error) {
+        const { zh, rawSuffix } = serialErrorParts(state.error);
+        appendSystem(`串口异常已释放：${rawSuffix}`);
+        setConnectionMessage(zh, "error", rawSuffix);
+      } else {
+        appendSystem("串口意外断开并已释放，请检查连接后重试");
+        setConnectionMessage("串口意外断开，已释放端口；请检查 USB 连接和波特率后重新连接。", "error");
+      }
     }
   }
 });
@@ -989,7 +1225,7 @@ function init() {
     }
     byId("networkAutoRefresh").checked = true;
     networkRefreshTimer = setInterval(() => {
-      if (!wiredViewVisible || !client.connected || document.hidden || effectiveMode !== 0 || commandInFlight || pendingQuery || pendingMaintenance || pendingBaud || baudSwitching || btNamePoll) return;
+      if (!wiredViewVisible || !client.connected || document.hidden || effectiveMode !== 0 || commandInFlight || pendingQuery || pendingMaintenance || pendingBaud || baudSwitching || btNamePoll || btBaudCoordLock) return;
       void runAction(() => queryModemStatus(false));
     }, 5000);
     if (!pendingQuery) void runAction(() => queryModemStatus(false));
@@ -1008,7 +1244,13 @@ function init() {
     await client.connectAuthorized(baud);
     localStorage.setItem("ntn.pc.baud", String(baud));
   }, { connection: true }));
-  byId("disconnectButton").addEventListener("click", () => runAction(() => client.disconnect()));
+  byId("disconnectButton").addEventListener("click", () => runAction(async () => {
+    if (client.state === "cleanup_failed" && typeof client.retryCleanup === "function") {
+      await client.retryCleanup();
+    } else {
+      await client.disconnect();
+    }
+  }, { connection: true, stage: "close" }));
   byId("refreshPortsButton").addEventListener("click", () => runAction(async () => {
     if (!SerialClient.isSupported()) throw new Error("浏览器不支持Web Serial");
     const ports = await navigator.serial.getPorts();
@@ -1126,16 +1368,220 @@ function init() {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
   navigator.serial?.addEventListener("disconnect", event => {
-    if (event.port === client.port) void client.disconnect();
+    if (event.port === client.port) void client.disconnect().catch(() => {});
   });
+  if (typeof onUiLanguageChange === "function") {
+    onUiLanguageChange(() => rerenderWiredConnectionUiForLanguage());
+  }
+
+  async function verifyWiredRs232Baud(expectedBaud, coordTxId, timeoutMs = 4000) {
+    if (!client.connected) return { ok: false, reason: "not_connected", data: null };
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = result => {
+        if (settled) return;
+        settled = true;
+        resolve(result);
+      };
+      const timer = setTimeout(() => {
+        if (pendingQuery?.command === "AT+MCURS232?") resetQuery("有线改速回读超时");
+        finish({ ok: false, reason: "timeout", data: null });
+      }, timeoutMs);
+      const onComplete = data => {
+        clearTimeout(timer);
+        if (data && Number.isInteger(data.effective_baud) && data.effective_baud === expectedBaud) {
+          finish({ ok: true, reason: "verified", data });
+        } else {
+          finish({ ok: false, reason: "mismatch_or_error", data });
+        }
+      };
+      if (pendingQuery) {
+        clearTimeout(timer);
+        finish({ ok: false, reason: "query_busy", data: null });
+        return;
+      }
+      pendingQuery = { command: "AT+MCURS232?", prefix: "+MCURS232", matched: false, lines: [], onComplete };
+      sendAt("AT+MCURS232?", { coordTxId }).catch(err => {
+        clearTimeout(timer);
+        if (pendingQuery?.command === "AT+MCURS232?") resetQuery("查询发送失败");
+        finish({ ok: false, reason: String(err?.message ?? err), data: null });
+      });
+    });
+  }
+
+  const wiredBaudCoordinator = {
+    getState: () => ({
+      connected: Boolean(client.connected),
+      state: client.state ?? (client.connected ? "connected" : "disconnected"),
+      sessionId: client.sessionId ?? wiredIdentitySessionId,
+      baudRate: Number(client.baudRate) || 0,
+      hasLingeringResource: Boolean(client.hasLingeringResource?.()),
+      busy: Boolean(
+        extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight || btBaudCoordLock
+      ),
+      identity: { ...wiredBtContext }
+    }),
+    beginBluetoothBaudTx: async ({ txId, targetBaud, btIdentity }) => {
+      if (!Number.isInteger(targetBaud) || !SUPPORTED_RS232_BAUDS.has(targetBaud)) {
+        throw new Error(`不支持的目标波特率：${targetBaud}`);
+      }
+      if (btBaudCoordLock) {
+        throw new Error("已有蓝牙改速协调事务正在进行中");
+      }
+      if (extensionExclusive || otaInput || pendingBaud || baudSwitching || pendingMaintenance || pendingQuery || commandInFlight) {
+        throw new Error("当前有线串口正在执行升级、维护或查询任务，请等待完成后再通过蓝牙修改波特率");
+      }
+      const lingering = Boolean(client.hasLingeringResource?.());
+      if (!client.connected && !lingering) {
+        return { mode: "no_wired" };
+      }
+      if (!client.connected && lingering) {
+        throw new Error("有线串口存在未释放资源，请先在【有线串口配置台】完成释放后再通过蓝牙修改波特率");
+      }
+      const identityCheck = compareTerminalIdentity(wiredBtContext, btIdentity);
+      if (identityCheck.relation === "different") {
+        return { mode: "different_terminal", identityCheck };
+      }
+      if (identityCheck.relation !== "same") {
+        throw new Error("有线串口已连接但尚未核验与当前蓝牙终端为同一设备，请先断开有线串口（或读取有线设备身份核验同板）后再通过蓝牙修改波特率");
+      }
+      const oldPort = client.port;
+      const oldBaud = Number(client.baudRate) || 0;
+      const oldSessionId = client.sessionId || wiredIdentitySessionId;
+      btBaudCoordLock = {
+        txId,
+        targetBaud,
+        oldBaud,
+        oldPort,
+        oldSessionId,
+        phase: "releasing"
+      };
+      stopNetworkRefresh();
+      stopBtNamePoll();
+      setControls(false);
+      appendSystem(`蓝牙同板改速事务 #${txId}：正在安全释放有线串口（原 ${oldBaud} bps -> 目标 ${targetBaud} bps）`);
+      setConnectionMessage("蓝牙正在为当前同一终端修改 RS232 波特率，正在释放有线串口…", "info");
+      try {
+        await client.disconnect(false);
+        if (client.hasLingeringResource?.() || client.state === "cleanup_failed") {
+          throw new Error("有线串口未能确认释放完成");
+        }
+      } catch (error) {
+        btBaudCoordLock = null;
+        setControls(Boolean(client.connected));
+        throw new Error(`有线串口释放失败，已阻止蓝牙下发改速：${error?.message ?? error}`);
+      }
+      btBaudCoordLock.phase = "bt_writing";
+      setControls(false);
+      setConnectionMessage("有线串口已安全释放，正在通过蓝牙写入并回读新 RS232 波特率…", "info");
+      return { mode: "coordinated", txId, oldBaud, oldSessionId, identityCheck };
+    },
+    completeBluetoothBaudTx: async ({
+      txId,
+      targetBaud,
+      confirmedEffectiveBaud = null,
+      persisted = null,
+      readbackOk = false,
+      bluetoothDisconnected = false,
+      cancelled = false
+    }) => {
+      const lock = btBaudCoordLock;
+      if (!lock || lock.txId !== txId) {
+        return { stale: true, wiredReopened: false, wiredVerified: false };
+      }
+      try {
+        const validEffective = Number.isInteger(confirmedEffectiveBaud) && SUPPORTED_RS232_BAUDS.has(confirmedEffectiveBaud)
+          ? confirmedEffectiveBaud
+          : null;
+        if (cancelled || bluetoothDisconnected || !readbackOk || validEffective === null) {
+          knownDeviceBaud = null;
+          appendSystem(`蓝牙改速事务 #${txId} 未确认设备生效波特率，有线串口保持断开（禁止按旧速率盲发）`);
+          setConnectionMessage("蓝牙改速未确认设备当前波特率，有线串口已保持断开；请核对设备实际速率后手动重连。", "warn");
+          return { wiredReopened: false, wiredVerified: false, deviceBaudKnown: false };
+        }
+        knownDeviceBaud = validEffective;
+        byId("baudSelect").value = String(validEffective);
+        if (!lock.oldPort) {
+          setConnectionMessage(`设备 RS232 已生效为 ${validEffective} bps，有线端口引用缺失，请手动选择端口重连。`, "warn");
+          return { wiredReopened: false, wiredVerified: false, deviceBaudKnown: true, deviceBaud: validEffective };
+        }
+        lock.phase = "reopening";
+        try {
+          await client.open(lock.oldPort, validEffective);
+        } catch (openErr) {
+          const diag = buildSerialDiagSuffix(openErr, { stage: "reopen", pcBaud: validEffective, deviceBaud: validEffective });
+          appendSystem(`设备已生效 ${validEffective} bps，但有线串口自动重开失败：${diag}`);
+          setConnectionMessage(
+            `设备 RS232 已生效为 ${validEffective} bps，但有线串口自动重开失败，请确认端口后以 ${validEffective} bps 手动重连。`,
+            "error",
+            diag
+          );
+          return {
+            wiredReopened: false,
+            wiredVerified: false,
+            deviceBaudKnown: true,
+            deviceBaud: validEffective,
+            wiredError: String(openErr?.message ?? openErr)
+          };
+        }
+        lock.phase = "verifying";
+        const verify = await verifyWiredRs232Baud(validEffective, txId);
+        if (verify.ok) {
+          if (persisted === true) {
+            localStorage.setItem("ntn.pc.baud", String(validEffective));
+          }
+          const suffix = persisted === false
+            ? "（临时生效，未持久化至 Flash）"
+            : persisted === true
+              ? "（已保存至 Flash）"
+              : "（持久化状态未知）";
+          const mismatchNote = targetBaud && validEffective !== targetBaud
+            ? `（目标 ${targetBaud} / 实际 ${validEffective}）`
+            : "";
+          appendSystem(`有线串口已按 ${validEffective} bps 重开并通过 AT+MCURS232? 独立回读验证${suffix}${mismatchNote}`);
+          setConnectionMessage(`已自动按 ${validEffective} bps 重开有线串口并验证通过${suffix}${mismatchNote}。`, persisted === false || mismatchNote ? "warn" : "ok");
+          return {
+            wiredReopened: true,
+            wiredVerified: true,
+            deviceBaudKnown: true,
+            deviceBaud: validEffective
+          };
+        }
+        appendSystem(`有线串口已按 ${validEffective} bps 重开，但独立回读 AT+MCURS232? 未确认（${verify.reason}）`);
+        setConnectionMessage(`有线串口已按 ${validEffective} bps 重开，但独立回读 AT+MCURS232? 未确认，请手动查询核对。`, "warn");
+        return {
+          wiredReopened: true,
+          wiredVerified: false,
+          deviceBaudKnown: true,
+          deviceBaud: validEffective,
+          wiredError: verify.reason
+        };
+      } finally {
+        if (btBaudCoordLock?.txId === txId) {
+          btBaudCoordLock = null;
+        }
+        setControls(Boolean(client.connected));
+      }
+    },
+    abortBluetoothBaudTx: (txId, reason = "aborted") => {
+      if (btBaudCoordLock?.txId !== txId) return false;
+      btBaudCoordLock = null;
+      knownDeviceBaud = null;
+      appendSystem(`蓝牙改速协调事务 #${txId} 已中止（${reason}），有线串口保持断开`);
+      setControls(Boolean(client.connected));
+      return true;
+    }
+  };
+
   if (typeof initBluetoothPage === "function") {
     btPageController = initBluetoothPage({
       isWiredBusy: () => Boolean(
         extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight
       ),
+      wiredBaudCoordinator,
       queryWiredBtContext: async () => {
         if (!client.connected) throw new Error("当前未连接有线串口");
-        if (extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight) {
+        if (extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight || btBaudCoordLock) {
           throw new Error("当前有线串口正忙，请稍后读取");
         }
         stopBtNamePoll();

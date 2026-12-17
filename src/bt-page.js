@@ -380,6 +380,7 @@ export class BluetoothPageController {
     sppClient,
     bleOta,
     isWiredBusy = () => false,
+    wiredBaudCoordinator = null,
     queryWiredBtContext = null,
     onViewSwitch = () => {},
     confirmDialog,
@@ -388,6 +389,7 @@ export class BluetoothPageController {
     this.doc = doc;
     this.win = win;
     this.isWiredBusy = isWiredBusy;
+    this.wiredBaudCoordinator = wiredBaudCoordinator;
     this.queryWiredBtContext = queryWiredBtContext;
     this.onViewSwitch = onViewSwitch;
     this.confirmDialog = confirmDialog ?? (msg => (this.win?.confirm ? this.win.confirm(msg) : false));
@@ -2499,9 +2501,24 @@ export class BluetoothPageController {
     }
   }
 
+  getCurrentSppIdentityForCoord() {
+    const ident = this.lastIdentityData ?? this.spp.terminalIdentity ?? {};
+    return {
+      sessionEpoch: this.spp.isConnected() ? this.spp.epoch : 0,
+      mac: normalizeMac(this.currentSppMac || ident.mac || ""),
+      mcuUid: String(ident.mcu_uid ?? "").trim(),
+      imei: String(ident.imei ?? "").trim(),
+      terminalSn: String(ident.terminal_sn ?? "").trim(),
+      modemSn: String(ident.modem_sn ?? "").trim()
+    };
+  }
+
   async writeRs232Baud() {
     if (this.settingsBusy) throw new Error("终端设置读写正在进行中");
     const targetBaud = Number(this.byId("btBaudSelect")?.value ?? 115200);
+    if (!Number.isInteger(targetBaud) || ![9600, 19200, 38400, 57600, 115200].includes(targetBaud)) {
+      throw new Error(`不支持的目标波特率：${targetBaud}`);
+    }
     const sessionToken = this.sppSessionToken;
     const sessionEpoch = this.spp.epoch;
     const txId = ++this.settingsTxCounter;
@@ -2512,33 +2529,173 @@ export class BluetoothPageController {
     this.renderSettingsState();
     this.syncControls();
 
+    let coordinated = false;
+    let coordSettled = false;
+    const settleCoord = async payload => {
+      if (!coordinated || coordSettled) return null;
+      coordSettled = true;
+      return this.wiredBaudCoordinator?.completeBluetoothBaudTx?.({ txId, targetBaud, ...payload }) ?? null;
+    };
+
     try {
       if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
-      const reply = await this.spp.sendLocal(`AT+MCURS232=${targetBaud}`, { timeoutMs: 9000 });
-      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+      if (this.wiredBaudCoordinator?.beginBluetoothBaudTx) {
+        const coord = await this.wiredBaudCoordinator.beginBluetoothBaudTx({
+          txId,
+          targetBaud,
+          btIdentity: this.getCurrentSppIdentityForCoord()
+        });
+        coordinated = coord?.mode === "coordinated";
+        if (!this.isSppSessionValid(sessionToken, sessionEpoch)) {
+          if (coordinated) {
+            coordSettled = true;
+            this.wiredBaudCoordinator.abortBluetoothBaudTx?.(txId, "spp_session_invalid");
+          }
+          return null;
+        }
+      }
+
+      let reply;
+      let writeError = null;
+      try {
+        reply = await this.spp.sendLocal(`AT+MCURS232=${targetBaud}`, { timeoutMs: 9000 });
+      } catch (err) {
+        writeError = err;
+      }
+
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) {
+        await settleCoord({ readbackOk: false, cancelled: true, bluetoothDisconnected: !this.spp.isConnected() });
+        return null;
+      }
+
+      if (writeError) {
+        if (this.spp.isConnected()) {
+          // Write timed out or failed while SPP is still alive: read back actual effective_baud before deciding.
+          let recoveryRead = null;
+          try {
+            recoveryRead = await this.readAllTerminalSettings(
+              {},
+              { sessionToken, sessionEpoch, parentTxId: txId, isSaving: true }
+            );
+          } catch {
+            recoveryRead = null;
+          }
+          if (!this.isSppSessionValid(sessionToken, sessionEpoch)) {
+            await settleCoord({ readbackOk: false, cancelled: true, bluetoothDisconnected: !this.spp.isConnected() });
+            return null;
+          }
+          const actualBaud = recoveryRead?.rendered?.effectiveBaud ?? null;
+          const actualPersist = recoveryRead?.baudObj
+            ? (classifyPersistFlag(recoveryRead.baudObj) === "persisted" &&
+               recoveryRead.rendered.hasSavedBaud &&
+               recoveryRead.rendered.savedBaud === actualBaud
+              ? true
+              : classifyPersistFlag(recoveryRead.baudObj) === "volatile"
+                ? false
+                : null)
+            : null;
+          await settleCoord({
+            confirmedEffectiveBaud: actualBaud,
+            persisted: actualPersist,
+            readbackOk: Number.isInteger(actualBaud)
+          });
+        } else {
+          await settleCoord({ readbackOk: false, bluetoothDisconnected: true });
+        }
+        throw writeError;
+      }
 
       if (!hasCtrl2LocalOk(reply) && String(reply ?? "").includes("+MCUERROR:3")) {
         this.baudNoticeState = { kind: "flash_err" };
         this.renderBaudNotice();
       }
-      const writeCheck = verifyMcuLocalWriteReply(`AT+MCURS232=${targetBaud}`, reply);
+      let writeCheck;
+      try {
+        writeCheck = verifyMcuLocalWriteReply(`AT+MCURS232=${targetBaud}`, reply);
+      } catch (verifyErr) {
+        if (this.spp.isConnected() && this.isSppSessionValid(sessionToken, sessionEpoch)) {
+          let recoveryRead = null;
+          try {
+            recoveryRead = await this.readAllTerminalSettings(
+              {},
+              { sessionToken, sessionEpoch, parentTxId: txId, isSaving: true }
+            );
+          } catch {
+            recoveryRead = null;
+          }
+          const actualBaud = recoveryRead?.rendered?.effectiveBaud ?? null;
+          await settleCoord({
+            confirmedEffectiveBaud: actualBaud,
+            persisted: null,
+            readbackOk: Number.isInteger(actualBaud)
+          });
+        } else {
+          await settleCoord({ readbackOk: false, bluetoothDisconnected: !this.spp.isConnected() });
+        }
+        throw verifyErr;
+      }
 
-      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
-      const readResult = await this.readAllTerminalSettings(
-        { expectedEffectiveBaud: targetBaud },
-        { sessionToken, sessionEpoch, parentTxId: txId, isSaving: true }
-      );
-      if (!readResult || !this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) {
+        await settleCoord({ readbackOk: false, cancelled: true, bluetoothDisconnected: !this.spp.isConnected() });
+        return null;
+      }
+      const prevSettingsView = this.lastSettingsView;
+      let readResult;
+      try {
+        readResult = await this.readAllTerminalSettings(
+          { expectedEffectiveBaud: targetBaud },
+          { sessionToken, sessionEpoch, parentTxId: txId, isSaving: true }
+        );
+      } catch (readErr) {
+        const freshView = this.lastSettingsView !== prevSettingsView ? this.lastSettingsView : null;
+        const actualBaud = freshView?.rendered?.effectiveBaud ?? null;
+        const readbackValid = Number.isInteger(actualBaud) && this.isSppSessionValid(sessionToken, sessionEpoch);
+        const actualPersist = readbackValid && freshView?.snapshot?.baudObj
+          ? (classifyPersistFlag(freshView.snapshot.baudObj) === "persisted" &&
+             freshView.rendered.hasSavedBaud &&
+             freshView.rendered.savedBaud === actualBaud
+            ? true
+            : classifyPersistFlag(freshView.snapshot.baudObj) === "volatile"
+              ? false
+              : null)
+          : null;
+        await settleCoord({
+          confirmedEffectiveBaud: readbackValid ? actualBaud : null,
+          persisted: actualPersist,
+          readbackOk: readbackValid,
+          bluetoothDisconnected: !this.spp.isConnected()
+        });
+        throw readErr;
+      }
+      if (!readResult || !this.isSppSessionValid(sessionToken, sessionEpoch)) {
+        await settleCoord({ readbackOk: false, cancelled: true, bluetoothDisconnected: !this.spp.isConnected() });
+        return null;
+      }
 
       const { baudObj, rendered } = readResult;
       const baudReadPersist = classifyPersistFlag(baudObj);
       const savedMatchesTarget = rendered.hasSavedBaud && rendered.savedBaud === targetBaud;
 
-      if (
+      const isVolatile =
         writeCheck.persistState === "volatile" ||
         baudReadPersist === "volatile" ||
-        (rendered.hasSavedBaud && rendered.savedBaud !== targetBaud)
-      ) {
+        (rendered.hasSavedBaud && rendered.savedBaud !== targetBaud);
+      const isUnknownPersist =
+        !isVolatile && (
+          writeCheck.persistState === "unknown" ||
+          baudReadPersist === "unknown" ||
+          !rendered.hasSavedBaud
+        );
+      const persistedFlag = isVolatile ? false : isUnknownPersist ? null : Boolean(savedMatchesTarget);
+
+      const coordResult = await settleCoord({
+        confirmedEffectiveBaud: rendered.effectiveBaud,
+        persisted: persistedFlag,
+        readbackOk: true
+      });
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+
+      if (isVolatile) {
         this.baudNoticeState = {
           kind: "volatile",
           targetBaud,
@@ -2551,14 +2708,10 @@ export class BluetoothPageController {
           baudStatusKey: "RS232 波特率已临时生效（未持久化至 Flash）"
         };
         this.renderSettingsState();
-        return { targetBaud, persistState: "volatile", rendered };
+        return { targetBaud, persistState: "volatile", rendered, coordResult };
       }
 
-      if (
-        writeCheck.persistState === "unknown" ||
-        baudReadPersist === "unknown" ||
-        !rendered.hasSavedBaud
-      ) {
+      if (isUnknownPersist) {
         this.baudNoticeState = { kind: "unknown", targetBaud };
         this.settingsTxState = {
           ...this.settingsTxState,
@@ -2566,7 +2719,7 @@ export class BluetoothPageController {
           baudStatusKey: "RS232 波特率已生效（持久化状态未知）"
         };
         this.renderSettingsState();
-        return { targetBaud, persistState: "unknown", rendered };
+        return { targetBaud, persistState: "unknown", rendered, coordResult };
       }
 
       if (savedMatchesTarget) {
@@ -2577,8 +2730,12 @@ export class BluetoothPageController {
         };
         this.renderSettingsState();
       }
-      return { targetBaud, persistState: "persisted", rendered };
+      return { targetBaud, persistState: "persisted", rendered, coordResult };
     } catch (error) {
+      if (coordinated && !coordSettled) {
+        coordSettled = true;
+        this.wiredBaudCoordinator?.abortBluetoothBaudTx?.(txId, String(error?.message ?? error));
+      }
       if (this.isSppSessionValid(sessionToken, sessionEpoch) && this.settingsTxState?.kind !== "error" && this.settingsTxState?.kind !== "partial") {
         this.settingsTxState = {
           kind: "error",
@@ -2593,6 +2750,10 @@ export class BluetoothPageController {
       }
       throw error;
     } finally {
+      if (coordinated && !coordSettled) {
+        coordSettled = true;
+        this.wiredBaudCoordinator?.abortBluetoothBaudTx?.(txId, "finally_cleanup");
+      }
       if (this.settingsBusyOwner === txId) {
         this.settingsBusy = false;
         this.settingsBusyOwner = 0;

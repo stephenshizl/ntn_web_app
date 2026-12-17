@@ -114,6 +114,8 @@ export class BtSppClient extends EventTarget {
     this.terminalIdentity = null;
     this.terminalVersion = null;
     this.portSummary = "";
+    this.lastCleanupError = null;
+    this._pendingCleanup = null;
   }
 
   isSupported() {
@@ -664,6 +666,7 @@ export class BtSppClient extends EventTarget {
 
   async readLoop(epoch, targetPort) {
     let localReader = null;
+    let readError = null;
     try {
       while (!this.closing && epoch === this.epoch && targetPort?.readable) {
         localReader = targetPort.readable.getReader();
@@ -687,18 +690,79 @@ export class BtSppClient extends EventTarget {
         break;
       }
     } catch (error) {
+      readError = error;
       if (!this.closing && epoch === this.epoch) {
-        this.emit("error", { message: String(error?.message ?? error) });
+        this.emit("error", {
+          stage: "read",
+          name: String(error?.name ?? "Error"),
+          message: String(error?.message ?? error),
+          epoch
+        });
       }
     } finally {
       if (!this.closing && epoch === this.epoch && (this.connected || this.handshaking)) {
+        this.closing = true;
         this.connected = false;
         this.handshaking = false;
         this.handshakeStage = "idle";
         this.abortInFlight(new Error("蓝牙 SPP 连接已断开"));
-        this.emit("state", { state: "disconnected", epoch, unexpected: true });
+        this.decoder.reset();
+        // Close targetPort without awaiting this.readTask (avoiding self-deadlock).
+        this._cleanupPortFromReadLoop(epoch, targetPort, readError).catch(() => {});
       }
     }
+  }
+
+  _cleanupPortFromReadLoop(epoch, targetPort, readError = null) {
+    const run = async () => {
+      let closeError = null;
+      if (targetPort && typeof targetPort.close === "function") {
+        try {
+          await targetPort.close();
+        } catch (err) {
+          closeError = err;
+        }
+      }
+      if (epoch !== this.epoch || this.port !== targetPort) {
+        return;
+      }
+      this.closing = false;
+      this.readTask = null;
+      if (closeError) {
+        this.lastCleanupError = {
+          stage: "close",
+          name: String(closeError?.name ?? "Error"),
+          message: String(closeError?.message ?? closeError),
+          epoch
+        };
+        this.emit("error", this.lastCleanupError);
+        this.emit("state", {
+          state: "disconnected",
+          epoch,
+          unexpected: true,
+          cleanupFailed: true,
+          error: this.lastCleanupError.message,
+          readError: readError ? String(readError?.message ?? readError) : ""
+        });
+        throw closeError;
+      }
+      this.port = null;
+      this.lastCleanupError = null;
+      this.emit("state", {
+        state: "disconnected",
+        epoch,
+        unexpected: true,
+        readError: readError ? String(readError?.message ?? readError) : ""
+      });
+    };
+    const promise = run();
+    this._pendingCleanup = { epoch, port: targetPort, promise };
+    promise.finally(() => {
+      if (this._pendingCleanup?.promise === promise) {
+        this._pendingCleanup = null;
+      }
+    }).catch(() => {});
+    return promise;
   }
 
   abortInFlight(error) {
@@ -721,18 +785,38 @@ export class BtSppClient extends EventTarget {
     this.handshakeStage = "idle";
     this.connected = false;
     this.abortInFlight(new Error("蓝牙 SPP 会话已关闭"));
+    if (this._pendingCleanup && this._pendingCleanup.port === portToClose) {
+      try { await this._pendingCleanup.promise; } catch { /* will retry close below if still open */ }
+    }
     if (this.reader) {
       try { await this.reader.cancel(); } catch { /* ignore */ }
     }
     if (this.readTask) {
       try { await this.readTask; } catch { /* ignore */ }
     }
-    if (portToClose) {
-      try { await portToClose.close(); } catch { /* ignore */ }
+    let closeError = null;
+    if (portToClose && (portToClose.readable || portToClose.writable || this.lastCleanupError)) {
+      try { await portToClose.close(); } catch (err) { closeError = err; }
+    } else if (portToClose && typeof portToClose.close === "function") {
+      try { await portToClose.close(); } catch { /* already closed */ }
+    }
+    if (closeError && (portToClose?.readable || portToClose?.writable)) {
+      this.lastCleanupError = {
+        stage: "close",
+        name: String(closeError?.name ?? "Error"),
+        message: String(closeError?.message ?? closeError),
+        epoch: this.epoch
+      };
+      this.closing = false;
+      this.readTask = null;
+      this.decoder.reset();
+      this.emit("error", this.lastCleanupError);
+      throw closeError;
     }
     this.port = null;
     this.readTask = null;
     this.closing = false;
+    this.lastCleanupError = null;
     this.decoder.reset();
   }
 

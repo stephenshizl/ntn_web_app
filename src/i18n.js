@@ -364,7 +364,29 @@ const zhToEn = {
   "串口意外断开，请检查 USB 连接和 USB 转 RS232 设备。": "The serial port disconnected unexpectedly. Check the USB connection and USB-to-RS232 adapter.",
   "未选择串口，或浏览器没有发现可选端口。请确认 USB 转 RS232 已在设备管理器中显示为 COM 口。": "No serial port was selected, or the browser found no available port. Confirm that the USB-to-RS232 adapter appears as a COM port in Device Manager.",
   "浏览器阻止了串口权限。请用 Chrome/Edge 桌面版，并通过 http://127.0.0.1:18787 打开本页面。": "The browser blocked serial permission. Use desktop Chrome or Edge and open this page through http://127.0.0.1:18787.",
+  "浏览器阻止了串口权限。请用 Chrome/Edge 桌面版，并通过本地安全地址打开本页面。": "The browser blocked serial permission. Use desktop Chrome or Edge and open this page via a local secure origin.",
   "串口无法打开，通常是被 VS Code 串口监视器、串口助手等程序占用。请关闭占用程序后重试。": "The serial port cannot be opened. It is usually in use by VS Code Serial Monitor, a terminal program, or another tool. Close it and retry.",
+  "串口无法打开，可能涉及端口占用、驱动异常或设备状态异常。请确认已释放且无其他程序/标签页占用后重试。": "Unable to open the serial port. This may involve port occupancy, driver issues, or device state. Confirm the port is released and not held by another app or tab, then retry.",
+  "串口接收异常（帧/校验/Break 错误），请检查波特率与线路；正在关闭并释放当前会话以便重连。": "Serial receive error (framing/parity/break). Check baud rate and cabling; closing and releasing the session so you can reconnect.",
+  "串口接收缓冲区溢出，正在关闭并释放当前会话以便重连。": "Serial receive buffer overrun. Closing and releasing the session so you can reconnect.",
+  "串口状态冲突（端口仍处于打开状态），请先完成释放后再重新连接。": "Serial port state conflict (port is still open). Release the port before reconnecting.",
+  "串口关闭超时，底层端口可能仍未释放。请点击“重试释放串口”；若仍失败请关闭占用标签页并检查驱动。": "Serial port close timed out; the underlying handle may still be open. Click Retry Release; if it still fails, close the tab holding the port and check the driver.",
+  "串口释放失败，底层句柄可能仍未关闭。请点击“重试释放串口”；若仍失败请关闭占用标签页并检查驱动。": "Failed to release the serial port; the underlying handle may still be open. Click Retry Release; if it still fails, close the tab holding the port and check the driver.",
+  "串口读取异常中断（驱动、线路或参数异常），正在释放当前会话以便重连。": "Serial read interrupted (driver, line, or parameter error). Releasing the session so you can reconnect.",
+  "串口发送异常中断，请检查连接、线路和波特率设置。": "Serial write interrupted. Check the connection, wiring, and baud rate settings.",
+  "串口意外断开，已释放端口；请检查 USB 连接和波特率后重新连接。": "Serial disconnected unexpectedly and the port has been released. Check the USB connection and baud rate, then reconnect.",
+  "串口读取异常中断，正在释放当前会话以便重连。": "Serial read interrupted unexpectedly; releasing the session so you can reconnect.",
+  "正在打开串口": "Opening serial",
+  "正在释放串口": "Releasing serial",
+  "释放失败": "Release failed",
+  "重试释放串口": "Retry Release",
+  "蓝牙正在为当前同一终端修改 RS232 波特率，正在释放有线串口…": "Bluetooth is changing RS232 baud rate for this terminal; releasing wired serial…",
+  "有线串口已安全释放，正在通过蓝牙写入并回读新 RS232 波特率…": "Wired serial released safely; writing and verifying the new RS232 baud rate over Bluetooth…",
+  "蓝牙改速未确认设备当前波特率，有线串口已保持断开；请核对设备实际速率后手动重连。": "Bluetooth baud change did not confirm the active device baud rate. Wired serial remains disconnected; verify the actual device baud rate before reconnecting.",
+  "有线串口存在未释放资源，请先在【有线串口配置台】完成释放后再通过蓝牙修改波特率": "Wired serial has unreleased resources. Release it in the Wired Serial Console before changing baud rate over Bluetooth.",
+  "有线串口已连接但尚未核验与当前蓝牙终端为同一设备，请先断开有线串口（或读取有线设备身份核验同板）后再通过蓝牙修改波特率": "Wired serial is connected but not verified as the same terminal as Bluetooth. Disconnect wired serial (or verify identity) before changing baud rate over Bluetooth.",
+  "当前有线串口正在执行升级、维护或查询任务，请等待完成后再通过蓝牙修改波特率": "Wired serial is busy with upgrade, maintenance, or query operations. Wait for completion before changing baud rate over Bluetooth.",
+  "已有蓝牙改速协调事务正在进行中": "A Bluetooth baud coordination transaction is already in progress",
   "NTN 命令执行成功": "NTN command succeeded",
   "NTN 命令格式错误 (error=1)": "NTN command syntax error (error=1)",
   "NTN 通道忙 (error=6)": "NTN channel busy (error=6)",
@@ -1581,6 +1603,18 @@ export function t(zh) {
   }
   if (/^串口已连接，当前参数：(.+)、8N1、无流控。$/.test(zh)) {
     return zh.replace(/^串口已连接，当前参数：(.+)、8N1、无流控。$/, "Serial connected. Current settings: $1, 8N1, no flow control.");
+  }
+  if (/^串口已连接，但波特率可能不一致（电脑 (\d+) \/ 设备 (\d+)）。$/.test(zh)) {
+    return zh.replace(/^串口已连接，但波特率可能不一致（电脑 (\d+) \/ 设备 (\d+)）。$/, "Serial connected, but baud rate may mismatch (PC $1 / Device $2).");
+  }
+  if (/^设备 RS232 已生效为 (\d+) bps，但有线串口自动重开失败，请确认端口后以 (\d+) bps 手动重连。$/.test(zh)) {
+    return zh.replace(/^设备 RS232 已生效为 (\d+) bps，但有线串口自动重开失败，请确认端口后以 (\d+) bps 手动重连。$/, "Device RS232 is active at $1 bps, but wired serial failed to reopen automatically. Confirm the port and reconnect manually at $2 bps.");
+  }
+  if (/^已自动按 (\d+) bps 重开有线串口并验证通过(.*)$/.test(zh)) {
+    return zh.replace(/^已自动按 (\d+) bps 重开有线串口并验证通过(.*)$/, "Wired serial automatically reopened and verified at $1 bps$2");
+  }
+  if (/^有线串口已按 (\d+) bps 重开，但独立回读 AT\+MCURS232\? 未确认，请手动查询核对。$/.test(zh)) {
+    return zh.replace(/^有线串口已按 (\d+) bps 重开，但独立回读 AT\+MCURS232\? 未确认，请手动查询核对。$/, "Wired serial reopened at $1 bps, but independent AT+MCURS232? verification was not confirmed. Query manually to verify.");
   }
   if (/^已连接 (.+)，当前串口参数：(.+)、8N1、无流控。$/.test(zh)) {
     return zh.replace(/^已连接 (.+)，当前串口参数：(.+)、8N1、无流控。$/, "Connected to $1. Current serial settings: $2, 8N1, no flow control.");

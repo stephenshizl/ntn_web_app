@@ -80,7 +80,8 @@ export const USER_GUIDE_CONTENT = {
           "无 SIM 卡时可正常测试有线串口连接、MCU 本地 AT、NTN 基础 AT、参数配置、PC 网页 BLE 蓝牙升级与经典蓝牙 SPP 业务连接；网络注册与卫星 UDP 上行需插卡并在有效信号或综测环境下验证。",
           "若 BLE 扫描不到终端：请确认终端已上电、手机或其他浏览器标签页未占用该 BLE 连接，必要时断电重启终端后重试。",
           "若经典蓝牙 SPP 弹窗找不到设备：请先确认已在 Windows 系统蓝牙中完成配对，且未与有线串口同时占用；必要时改用兼容模式或桌面版 Edge / Chrome。",
-          "出现 ERROR 或断线时请核对供电、线缆、波特率与端口占用，并点击「导出日志」或「导出验收记录」保存原始信息用于排查。打开、关闭或切换本说明语言不会发送任何串口或蓝牙数据。"
+          "通过蓝牙修改 RS232 波特率时，若已核验蓝牙与有线连接为同一终端，系统会自动先安全释放有线串口，待蓝牙回读确认新速率后再按生效速率重开并核验；若身份未核验，请先在有线串口工作台手动断开释放后再改速。",
+          "出现串口异常断线或释放失败时，请按顺序排查：先点击「断开」或「重试释放串口」完成正常释放 → 确认设备生效波特率后重新连接 → 若仍失败再关闭持有会话的浏览器标签页并检查 USB 转串口驱动，并点击「导出日志」保存原始诊断信息。打开、关闭或切换本说明语言不会发送任何串口或蓝牙数据。"
         ]
       }
     ]
@@ -150,7 +151,8 @@ export const USER_GUIDE_CONTENT = {
           "Without a SIM card, you can still test wired serial links, local MCU AT, basic NTN AT, parameter storage, BLE Bluetooth firmware updates, and Classic Bluetooth SPP business links. Network registration and satellite UDP delivery require a SIM and live signal or test instrument.",
           "If BLE scan finds no terminal: verify the board is powered on and no phone or other browser tab is holding an active BLE connection; power-cycle the terminal if needed.",
           "If Classic SPP shows no device: verify the terminal is paired in Windows Bluetooth settings and not conflicting with wired serial; switch to Compat Mode or desktop Chrome/Edge if needed.",
-          "On ERROR or unexpected disconnect, check power, cables, baud rate, and port ownership, then click Export Log or Export Acceptance Record to preserve raw diagnostics. Opening, closing, or switching the guide language sends zero serial or Bluetooth traffic."
+          "When changing RS232 baud rate over Bluetooth, if wired serial is verified on the same terminal, the console safely releases the wired port first, verifies the new effective baud over Bluetooth, and then reopens and verifies the wired port; if terminal identity is unverified, disconnect wired serial first.",
+          "On serial read errors or release failure, recover in order: click Disconnect or Retry Release to release the port cleanly → verify the active device baud rate and reconnect → if it still fails, close the browser tab holding the session and check the USB-to-RS232 driver, and click Export Log to preserve raw diagnostics. Opening, closing, or switching the guide language sends zero serial or Bluetooth traffic."
         ]
       }
     ]
