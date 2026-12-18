@@ -6,7 +6,9 @@ import { initUserGuide } from "./user-guide.js";
 import { inspectMcuPackage, OtaInput, sendMcuPackage } from "./mcu-ota.js";
 import { NTN_STATE, openNtnUpgradeSession, prepareNtnPackage, queryNtnCapability } from "./ntn-upgrade.js";
 import { extractReleaseApp } from "./release-hex.js";
+import { runBaudSelfTestSweep } from "./baud-probe.js";
 import {
+  RS232_BAUD_RATES,
   buildAtBytes, buildTextBytes, bytesToEscapedText, bytesToHex,
   extractJsonResponse, lineEndingValue, parseHex, safeCommandValue, ReadableSerialLog,
   parseRegistration, registrationLabel, parseSimState, simStateLabel
@@ -24,11 +26,15 @@ let effectiveMode = null;
 let pendingModemAfterMode = null;
 let networkRefreshTimer = null;
 let commandInFlight = false;
+let commandInFlightTimer = null;
 let pendingMaintenance = null;
 let pendingBaud = null;
 let pendingBaudTimer = null;
 let pendingMaintenanceTimer = null;
 let maintenanceConfirmed = false;
+let maintenanceResponseMatched = false;
+let maintenanceLastActivityMs = 0;
+const MAINTENANCE_IDLE_MS = 55000;
 let baudSwitching = false;
 let transientMessageTimer = null;
 let btNamePoll=null;
@@ -41,12 +47,19 @@ let otaReopening = false;
 let extensionExclusive = false;
 let wiredViewVisible = true;
 let btPageController = null;
+let baudSelfTestActive = false;
+let baudSelfTestCancelled = false;
+let baudSelfTestReopening = false;
+let baudSweepTxSeq = 0;
+let activeBaudSweepCancelToken = null;
+let pendingRawLogChunks = [];
+let logFlushTimer = null;
 let btBaudCoordLock = null;
 let knownDeviceBaud = null;
 let wiredIdentitySessionId = 0;
 let lastConnectionNotice = { zh: "", rawSuffix: "", kind: "info" };
 let lastBadgeState = { text: "串口未连接", kind: "" };
-const SUPPORTED_RS232_BAUDS = new Set([9600, 19200, 38400, 57600, 115200]);
+const SUPPORTED_RS232_BAUDS = new Set(RS232_BAUD_RATES);
 const wiredBtContext = {
   connected: false,
   sessionId: 0,
@@ -62,6 +75,12 @@ const wiredBtContext = {
   imei: "",
   updatedAt: ""
 };
+
+function normalizeUid24(value) {
+  const clean = String(value ?? "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+  if (!/^[0-9A-F]{24}$/.test(clean) || /^0+$/.test(clean)) return "";
+  return clean;
+}
 
 function normalizeIdToken(value, { hex = false } = {}) {
   const s = String(value ?? "").trim();
@@ -278,6 +297,25 @@ function serialErrorMessage(error, opts = {}) {
   return rawSuffix ? `${t(zh)} ${rawSuffix}` : t(zh);
 }
 
+function flushDeferredLogs() {
+  if (logFlushTimer !== null) {
+    clearTimeout(logFlushTimer);
+    logFlushTimer = null;
+  }
+  const target = byId("rawLog");
+  if (pendingRawLogChunks.length > 0 && target) {
+    target.textContent += pendingRawLogChunks.join("");
+    pendingRawLogChunks = [];
+    if (target.textContent.length > 600000) target.textContent = target.textContent.slice(-450000);
+    if (!target.hidden) target.scrollTop = target.scrollHeight;
+  }
+  const readable = byId("serialLog");
+  if (readable) {
+    readable.textContent = readableLog.toString();
+    if (!readable.hidden) readable.scrollTop = readable.scrollHeight;
+  }
+}
+
 function appendLog(direction, bytes, note = "") {
   const entry = {
     time: new Date().toISOString(),
@@ -290,14 +328,26 @@ function appendLog(direction, bytes, note = "") {
   if (logs.length > 3000) logs.splice(0, logs.length - 3000);
   const line = `[${entry.time.slice(11, 23)}] ${direction.padEnd(6)} ${note}${note ? " " : ""}len=${bytes.length}\n` +
     `  TXT ${entry.text || "(empty)"}\n  HEX ${entry.hex || "(empty)"}\n`;
+  readableLog.append(direction, bytes, entry.time, note);
+  if (baudSelfTestActive) {
+    pendingRawLogChunks.push(line);
+    if (logFlushTimer === null) {
+      logFlushTimer = setTimeout(flushDeferredLogs, 120);
+    }
+    return;
+  }
+  if (pendingRawLogChunks.length > 0 || logFlushTimer !== null) {
+    pendingRawLogChunks.push(line);
+    flushDeferredLogs();
+    return;
+  }
   const target = byId("rawLog");
   target.textContent += line;
   if (target.textContent.length > 600000) target.textContent = target.textContent.slice(-450000);
-  target.scrollTop = target.scrollHeight;
-  readableLog.append(direction, bytes, entry.time, note);
+  if (!target.hidden) target.scrollTop = target.scrollHeight;
   const readable = byId("serialLog");
   readable.textContent = readableLog.toString();
-  readable.scrollTop = readable.scrollHeight;
+  if (!readable.hidden) readable.scrollTop = readable.scrollHeight;
 }
 
 function appendSystem(message) {
@@ -314,13 +364,22 @@ function setControls(connected) {
   byId("disconnectButton").disabled = (!connected && !cleanupFailed && !lingering) || closing || coordLocked;
   byId("disconnectButton").textContent = t(cleanupFailed ? "重试释放串口" : "断开");
   byId("connectAuthorizedButton").disabled = connected || opening || closing || coordLocked || !SerialClient.isSupported();
-  document.querySelectorAll("[data-at], form button, #sendTextButton, #sendHexButton, #enterMaintenanceButton, #exitMaintenanceButton, #changeBaudButton, #networkQueryButton, #simQueryButton")
-    .forEach(button => { button.disabled = !connected || Boolean(otaInput) || coordLocked; });
-  byId("mcuOtaStart").disabled = !connected || Boolean(otaInput) || coordLocked;
-  byId("mcuOtaRecovery").disabled = !connected || Boolean(otaInput) || coordLocked;
+  document.querySelectorAll("[data-at], form button, #selfTestButton, #sendTextButton, #sendHexButton, #enterMaintenanceButton, #exitMaintenanceButton, #changeBaudButton, #networkQueryButton, #simQueryButton")
+    .forEach(button => { button.disabled = !connected || Boolean(otaInput) || coordLocked || baudSelfTestActive; });
+  byId("mcuOtaStart").disabled = !connected || Boolean(otaInput) || coordLocked || baudSelfTestActive;
+  byId("mcuOtaRecovery").disabled = !connected || Boolean(otaInput) || coordLocked || baudSelfTestActive;
   byId("mcuOtaCancel").disabled = !otaCanCancel;
   for (const id of ["ntnUpgradeProbe", "ntnUpgradeStart", "ntnUpgradeRecover"]) {
-    byId(id).disabled = !connected || Boolean(otaInput) || coordLocked;
+    byId(id).disabled = !connected || Boolean(otaInput) || coordLocked || baudSelfTestActive;
+  }
+  const bandSel = byId("selfTestBandSelect");
+  if (bandSel) bandSel.disabled = !connected || Boolean(otaInput) || coordLocked || baudSelfTestActive;
+  const framesSel = byId("selfTestFramesSelect");
+  if (framesSel) framesSel.disabled = !connected || Boolean(otaInput) || coordLocked || baudSelfTestActive;
+  const cancelSelfTestBtn = byId("cancelSelfTestButton");
+  if (cancelSelfTestBtn) {
+    cancelSelfTestBtn.hidden = !baudSelfTestActive;
+    cancelSelfTestBtn.disabled = !baudSelfTestActive || Boolean(activeBaudSweepCancelToken?.commitSent);
   }
 }
 
@@ -334,18 +393,75 @@ function clearPendingMaintenance() {
   if (pendingMaintenanceTimer !== null) clearTimeout(pendingMaintenanceTimer);
   pendingMaintenanceTimer = null;
   pendingMaintenance = null;
+  maintenanceResponseMatched = false;
+}
+
+function invalidateMaintenanceSession(badgeText = "维护状态未知", tone = "") {
+  clearPendingMaintenance();
   maintenanceConfirmed = false;
+  maintenanceLastActivityMs = 0;
+  setBadge(byId("maintenanceBadge"), badgeText, tone);
+}
+
+function isMaintenanceSessionUsable() {
+  if (!maintenanceConfirmed) return false;
+  if (pendingMaintenance === "exit") return false;
+  if (maintenanceLastActivityMs > 0 && (Date.now() - maintenanceLastActivityMs) >= MAINTENANCE_IDLE_MS) {
+    invalidateMaintenanceSession("维护状态未知", "warn");
+    return false;
+  }
+  return true;
+}
+
+function ensureDiagSafeChannel() {
+  if (!client.connected) throw new Error("请先连接串口");
+  if (pendingMaintenance) throw new Error("维护模式状态切换中，已暂停诊断发送");
+  if (effectiveMode === 0) return { mode: 0 };
+  if (effectiveMode === 1) {
+    if (!isMaintenanceSessionUsable()) {
+      throw new Error("模式1未进入维护或维护会话已过期：请先按静默保护执行 +++ 维护宏后再试");
+    }
+    return { mode: 1 };
+  }
+  if (isMaintenanceSessionUsable()) {
+    return { mode: "maint_confirmed" };
+  }
+  throw new Error("当前运行模式未知：为防止诊断指令误入模式1业务队列，请先确认处于模式0或执行 +++ 维护宏");
 }
 
 function beginMaintenance(action) {
   if (pendingMaintenance) throw new Error("已有维护操作进行中");
   pendingMaintenance = action;
-  maintenanceConfirmed = false;
+  maintenanceResponseMatched = false;
+  if (action === "enter") {
+    maintenanceConfirmed = false;
+    maintenanceLastActivityMs = 0;
+  } else if (action === "exit") {
+    // Pause and invalidate confirmed state until explicit exit outcome or fresh enter
+    maintenanceConfirmed = false;
+    maintenanceLastActivityMs = 0;
+  }
   pendingMaintenanceTimer = setTimeout(() => {
     clearPendingMaintenance();
+    maintenanceConfirmed = false;
+    maintenanceLastActivityMs = 0;
     setBadge(byId("maintenanceBadge"), "维护状态未知", "warn");
     appendSystem("维护操作未收到确认，请查询维护入口状态后重试");
   }, 8000);
+}
+
+function setCommandInFlight(active, timeoutMs = 5500) {
+  if (commandInFlightTimer !== null) {
+    clearTimeout(commandInFlightTimer);
+    commandInFlightTimer = null;
+  }
+  commandInFlight = Boolean(active);
+  if (commandInFlight && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    commandInFlightTimer = setTimeout(() => {
+      commandInFlightTimer = null;
+      if (!pendingQuery) commandInFlight = false;
+    }, timeoutMs);
+  }
 }
 
 function resetQuery(message = "点击快捷查询查看设备应答") {
@@ -353,6 +469,7 @@ function resetQuery(message = "点击快捷查询查看设备应答") {
   queryTimer = null;
   pendingQuery?.onComplete?.(null);
   pendingQuery = null;
+  setCommandInFlight(false);
   byId("queryMessage").textContent = t(message);
   byId("queryMessage").className = "";
   byId("queryResponse").textContent = "—";
@@ -370,30 +487,82 @@ function resetTelemetry() {
   }
 }
 
-async function queryAt(command, onComplete) {
+async function queryAt(command, onComplete, options = {}) {
+  if (baudSelfTestActive && !options.quiet) throw new Error("波特率自检进行中，请等待完成");
   if (pendingQuery) throw new Error("请等待当前查询结束");
-  const prefix = command.replace(/^AT/, "").replace(/\?$/, "");
-  pendingQuery = { command, prefix: prefix === "+MCUQUEUE" ? "+MCUSTAT" : prefix, matched: false, lines: [], onComplete };
-  if (command === "AT+MCUSELFTEST?") renderSelfTest("等待设备应答");
+  const prefix = options.prefix ?? command.split("=")[0].replace(/^AT/, "").replace(/\?$/, "");
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 5000;
+  pendingQuery = {
+    command,
+    prefix: prefix === "+MCUQUEUE" ? "+MCUSTAT" : prefix,
+    matched: false,
+    lines: [],
+    errorCode: null,
+    quiet: Boolean(options.quiet),
+    onComplete
+  };
+  if (command === "AT+MCUSELFTEST?" && !options.quiet) renderSelfTest("等待设备应答");
   byId("queryResponse").textContent = "—";
   byId("queryMessage").textContent = `${command} · ${t("等待设备应答")}`;
   byId("queryMessage").className = "";
   queryTimer = setTimeout(() => {
     if (pendingQuery?.command === "AT+MCUSTAT?") pendingModemAfterMode = null;
-    if (pendingQuery) finishQueryStatus(pendingQuery, false);
-    pendingQuery?.onComplete?.(null);
+    if (pendingQuery && !pendingQuery.quiet) finishQueryStatus(pendingQuery, false);
+    pendingQuery?.onComplete?.(null, { ok: false, errorCode: null, timeout: true, lines: pendingQuery.lines });
     pendingQuery = null;
     queryTimer = null;
+    setCommandInFlight(false);
     byId("queryMessage").textContent = t("查询超时：请检查波特率、连接和模式1维护状态");
     byId("queryMessage").className = "error";
-  }, 5000);
+  }, timeoutMs);
   try {
-    await sendAt(command);
+    await sendAt(command, {
+      allowDuringBaudSelfTest: Boolean(options.quiet),
+      coordTxId: options.coordTxId ?? null,
+      commandTimeoutMs: timeoutMs + 500
+    });
   } catch (error) {
-    if (pendingQuery) finishQueryStatus(pendingQuery, false);
-    resetQuery("查询发送失败");
+    const failedQuery = pendingQuery;
+    if (queryTimer !== null) clearTimeout(queryTimer);
+    queryTimer = null;
+    pendingQuery = null;
+    setCommandInFlight(false);
+    if (failedQuery && !failedQuery.quiet) finishQueryStatus(failedQuery, false);
+    byId("queryMessage").textContent = t("查询发送失败");
+    byId("queryMessage").className = "";
+    byId("queryResponse").textContent = "—";
     throw error;
   }
+}
+
+function execLocalAt(command, prefix, timeoutMs = 4000, options = {}) {
+  return new Promise((resolve, reject) => {
+    queryAt(
+      command,
+      (data, meta = {}) => {
+        resolve({
+          ok: Boolean(meta.ok),
+          data: data ?? null,
+          errorCode: meta.errorCode ?? null,
+          timeout: Boolean(meta.timeout),
+          lines: meta.lines ?? []
+        });
+      },
+      { prefix, timeoutMs, quiet: true, coordTxId: options.coordTxId ?? null }
+    ).catch(reject);
+  });
+}
+
+async function execDiagAtWithRetry(command, prefix, timeoutMs = 4000, options = {}) {
+  const before = client.recoverableLineErrors ?? 0;
+  const first = await execLocalAt(command, prefix, timeoutMs, options);
+  if (first?.ok) return first;
+  const after = client.recoverableLineErrors ?? 0;
+  if (after > before && client.connected && !options.isCancelled?.()) {
+    await new Promise(resolve => setTimeout(resolve, 80));
+    return execLocalAt(command, prefix, timeoutMs, options);
+  }
+  return first;
 }
 
 function renderSelfTest(summary, items = [], sn = "") {
@@ -408,6 +577,20 @@ function renderSelfTest(summary, items = [], sn = "") {
   list.hidden = items.length === 0;
 }
 
+function buildCoreSelfTestRows(value) {
+  const rows = [
+    ["外置 NOR", value.nor_ready ? t("可用") : t("初始化或分区异常"), !value.nor_ready],
+    ["离线存储", value.queue_ready ? t("可用") : t("不可用"), !value.queue_ready],
+    ["配置", value.config_saved === true ? t("已加载保存配置") : t("未加载保存配置"), false],
+    ["GNSS", value.gnss_valid === true ? t("定位有效") : t("未定位"), false],
+    ["NTN 入网", t(registrationLabel(value.registered)), false]
+  ];
+  if (Number.isInteger(value.ntn_error) && value.ntn_error !== 0) {
+    rows.push(["NTN 最近错误码", String(value.ntn_error), false]);
+  }
+  return rows;
+}
+
 function finishQueryStatus(query, ok) {
   if (query.command === "AT+MCUSELFTEST?") {
     const value = ok ? query.data : null;
@@ -417,16 +600,7 @@ function finishQueryStatus(query, ok) {
     }
     if (value.nor_ready) byId("bootDiagnostic").hidden = true;
     const fault = !value.nor_ready || !value.queue_ready;
-    const items = [
-      ["外置 NOR", value.nor_ready ? "可用" : "初始化或分区异常", !value.nor_ready],
-      ["离线存储", value.queue_ready ? "可用" : "不可用", !value.queue_ready],
-      ["配置", value.config_saved === true ? "已加载保存配置" : "未加载保存配置", false],
-      ["GNSS", value.gnss_valid === true ? "定位有效" : "未定位", false],
-      ["NTN 入网", registrationLabel(value.registered), false],
-    ];
-    if (Number.isInteger(value.ntn_error) && value.ntn_error !== 0)
-      items.push(["NTN 最近错误码", String(value.ntn_error), false]);
-    renderSelfTest(fault ? "检测到存储异常" : "存储检查通过", items, value.sn);
+    renderSelfTest(fault ? "检测到存储异常" : "存储检查通过", buildCoreSelfTestRows(value), value.sn);
     return;
   }
   const network = query.command === "AT+CEREG?";
@@ -471,12 +645,14 @@ function stopNetworkRefresh() {
 
 function updateQueryResponse(line) {
   if (!pendingQuery) return;
-  if (line.startsWith(`${pendingQuery.prefix}:`)) {
+  if (line.includes(`${pendingQuery.prefix}:`)) {
     pendingQuery.matched = true;
     const data = extractJsonResponse(line, pendingQuery.prefix);
     pendingQuery.data = data;
     pendingQuery.lines.push(data ? `${pendingQuery.prefix}:\n${JSON.stringify(data, null, 2)}` : line);
-  } else if (/^\+MCUERROR:/.test(line)) {
+  } else if (/\+MCUERROR:\s*\d+/.test(line)) {
+    const codeMatch = line.match(/\+MCUERROR:\s*(\d+)/);
+    if (codeMatch) pendingQuery.errorCode = Number(codeMatch[1]);
     pendingQuery.lines.push(line);
   } else if (!/^(ERROR|\+CME ERROR:.*|\+CMS ERROR:.*)$/.test(line) && !(line === "OK" && pendingQuery.matched)) {
     return;
@@ -490,9 +666,13 @@ function updateQueryResponse(line) {
     clearTimeout(queryTimer);
     queryTimer = null;
     const lines = pendingQuery.lines;
-    pendingQuery.onComplete?.(completedOk ? pendingQuery.data : null);
+    const errorCode = pendingQuery.errorCode ?? null;
+    pendingQuery.onComplete?.(completedOk ? pendingQuery.data : null, { ok: completedOk, errorCode, lines });
     if (completedCommand === "AT+MCUBTNAME?" && completedOk && pendingQuery.data) {
       updateWiredBtIdentity(pendingQuery.data);
+    }
+    if (maintenanceConfirmed && completedOk && /^AT\+MCU/.test(completedCommand)) {
+      maintenanceLastActivityMs = Date.now();
     }
     pendingQuery = null;
     byId("queryResponse").textContent = lines.join("\n");
@@ -508,6 +688,10 @@ function updateStatusFromResponse(line) {
     byId("firmwareValue").textContent = version.fw ?? "—";
     byId("hardwareValue").textContent = version.hw ?? "—";
     byId("buildValue").textContent = version.build ?? "—";
+    if (!btBaudCoordLock && wiredBtContext.connected && typeof version.uid === "string" && version.uid.trim()) {
+      wiredBtContext.mcuUid = version.uid.trim().toUpperCase();
+      pushWiredBtContext();
+    }
   }
   const gnss = extractJsonResponse(line, "+MCUGNSS");
   if (gnss) byId("gnssValue").textContent = gnss.valid === true ? t("定位有效") : gnss.valid === false ? t("未定位") : "—";
@@ -568,18 +752,17 @@ function updateWiredBtIdentity(btName) {
 }
 
 function processLine(rawLine) {
-  const line = rawLine.trim();
+  const line = rawLine.replace(/^[\uFFFD\u0000-\u001f]+/, "").trim();
   if (!line) return;
   showBootDiagnostic(line);
-  if (/^(OK|ERROR|\+CME ERROR:.*|\+CMS ERROR:.*)$/.test(line)) commandInFlight = false;
+  if (/^(OK|ERROR|\+CME ERROR:.*|\+CMS ERROR:.*)$/.test(line)) setCommandInFlight(false);
   if (line.includes("[BOOT] NTN-Terminal started")) {
-    commandInFlight = false;
+    setCommandInFlight(false);
     resetQuery("设备已重启，请重新查询");
     resetTelemetry();
     clearWiredBtIdentity();
     clearPendingBaud();
-    clearPendingMaintenance();
-    setBadge(byId("maintenanceBadge"), "维护状态未知");
+    invalidateMaintenanceSession("维护状态未知");
   }
   const btName=extractJsonResponse(line,"+MCUBTNAME");
   if (btName) {
@@ -614,8 +797,8 @@ function processLine(rawLine) {
     setBadge(status, applied.persisted ? "配置已生效并保存至 Flash" : "配置已临时生效，重启后失效",
       applied.persisted ? "ok" : "warn");
   }
-  if ((applied?.state === "APPLIED" && applied.baud === client.baudRate && applied.persisted !== false)
-      || (baud && baud.effective_baud === client.baudRate && baud.persisted !== false)) {
+  if (!baudSelfTestActive && ((applied?.state === "APPLIED" && applied.baud === client.baudRate && applied.persisted === true)
+      || (baud && baud.effective_baud === client.baudRate && baud.persisted === true))) {
     localStorage.setItem("ntn.pc.baud", String(client.baudRate));
   }
   if (pending?.action === "RS232_BAUD" && pending.baud === pendingBaud && !baudSwitching) {
@@ -631,27 +814,43 @@ function processLine(rawLine) {
     if (reportedMode !== 0) stopNetworkRefresh();
   }
   if (applied?.mode === 0 || mode?.effective === 0) {
-    clearPendingMaintenance();
-    setBadge(byId("maintenanceBadge"), "RAW/普通模式");
+    invalidateMaintenanceSession("RAW/普通模式");
   }
   if (pendingMaintenance && typeof applied?.pc_config === "boolean") {
-    maintenanceConfirmed = applied.pc_config === (pendingMaintenance === "enter");
+    maintenanceResponseMatched = applied.pc_config === (pendingMaintenance === "enter");
   }
   const maintenance = extractJsonResponse(line, "+MCUCFG");
   if (typeof maintenance?.active === "boolean") {
+    if (!maintenance.active) {
+      maintenanceConfirmed = false;
+      maintenanceLastActivityMs = 0;
+    }
     setBadge(byId("maintenanceBadge"), maintenance.active ? "维护模式" : "RAW/普通模式", maintenance.active ? "warn" : "");
   }
-  if (line === "OK" && pendingMaintenance && maintenanceConfirmed) {
+  if (line === "OK" && pendingMaintenance && maintenanceResponseMatched) {
     const active = pendingMaintenance === "enter";
+    maintenanceConfirmed = active;
+    maintenanceLastActivityMs = active ? Date.now() : 0;
     setBadge(byId("maintenanceBadge"), active ? "维护模式" : "RAW/普通模式", active ? "warn" : "");
     clearPendingMaintenance();
+    if (active && effectiveMode === null && client.connected) {
+      setTimeout(() => {
+        if (maintenanceConfirmed && effectiveMode === null && client.connected && !pendingQuery && !baudSelfTestActive) {
+          void execLocalAt("AT+MCUMODE?", "+MCUMODE", 1500).catch(() => {});
+        }
+      }, 0);
+    }
   }
   if (line === "ERROR") {
     if (lastRequestIsName) {
       stopBtNamePoll();lastRequestIsName=false;
       byId("btNameState").textContent=t("名称请求失败，请检查固件支持和连接状态");
     }
-    clearPendingMaintenance();
+    if (pendingMaintenance) {
+      clearPendingMaintenance();
+      maintenanceConfirmed = false;
+      maintenanceLastActivityMs = 0;
+    }
     if (!baudSwitching) clearPendingBaud();
   }
   updateStatusFromResponse(line);
@@ -667,20 +866,28 @@ function consumeText(bytes) {
 }
 
 function guardNoBluetoothConflict(actionName = "有线串口操作", { coordTxId = null } = {}) {
-  if (btBaudCoordLock && btBaudCoordLock.txId !== coordTxId) {
+  if (btBaudCoordLock) {
+    if (coordTxId !== null && coordTxId === btBaudCoordLock.txId && btBaudCoordLock.phase !== "bt_writing") {
+      if (btPageController?.isBleSessionBusy?.() || btPageController?.confirmingAction ||
+          btPageController?.selfTestBusy || btPageController?.modemBusy || btPageController?.gnssBusy) {
+        throw new Error(`蓝牙无线控制台存在并发操作，已阻止${actionName}`);
+      }
+      return;
+    }
     throw new Error(`蓝牙正在协调修改当前终端 RS232 波特率，已暂停${actionName}，请等待改速完成`);
   }
-  if (!coordTxId && btPageController?.isBusy?.()) {
+  if (btPageController?.isBusy?.()) {
     throw new Error(`蓝牙无线控制台当前有未完成事务（握手/固件升级/Loader等待/待回读或业务指令），为避免同终端冲突，请等待其完成或退出后再执行${actionName}`);
   }
 }
 
 async function sendBytes(bytes, note = "", options = {}) {
   if (otaInput) throw new Error("固件升级正在使用串口");
+  if (baudSelfTestActive && !options.allowDuringBaudSelfTest) throw new Error("波特率自检进行中，禁止并发发送");
   guardNoBluetoothConflict("有线串口指令发送", options);
-  commandInFlight = true;
+  setCommandInFlight(true, options.commandTimeoutMs ?? 5500);
   try { await client.write(bytes); }
-  catch (error) { commandInFlight = false; throw error; }
+  catch (error) { setCommandInFlight(false); throw error; }
   appendLog("TX", bytes, note);
 }
 
@@ -740,7 +947,7 @@ client.addEventListener("state", event => {
   }
   if (lifecycle === "cleanup_failed" || state.cleanupFailed) {
     resetWiredBtContext();
-    commandInFlight = false;
+    setCommandInFlight(false);
     stopBtNamePoll();
     stopNetworkRefresh();
     clearPendingBaud();
@@ -759,34 +966,42 @@ client.addEventListener("state", event => {
       : "已授权串口";
     setBadge(byId("connectionBadge"), `${state.baudRate} · 已连接`, "ok");
     byId("portInfo").textContent = identity;
-    appendSystem(`串口已连接：${state.baudRate} 8N1`);
-    if (knownDeviceBaud && Number(state.baudRate) && knownDeviceBaud !== Number(state.baudRate)) {
-      setConnectionMessage(
-        `串口已连接，但波特率可能不一致（电脑 ${state.baudRate} / 设备 ${knownDeviceBaud}）。`,
-        "warn"
-      );
-    } else {
-      setConnectionMessage(`已连接 ${identity}，当前串口参数：${state.baudRate}、8N1、无流控。`, "ok");
+    if (!baudSelfTestReopening) {
+      appendSystem(`串口已连接：${state.baudRate} 8N1`);
+      if (knownDeviceBaud && Number(state.baudRate) && knownDeviceBaud !== Number(state.baudRate)) {
+        setConnectionMessage(
+          `串口已连接，但波特率可能不一致（电脑 ${state.baudRate} / 设备 ${knownDeviceBaud}）。`,
+          "warn"
+        );
+      } else {
+        setConnectionMessage(`已连接 ${identity}，当前串口参数：${state.baudRate}、8N1、无流控。`, "ok");
+      }
+      Object.assign(wiredBtContext, {
+        connected: true,
+        sessionId: wiredIdentitySessionId,
+        portLabel: identity,
+        baudRate: Number(state.baudRate) || 0,
+        appliedName: "",
+        desiredName: "",
+        btState: "",
+        mac: "",
+        mcuUid: "",
+        terminalSn: "",
+        modemSn: "",
+        imei: "",
+        updatedAt: ""
+      });
+      pushWiredBtContext();
     }
-    Object.assign(wiredBtContext, {
-      connected: true,
-      sessionId: wiredIdentitySessionId,
-      portLabel: identity,
-      baudRate: Number(state.baudRate) || 0,
-      appliedName: "",
-      desiredName: "",
-      btState: "",
-      mac: "",
-      mcuUid: "",
-      terminalSn: "",
-      modemSn: "",
-      imei: "",
-      updatedAt: ""
-    });
-    pushWiredBtContext();
   } else {
+    if (baudSelfTestReopening && !state.unexpected) {
+      setCommandInFlight(false);
+      textStream = "";
+      decoder.decode();
+      return;
+    }
     resetWiredBtContext();
-    commandInFlight = false;
+    setCommandInFlight(false);
     stopBtNamePoll();
     byId("btNameState").textContent=t("连接后查询名称");
     byId("btNameActual").textContent="";byId("btNameIdentity").textContent="";
@@ -798,7 +1013,7 @@ client.addEventListener("state", event => {
     byId("bootDiagnostic").hidden = true;
     decoder.decode();
     readableLog.endReceive();
-    setBadge(byId("maintenanceBadge"), "维护状态未知");
+    invalidateMaintenanceSession("维护状态未知");
     setBadge(byId("connectionBadge"), "串口未连接");
     if (btBaudCoordLock) {
       if (!otaReopening) otaInput?.close();
@@ -828,7 +1043,7 @@ client.addEventListener("state", event => {
 async function upgradeNtn(action) {
   guardNoBluetoothConflict("有线 NTN 固件升级");
   if (!client.connected) throw new Error("请先连接串口");
-  if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight) {
+  if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || baudSelfTestActive || commandInFlight) {
     throw new Error("串口有操作正在执行");
   }
   if (effectiveMode === 1 && !maintenanceConfirmed) throw new Error("模式 1 请先进入维护模式");
@@ -956,7 +1171,7 @@ async function upgradeMcu(recovery) {
     throw new Error("请选择整机 HEX 或 App 签名 BIN");
   const image = isHex ? extractReleaseApp(await file.text()) : new Uint8Array(await file.arrayBuffer());
   inspectMcuPackage(image);
-  if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight) throw new Error("串口有操作正在执行");
+  if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || baudSelfTestActive || commandInFlight) throw new Error("串口有操作正在执行");
 
   const progress = byId("mcuOtaProgress");
   const status = byId("mcuOtaStatus");
@@ -1118,7 +1333,7 @@ async function upgradeMcu(recovery) {
     otaInput = null;
     otaCanCancel = false;
     otaBinaryTransfer = false;
-    commandInFlight = false;
+    setCommandInFlight(false);
     textStream = "";
     setControls(client.connected);
   }
@@ -1126,6 +1341,8 @@ async function upgradeMcu(recovery) {
 
 async function performBaudSwitch(newBaud) {
   baudSwitching = true;
+  const prevRecovery = Boolean(client.lineErrorRecovery);
+  client.setLineErrorRecovery?.(true);
   if (pendingBaudTimer !== null) clearTimeout(pendingBaudTimer);
   pendingBaudTimer = null;
   appendSystem(`收到PENDING，准备以${newBaud}重新打开串口`);
@@ -1134,16 +1351,28 @@ async function performBaudSwitch(newBaud) {
     await client.reopen(Number(newBaud));
     byId("baudSelect").value = String(newBaud);
     await new Promise(resolve => setTimeout(resolve, 750));
-    await sendAt("AT+MCURS232?");
+    const check = await execDiagAtWithRetry("AT+MCURS232?", "+MCURS232", 3000);
+    if (!check.ok || Number(check.data?.effective_baud) !== Number(newBaud)) {
+      throw new Error(`新波特率 ${newBaud} bps 回读核验失败`);
+    }
+    const persisted = check.data.persisted === true && Number(check.data.saved_baud) === Number(newBaud);
+    const status = byId("configWriteStatus");
+    if (status) {
+      status.hidden = false;
+      setBadge(status, persisted ? "配置已生效并保存至 Flash" : "配置已临时生效，重启后失效", persisted ? "ok" : "warn");
+    }
+    if (persisted) localStorage.setItem("ntn.pc.baud", String(newBaud));
   } catch (error) {
     appendSystem(`自动改速失败：${error.message ?? error}；请手动选择新波特率后重连`);
   } finally {
+    client.setLineErrorRecovery?.(prevRecovery);
     clearPendingBaud();
     baudSwitching = false;
   }
 }
 
 async function enterMaintenance() {
+  if (baudSelfTestActive) throw new Error("波特率自检进行中，请等待完成");
   appendSystem("等待1.1秒前静默…");
   if (!await client.waitForSilence(1100, 15000)) throw new Error("15秒内未形成静默窗口，请改用蓝牙配置");
   await sendBytes(new TextEncoder().encode("+++"), "维护保护序列");
@@ -1226,7 +1455,7 @@ function init() {
     }
     byId("networkAutoRefresh").checked = true;
     networkRefreshTimer = setInterval(() => {
-      if (!wiredViewVisible || !client.connected || document.hidden || effectiveMode !== 0 || commandInFlight || pendingQuery || pendingMaintenance || pendingBaud || baudSwitching || btNamePoll || btBaudCoordLock) return;
+      if (!wiredViewVisible || !client.connected || document.hidden || effectiveMode !== 0 || commandInFlight || pendingQuery || pendingMaintenance || pendingBaud || baudSwitching || baudSelfTestActive || btNamePoll || btBaudCoordLock) return;
       void runAction(() => queryModemStatus(false));
     }, 5000);
     if (!pendingQuery) void runAction(() => queryModemStatus(false));
@@ -1314,28 +1543,407 @@ function init() {
     return [`AT+MCURAWPACK=${values.join(",")}`];
   });
 
+  async function prepareBaudProbeBaseline(preloadedCap = null, options = {}) {
+    const coordTxId = options.coordTxId ?? null;
+    ensureDiagSafeChannel();
+    let capData = preloadedCap;
+    if (!capData) {
+      const capRes = await execDiagAtWithRetry("AT+MCUCAP?", "+MCUCAP", 3000, { coordTxId, isCancelled: options.isCancelled });
+      if (!capRes.ok || !capRes.data) {
+        return { ok: false, reason: "未收到完整的设备能力应答 (AT+MCUCAP?)" };
+      }
+      capData = capRes.data;
+    }
+    const modeRes = await (ensureDiagSafeChannel(), execDiagAtWithRetry("AT+MCUMODE?", "+MCUMODE", 3000, { coordTxId, isCancelled: options.isCancelled }));
+    if (!modeRes.ok || !modeRes.data || (modeRes.data.effective !== 0 && modeRes.data.effective !== 1)) {
+      return { ok: false, reason: "无法确认设备当前工作模式 (AT+MCUMODE?)" };
+    }
+    const curMode = modeRes.data.effective;
+    effectiveMode = curMode;
+    if (curMode === 1 && !isMaintenanceSessionUsable()) {
+      return { ok: false, reason: "模式1维护会话未确认或已失效，请重新执行 +++ 维护宏" };
+    }
+    if (Number(capData.baud_probe) !== 1 && capData.baud_probe !== true) {
+      return { ok: true, cap: capData, supported: false };
+    }
+    ensureDiagSafeChannel();
+    const rs232Res = await execDiagAtWithRetry("AT+MCURS232?", "+MCURS232", 3000, { coordTxId, isCancelled: options.isCancelled });
+    ensureDiagSafeChannel();
+    const verRes = await execDiagAtWithRetry("AT+MCUVER?", "+MCUVER", 3000, { coordTxId, isCancelled: options.isCancelled });
+    if (!rs232Res.ok || !rs232Res.data ||
+        !Number.isInteger(rs232Res.data.effective_baud) ||
+        !Number.isInteger(rs232Res.data.saved_baud) ||
+        typeof rs232Res.data.persisted !== "boolean") {
+      return { ok: false, reason: "未能读回完整的 RS232 参数基准 (effective/saved/persisted)" };
+    }
+    if (!verRes.ok || !verRes.data) {
+      return { ok: false, reason: "未能读回设备身份版本信息 (AT+MCUVER?)" };
+    }
+    return {
+      ok: true,
+      supported: true,
+      cap: capData,
+      runOrigEffective: Number(rs232Res.data.effective_baud),
+      baselineRs232: rs232Res.data,
+      baselineIdentity: verRes.data
+    };
+  }
+
+  async function reopenForBaudSweep(baud) {
+    baudSelfTestReopening = true;
+    baudSwitching = true;
+    try {
+      await client.reopen(Number(baud));
+      byId("baudSelect").value = String(baud);
+    } finally {
+      baudSwitching = false;
+      baudSelfTestReopening = false;
+    }
+  }
+
+  async function disconnectForBaudSweep(clearPort) {
+    const preserveSweepState = baudSelfTestActive && !clearPort;
+    if (preserveSweepState) {
+      baudSelfTestReopening = true;
+      baudSwitching = true;
+    }
+    try {
+      await client.disconnect(Boolean(clearPort));
+    } finally {
+      if (preserveSweepState) {
+        baudSwitching = false;
+        baudSelfTestReopening = false;
+      }
+    }
+  }
+
+  function reconcileDisconnectedAfterBaudSweep() {
+    if (client.connected) return;
+    resetWiredBtContext();
+    setCommandInFlight(false);
+    stopBtNamePoll();
+    clearPendingBaud();
+    clearPendingMaintenance();
+    textStream = "";
+    resetQuery("串口已断开，请重新连接并查询");
+    effectiveMode = null;
+    pendingModemAfterMode = null;
+    stopNetworkRefresh();
+    invalidateMaintenanceSession("维护状态未知");
+    setBadge(byId("connectionBadge"), "串口未连接");
+  }
+
+  function verifyUidAgainstExpectedBt(identityData, expectedBtIdentity, expectedWiredUid = "") {
+    if (!expectedBtIdentity && !expectedWiredUid) return;
+    const prevWiredUid = normalizeUid24(expectedWiredUid || wiredBtContext.mcuUid || "");
+    const freshUid = normalizeUid24(identityData?.uid);
+    if (!freshUid) {
+      throw new Error("预检身份缺少有效 24 位 UID，无法确认有线与蓝牙为同一设备");
+    }
+    if (expectedBtIdentity) {
+      const btUid = normalizeUid24(expectedBtIdentity.mcuUid);
+      if (!btUid) {
+        throw new Error("当前蓝牙 SPP 会话缺少 24 位设备 UID，禁止执行高速改速");
+      }
+      if (btUid !== freshUid) {
+        throw new Error(`有线读取 UID (${freshUid}) 与当前蓝牙 UID (${btUid}) 不一致，可能已换板，已阻止高速永久改速`);
+      }
+    }
+    if (prevWiredUid && prevWiredUid !== freshUid) {
+      throw new Error(`有线串口设备 UID 发生变化 (${prevWiredUid} -> ${freshUid})，已阻止高速永久改速`);
+    }
+    wiredBtContext.mcuUid = freshUid;
+    if (expectedBtIdentity) {
+      const recheck = compareTerminalIdentity({ ...wiredBtContext, connected: true, mcuUid: freshUid }, expectedBtIdentity);
+      if (recheck.relation !== "same") {
+        throw new Error(`预检重读 UID (${freshUid}) 与当前蓝牙目标不一致，可能已换板，已阻止高速永久改速`);
+      }
+    }
+  }
+
+  async function verifyHighSpeedLinkBeforeWrite(targetBaud, { coordTxId = null, expectedBtIdentity = null, expectedWiredUid = "", cancelToken = null } = {}) {
+    if (!Number.isInteger(targetBaud) || !SUPPORTED_RS232_BAUDS.has(targetBaud)) {
+      throw new Error(`不支持的目标波特率：${targetBaud}`);
+    }
+    if (targetBaud < 128000) return { required: false, passed: true };
+    if (typeof runBaudSelfTestSweep !== "function") {
+      throw new Error("缺少高速链路预检模块，已阻止永久写入高速波特率");
+    }
+    const txCancel = cancelToken || { id: ++baudSweepTxSeq, cancelled: false, commitSent: false };
+    const prevCancelToken = activeBaudSweepCancelToken;
+    activeBaudSweepCancelToken = txCancel;
+    baudSelfTestCancelled = false;
+    const prevRecovery = Boolean(client.lineErrorRecovery);
+    client.setLineErrorRecovery?.(true);
+    try {
+      if (!client.connected) throw new Error("请先连接串口");
+      if (targetBaud >= 128000 || pendingMaintenance || effectiveMode === 1) {
+        ensureDiagSafeChannel();
+      }
+      if (txCancel.cancelled) throw new Error("自检已人工取消");
+      let capPre;
+      try {
+        capPre = await execDiagAtWithRetry("AT+MCUCAP?", "+MCUCAP", 3000, { coordTxId, isCancelled: () => Boolean(txCancel.cancelled) });
+      } catch (err) {
+        throw new Error(`能力查询失败，已阻止永久写入 ${targetBaud} bps：${err?.message ?? err}`);
+      }
+      if (!capPre?.ok || !capPre.data) {
+        throw new Error(`设备未返回有效能力应答，已阻止永久写入 ${targetBaud} bps（未写入 Flash）`);
+      }
+      if (Number(capPre.data.baud_probe) !== 1 && capPre.data.baud_probe !== true) {
+        throw new Error(`当前 MCU 固件不支持高速链路预检（baud_probe=1 缺失），已阻止永久写入 ${targetBaud} bps；可使用 9600~115200 bps`);
+      }
+      if (txCancel.cancelled) throw new Error("自检已人工取消");
+      const base = await prepareBaudProbeBaseline(capPre.data, { coordTxId, isCancelled: () => Boolean(txCancel.cancelled) });
+      if (!base.ok) throw new Error(base.reason);
+      if (!base.supported) {
+        throw new Error(`当前 MCU 固件不支持高速链路预检，已阻止永久写入 ${targetBaud} bps`);
+      }
+      if (txCancel.cancelled) throw new Error("自检已人工取消");
+      const baselineWiredUid = normalizeUid24(expectedWiredUid || base.baselineIdentity?.uid);
+      verifyUidAgainstExpectedBt(base.baselineIdentity, expectedBtIdentity, expectedWiredUid);
+      baudSelfTestActive = true;
+      setControls(client.connected);
+      let pre;
+      try {
+        pre = await runBaudSelfTestSweep({
+          execAt: (c, p, ms) => execLocalAt(c, p, ms, { coordTxId }),
+          reopenBaud: reopenForBaudSweep,
+          disconnectPort: disconnectForBaudSweep,
+          ensureSafeChannel: async () => ensureDiagSafeChannel(),
+          isCancelled: () => Boolean(txCancel.cancelled),
+          runOrigEffective: base.runOrigEffective,
+          baselineIdentity: base.baselineIdentity,
+          baselineRs232: base.baselineRs232,
+          capability: base.cap,
+          targetBauds: [targetBaud],
+          frameCountForBaud: () => 8
+        });
+      } finally {
+        baudSelfTestActive = false;
+        baudSelfTestReopening = false;
+        flushDeferredLogs();
+        reconcileDisconnectedAfterBaudSweep();
+        setControls(client.connected);
+      }
+      if (txCancel.cancelled || pre?.cancelled) {
+        throw new Error("自检已人工取消，已阻止永久改速（未写入 Flash）");
+      }
+      if (!pre?.allPassed) {
+        const errDetail = pre?.bands?.[0]?.error || pre?.reason || "8 帧预检未通过";
+        throw new Error(`${targetBaud} bps 8 帧预检未通过，已阻止永久改速（未写入 Flash）：${errDetail}`);
+      }
+      verifyUidAgainstExpectedBt(pre.finalIdentity || base.baselineIdentity, expectedBtIdentity, baselineWiredUid);
+      if (txCancel.cancelled) {
+        throw new Error("自检已人工取消，已阻止永久改速（未写入 Flash）");
+      }
+      return { required: true, passed: true, origBaud: base.runOrigEffective, wiredUid: baselineWiredUid };
+    } finally {
+      client.setLineErrorRecovery?.(prevRecovery);
+      if (activeBaudSweepCancelToken === txCancel) {
+        activeBaudSweepCancelToken = prevCancelToken;
+      }
+      baudSelfTestCancelled = false;
+    }
+  }
+
+  async function runDeviceSelfTest() {
+    if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || baudSelfTestActive) {
+      throw new Error("串口有操作正在执行");
+    }
+    try {
+      ensureDiagSafeChannel();
+    } catch (safeErr) {
+      renderSelfTest(safeErr?.message ?? String(safeErr));
+      throw safeErr;
+    }
+    const txCancel = { id: ++baudSweepTxSeq, cancelled: false, commitSent: false };
+    activeBaudSweepCancelToken = txCancel;
+    baudSelfTestActive = true;
+    client.setLineErrorRecovery?.(true);
+    baudSelfTestCancelled = false;
+    setControls(client.connected);
+    let origBaud = client.baudRate;
+    const bandSelection = byId("selfTestBandSelect")?.value || "all";
+    const parsedBand = Number(bandSelection);
+    const selectedBand = bandSelection !== "all" && Number.isInteger(parsedBand) && SUPPORTED_RS232_BAUDS.has(parsedBand)
+      ? parsedBand
+      : null;
+    const framePreset = byId("selfTestFramesSelect")?.value ?? "default";
+    const presetFrames = framePreset === "64" ? 64 : framePreset === "256" ? 256 : 0;
+    const recoveryLabel = state => {
+      const map = {
+        RESTORED: "已恢复原速",
+        TIMEOUT_RECOVERED: "超时自动回退原速",
+        RECOVERY_FAILED: "恢复原速失败",
+        CHANNEL_UNSAFE: "安全通道失效",
+        NOT_NEEDED: "无需恢复"
+      };
+      return t(map[state] ?? "无需恢复");
+    };
+    const formatBandRow = b => {
+      const metrics = [
+        `${b.sentFrames}/${b.plannedFrames} (${t("有效")} ${b.validReplies}`,
+        `CRC ${b.crcPass}/${b.crcFail}`,
+        `${t("超时")} ${b.timeouts}`,
+        `${t("未发")} ${b.untriggeredFrames}`
+      ];
+      if ((b.unknownFrames ?? 0) > 0) {
+        metrics.push(`${t("结果不明")} ${b.unknownFrames}`);
+      }
+      if (b.comparableBytes > 0) {
+        metrics.push(`${b.comparableBytes}B Δ${b.diffBytes}B/${b.diffBits}bit`);
+      }
+      metrics.push(`${recoveryLabel(b.recoveryState)})`);
+      const statsText = metrics.join(" · ");
+      if (b.status === "pass") return [`${b.baud} bps`, `${t("通过")} · ${statsText} · ${b.elapsedMs}ms`, false];
+      if (b.status === "fail") return [`${b.baud} bps`, `${t("失败")} (${b.error}) · ${statsText}`, true];
+      if (b.status === "running") return [`${b.baud} bps`, t("检测中…"), false];
+      if (b.status === "untested") return [`${b.baud} bps`, t("未测试"), false];
+      return [`${b.baud} bps`, t("待测试"), false];
+    };
+    try {
+      renderSelfTest("等待设备应答");
+      const selfRes = await execDiagAtWithRetry("AT+MCUSELFTEST?", "+MCUSELFTEST", 5000, { isCancelled: () => Boolean(txCancel.cancelled) });
+      if (!selfRes.ok || typeof selfRes.data?.nor_ready !== "boolean" || typeof selfRes.data?.queue_ready !== "boolean") {
+        renderSelfTest("自检未完成，请确认连接和固件支持");
+        return;
+      }
+      const coreVal = selfRes.data;
+      if (coreVal.nor_ready) byId("bootDiagnostic").hidden = true;
+      const coreFault = !coreVal.nor_ready || !coreVal.queue_ready;
+      const coreRows = buildCoreSelfTestRows(coreVal);
+      renderSelfTest(coreFault ? "检测到存储异常" : "正在执行 7 档 RS232 速率链路自检", coreRows, coreVal.sn);
+
+      const base = await prepareBaudProbeBaseline(null, { isCancelled: () => Boolean(txCancel.cancelled) });
+      if (!base.ok) {
+        renderSelfTest(base.reason, coreRows, coreVal.sn);
+        return;
+      }
+      if (!base.supported) {
+        renderSelfTest(
+          coreFault ? "检测到存储异常" : "存储检查通过",
+          [...coreRows, ["RS232 速率扫描", t("当前 MCU 固件不支持多波特率链路自检"), false]],
+          coreVal.sn
+        );
+        return;
+      }
+
+      origBaud = base.runOrigEffective;
+
+      const sweep = await runBaudSelfTestSweep({
+        execAt: execLocalAt,
+        reopenBaud: reopenForBaudSweep,
+        disconnectPort: disconnectForBaudSweep,
+        ensureSafeChannel: async () => ensureDiagSafeChannel(),
+        runOrigEffective: origBaud,
+        baselineIdentity: base.baselineIdentity,
+        baselineRs232: base.baselineRs232,
+        capability: base.cap,
+        targetBauds: Number.isInteger(selectedBand) ? [selectedBand] : null,
+        frameCountForBaud: presetFrames > 0 ? () => presetFrames : undefined,
+        isCancelled: () => Boolean(txCancel.cancelled),
+        onBandUpdate: bands => {
+          renderSelfTest("正在执行 7 档 RS232 速率链路自检", [...coreRows, ...bands.map(formatBandRow)], coreVal.sn);
+        }
+      });
+
+      byId("baudSelect").value = String(origBaud);
+      const summary = txCancel.cancelled || sweep.cancelled
+        ? "自检已取消"
+        : coreFault
+          ? "检测到存储异常"
+          : sweep.allPassed
+            ? (Number.isInteger(selectedBand)
+              ? "指定单档 RS232 链路自检通过（仅证明当前线缆/转接头/样本应用层校验）"
+              : "设备与 7 档 RS232 链路自检通过（仅证明当前线缆/转接头/样本应用层校验）")
+            : "检测到 RS232 速率或链路异常";
+      renderSelfTest(summary, [...coreRows, ...sweep.bands.map(formatBandRow)], coreVal.sn);
+    } finally {
+      if (activeBaudSweepCancelToken === txCancel) activeBaudSweepCancelToken = null;
+      client.setLineErrorRecovery?.(false);
+      baudSelfTestActive = false;
+      baudSelfTestCancelled = false;
+      baudSelfTestReopening = false;
+      flushDeferredLogs();
+      reconcileDisconnectedAfterBaudSweep();
+      byId("baudSelect").value = String(client.baudRate || origBaud);
+      setControls(client.connected);
+    }
+  }
+
+  function updateSelfTestPlanHint() {
+    const hint = byId("selfTestPlanHint");
+    if (!hint) return;
+    const bandSelection = byId("selfTestBandSelect")?.value || "all";
+    const parsedBand = Number(bandSelection);
+    const singleBand = bandSelection !== "all" && Number.isInteger(parsedBand) && SUPPORTED_RS232_BAUDS.has(parsedBand);
+    const framePreset = byId("selfTestFramesSelect")?.value || "default";
+    const bandCount = singleBand ? 1 : 7;
+    let total = 48;
+    if (framePreset === "64") total = bandCount * 64;
+    else if (framePreset === "256") total = bandCount * 256;
+    else total = singleBand ? 8 : 48;
+    hint.textContent = t(`共 ${total} 帧`);
+  }
+  byId("selfTestBandSelect")?.addEventListener("change", updateSelfTestPlanHint);
+  byId("selfTestFramesSelect")?.addEventListener("change", updateSelfTestPlanHint);
+  updateSelfTestPlanHint();
+
+  byId("selfTestButton")?.addEventListener("click", () => runAction(runDeviceSelfTest));
+  byId("cancelSelfTestButton")?.addEventListener("click", () => {
+    if (activeBaudSweepCancelToken?.commitSent) {
+      appendSystem("已提交，结果待回读");
+      return;
+    }
+    if (activeBaudSweepCancelToken) {
+      activeBaudSweepCancelToken.cancelled = true;
+    }
+    baudSelfTestCancelled = true;
+    if (btBaudCoordLock) btBaudCoordLock.cancelled = true;
+  });
+
   byId("enterMaintenanceButton").addEventListener("click", () => runAction(enterMaintenance));
   byId("exitMaintenanceButton").addEventListener("click", () => runAction(async () => {
     beginMaintenance("exit");
     try {
       await sendAt("AT+MCUCFG=0");
     } catch (error) {
-      clearPendingMaintenance();
+      invalidateMaintenanceSession("维护状态未知", "warn");
       throw error;
     }
   }));
   byId("changeBaudButton").addEventListener("click", () => runAction(async () => {
-    if (pendingBaud) throw new Error("已有改速操作进行中");
-    pendingBaud = Number(byId("newBaudSelect").value);
-    pendingBaudTimer = setTimeout(() => {
-      clearPendingBaud();
-      appendSystem("改速未收到确认，请核对设备实际波特率后重试");
-    }, 10000);
+    if (pendingBaud || baudSelfTestActive) throw new Error("已有改速或自检操作进行中");
+    const targetBaud = Number(byId("newBaudSelect").value);
+    const txCancel = { id: ++baudSweepTxSeq, cancelled: false, commitSent: false };
+    activeBaudSweepCancelToken = txCancel;
     try {
-      await sendAt(`AT+MCURS232=${pendingBaud}`);
-    } catch (error) {
-      clearPendingBaud();
-      throw error;
+      if (targetBaud >= 128000) {
+        await verifyHighSpeedLinkBeforeWrite(targetBaud, { cancelToken: txCancel });
+      }
+      if (txCancel.cancelled) throw new Error("已取消修改波特率");
+      if (!client.connected) throw new Error("请先连接串口");
+      if (targetBaud >= 128000 || pendingMaintenance || effectiveMode === 1) {
+        ensureDiagSafeChannel();
+      }
+      if (txCancel.cancelled) throw new Error("已取消修改波特率");
+      pendingBaud = targetBaud;
+      pendingBaudTimer = setTimeout(() => {
+        clearPendingBaud();
+        appendSystem("改速未收到确认，请核对设备实际波特率后重试");
+      }, 10000);
+      txCancel.commitSent = true;
+      setControls(client.connected);
+      try {
+        await sendAt(`AT+MCURS232=${pendingBaud}`);
+      } catch (error) {
+        clearPendingBaud();
+        throw error;
+      }
+    } finally {
+      if (activeBaudSweepCancelToken === txCancel) activeBaudSweepCancelToken = null;
+      setControls(client.connected);
     }
   }));
   byId("sendTextButton").addEventListener("click", () => runAction(async () => {
@@ -1348,6 +1956,11 @@ function init() {
     await sendBytes(bytes, "RAW HEX");
   }));
   byId("clearLogButton").addEventListener("click", () => {
+    if (logFlushTimer !== null) {
+      clearTimeout(logFlushTimer);
+      logFlushTimer = null;
+    }
+    pendingRawLogChunks = [];
     logs.length = 0;
     readableLog.clear();
     byId("serialLog").textContent = "";
@@ -1418,7 +2031,7 @@ function init() {
       baudRate: Number(client.baudRate) || 0,
       hasLingeringResource: Boolean(client.hasLingeringResource?.()),
       busy: Boolean(
-        extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight || btBaudCoordLock
+        extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || baudSelfTestActive || commandInFlight || btBaudCoordLock
       ),
       identity: { ...wiredBtContext }
     }),
@@ -1429,11 +2042,14 @@ function init() {
       if (btBaudCoordLock) {
         throw new Error("已有蓝牙改速协调事务正在进行中");
       }
-      if (extensionExclusive || otaInput || pendingBaud || baudSwitching || pendingMaintenance || pendingQuery || commandInFlight) {
+      if (extensionExclusive || otaInput || pendingBaud || baudSwitching || baudSelfTestActive || pendingMaintenance || pendingQuery || commandInFlight) {
         throw new Error("当前有线串口正在执行升级、维护或查询任务，请等待完成后再通过蓝牙修改波特率");
       }
       const lingering = Boolean(client.hasLingeringResource?.());
       if (!client.connected && !lingering) {
+        if (targetBaud >= 128000) {
+          throw new Error("仅蓝牙在线时禁止升至 128000/256000 bps 高速档；请先连接同一设备的有线串口并完成 8 帧链路预检，或选择 9600~115200 bps");
+        }
         return { mode: "no_wired" };
       }
       if (!client.connected && lingering) {
@@ -1441,6 +2057,9 @@ function init() {
       }
       const identityCheck = compareTerminalIdentity(wiredBtContext, btIdentity);
       if (identityCheck.relation === "different") {
+        if (targetBaud >= 128000) {
+          throw new Error("当前蓝牙与已连接的有线串口不是同一设备，禁止通过蓝牙下发 128000/256000 bps 高速波特率");
+        }
         return { mode: "different_terminal", identityCheck };
       }
       if (identityCheck.relation !== "same") {
@@ -1449,33 +2068,84 @@ function init() {
       const oldPort = client.port;
       const oldBaud = Number(client.baudRate) || 0;
       const oldSessionId = client.sessionId || wiredIdentitySessionId;
+      const initialWiredUid = normalizeUid24(wiredBtContext.mcuUid);
+      const expectedBtUid = normalizeUid24(btIdentity?.mcuUid);
+      const btSessionEpoch = Number(btIdentity?.sessionEpoch) || 0;
+      if (targetBaud >= 128000) {
+        if (!expectedBtUid || btSessionEpoch <= 0) {
+          throw new Error("当前蓝牙 SPP 会话缺少有效 24 位 UID 或会话无效，已阻止蓝牙下发高速改速");
+        }
+        if (initialWiredUid && initialWiredUid !== expectedBtUid) {
+          throw new Error(`有线读取 UID (${initialWiredUid}) 与当前蓝牙 UID (${expectedBtUid}) 不一致，已阻止蓝牙下发高速改速`);
+        }
+      }
+      const coordCancelToken = { id: ++baudSweepTxSeq, cancelled: false, commitSent: false };
       btBaudCoordLock = {
         txId,
         targetBaud,
         oldBaud,
         oldPort,
         oldSessionId,
-        phase: "releasing"
+        btSessionEpoch,
+        btUid: expectedBtUid,
+        cancelToken: coordCancelToken,
+        cancelled: false,
+        phase: "precheck"
       };
       stopNetworkRefresh();
       stopBtNamePoll();
       setControls(false);
-      appendSystem(`蓝牙同板改速事务 #${txId}：正在安全释放有线串口（原 ${oldBaud} bps -> 目标 ${targetBaud} bps）`);
-      setConnectionMessage("蓝牙正在为当前同一终端修改 RS232 波特率，正在释放有线串口…", "info");
       try {
+        if (targetBaud >= 128000) {
+          appendSystem(`蓝牙同板改速事务 #${txId}：正在通过有线串口执行 ${targetBaud} bps 8 帧链路预检…`);
+          const preResult = await verifyHighSpeedLinkBeforeWrite(targetBaud, {
+            coordTxId: txId,
+            expectedBtIdentity: btIdentity,
+            expectedWiredUid: initialWiredUid,
+            cancelToken: coordCancelToken
+          });
+          if (btBaudCoordLock?.cancelled || coordCancelToken.cancelled) {
+            throw new Error("蓝牙高速改速已在提交前被取消");
+          }
+          if (!client.connected) {
+            throw new Error("有线串口在预检后断开，已阻止蓝牙下发高速改速");
+          }
+          btBaudCoordLock.oldPort = client.port;
+          btBaudCoordLock.oldBaud = Number(client.baudRate) || 0;
+          btBaudCoordLock.oldSessionId = client.sessionId || wiredIdentitySessionId;
+          btBaudCoordLock.wiredUid = preResult?.wiredUid || normalizeUid24(wiredBtContext.mcuUid);
+        }
+        if (btBaudCoordLock?.cancelled || coordCancelToken.cancelled) {
+          throw new Error("蓝牙高速改速已在释放有线端口前被取消");
+        }
+        btBaudCoordLock.phase = "releasing";
+        appendSystem(`蓝牙同板改速事务 #${txId}：正在安全释放有线串口（原 ${btBaudCoordLock.oldBaud} bps -> 目标 ${targetBaud} bps）`);
+        setConnectionMessage("蓝牙正在为当前同一终端修改 RS232 波特率，正在释放有线串口…", "info");
         await client.disconnect(false);
         if (client.hasLingeringResource?.() || client.state === "cleanup_failed") {
           throw new Error("有线串口未能确认释放完成");
         }
+        if (btBaudCoordLock?.cancelled || coordCancelToken.cancelled) {
+          throw new Error("蓝牙高速改速已在发送永久改速前被取消");
+        }
       } catch (error) {
         btBaudCoordLock = null;
         setControls(Boolean(client.connected));
-        throw new Error(`有线串口释放失败，已阻止蓝牙下发改速：${error?.message ?? error}`);
+        throw new Error(`有线高速预检或释放失败，已阻止蓝牙下发改速：${error?.message ?? error}`);
       }
       btBaudCoordLock.phase = "bt_writing";
       setControls(false);
       setConnectionMessage("有线串口已安全释放，正在通过蓝牙写入并回读新 RS232 波特率…", "info");
-      return { mode: "coordinated", txId, oldBaud, oldSessionId, identityCheck };
+      return {
+        mode: "coordinated",
+        txId,
+        oldBaud,
+        oldSessionId,
+        btSessionEpoch,
+        btUid: expectedBtUid,
+        wiredUid: btBaudCoordLock.wiredUid || initialWiredUid,
+        identityCheck
+      };
     },
     completeBluetoothBaudTx: async ({
       txId,
@@ -1577,12 +2247,12 @@ function init() {
   if (typeof initBluetoothPage === "function") {
     btPageController = initBluetoothPage({
       isWiredBusy: () => Boolean(
-        extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight
+        extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || baudSelfTestActive || commandInFlight
       ),
       wiredBaudCoordinator,
       queryWiredBtContext: async () => {
         if (!client.connected) throw new Error("当前未连接有线串口");
-        if (extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight || btBaudCoordLock) {
+        if (extensionExclusive || otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || baudSelfTestActive || commandInFlight || btBaudCoordLock) {
           throw new Error("当前有线串口正忙，请稍后读取");
         }
         stopBtNamePoll();
@@ -1608,7 +2278,7 @@ function init() {
       appendLog,
       appendSystem,
       isConsoleBusy: () => Boolean(
-        otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || commandInFlight || btPageController?.isBusy?.()
+        otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || baudSelfTestActive || commandInFlight || btPageController?.isBusy?.()
       ),
       onEnterExclusive: () => {
         stopNetworkRefresh();
@@ -1616,7 +2286,7 @@ function init() {
         resetQuery();
         clearPendingBaud();
         clearPendingMaintenance();
-        commandInFlight = false;
+        setCommandInFlight(false);
         textStream = "";
         extensionExclusive = true;
         wiredViewVisible = false;
@@ -1625,7 +2295,7 @@ function init() {
       onExitExclusive: () => {
         extensionExclusive = false;
         wiredViewVisible = true;
-        commandInFlight = false;
+        setCommandInFlight(false);
         textStream = "";
         btPageController?.setExternalExclusive?.(false);
         setControls(client.connected);

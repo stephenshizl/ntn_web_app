@@ -3083,6 +3083,8 @@ export function initFactoryTest(bridge, initOptions = {}) {
             <option value="38400">38400</option>
             <option value="57600">57600</option>
             <option value="115200">115200</option>
+            <option value="128000">128000</option>
+            <option value="256000">256000</option>
           </select>
         </label>
         <label><span data-ft="来料工作模式">来料工作模式</span>

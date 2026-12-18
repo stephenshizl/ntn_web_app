@@ -7,7 +7,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { packRelease, verifyCustomerNoLeak } from "../scripts/pack-release.mjs";
+import { packRelease, verifyBundleModuleDependencies, verifyCustomerNoLeak } from "../scripts/pack-release.mjs";
+import { pathToFileURL } from "node:url";
 import { provisionStationAuth } from "../scripts/provision-station-auth.mjs";
 
 function getFreePort() {
@@ -143,6 +144,7 @@ test("双目标白名单打包裁剪与仓库外干净目录双启动路径 (Nod
   try {
     const factoryRes = await packRelease("factory", { distRoot: tempDist });
     assert.ok(factoryRes.files.includes("package.json"));
+    assert.ok(factoryRes.files.includes("src/baud-probe.js"));
     assert.ok(factoryRes.files.includes("src/factory-test.js"));
     assert.ok(factoryRes.files.includes("src/factory-test.css"));
     assert.ok(factoryRes.files.includes("station-gate.mjs"));
@@ -153,7 +155,10 @@ test("双目标白名单打包裁剪与仓库外干净目录双启动路径 (Nod
 
     const customerRes = await packRelease("customer", { distRoot: tempDist });
     assert.ok(customerRes.files.includes("package.json"));
+    assert.ok(customerRes.files.includes("src/baud-probe.js"));
     assert.ok(!customerRes.files.includes("src/factory-test.js"));
+    await import(pathToFileURL(join(customerRes.outDir, "src", "baud-probe.js")).href);
+    await import(pathToFileURL(join(factoryRes.outDir, "src", "baud-probe.js")).href);
     assert.ok(!customerRes.files.includes("src/factory-test.css"));
     assert.ok(!customerRes.files.includes("station-gate.mjs"));
     assert.ok(!customerRes.files.includes("station_gate.py"));
@@ -172,10 +177,15 @@ test("双目标白名单打包裁剪与仓库外干净目录双启动路径 (Nod
     const missingIds = [...usedIds].filter(id => !htmlIds.has(id));
     assert.deepEqual(missingIds, [], "客户裁剪版 index.html 必须满足 app.js 全部控件 ID 契约");
 
-    // Verify customer package clean out-of-repo startup on both Node and Python
+    // Verify missing runtime dependency causes pack dependency check to fail immediately
+    await rm(join(customerRes.outDir, "src", "baud-probe.js"));
+    await assert.rejects(() => verifyBundleModuleDependencies(customerRes.outDir), /baud-probe\.js/);
+
+    // Verify customer package clean out-of-repo startup on both Node and Python (re-pack clean first)
+    const customerClean = await packRelease("customer", { distRoot: tempDist });
     for (const kind of ["node", "python"]) {
       const port = await getFreePort();
-      const srv = await startOutOfRepoServer(kind, customerRes.outDir, port);
+      const srv = await startOutOfRepoServer(kind, customerClean.outDir, port);
       try {
         assert.equal((await fetch(`${srv.url}/`)).status, 200);
         assert.equal((await fetch(`${srv.url}/src/app.js`)).status, 200);

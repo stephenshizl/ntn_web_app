@@ -184,6 +184,8 @@ test('app.js wired connect and +MCUBTIDENT events throw zero ReferenceError when
     inspectMcuPackage: () => ({}), OtaInput: class {}, sendMcuPackage: async () => {},
     NTN_STATE: {}, openNtnUpgradeSession: async () => {}, prepareNtnPackage: async () => {}, queryNtnCapability: async () => {},
     extractReleaseApp: () => ({}),
+    runBaudSelfTestSweep: async () => ({ supported: false, allPassed: false, bands: [] }),
+    RS232_BAUD_RATES: [9600, 19200, 38400, 57600, 115200, 128000, 256000],
     buildAtBytes: () => new Uint8Array(), buildTextBytes: () => new Uint8Array(),
     bytesToEscapedText: () => '', bytesToHex: () => '',
     extractJsonResponse: (line, prefix) => line.startsWith(prefix + ':') ? JSON.parse(line.slice(prefix.length + 1)) : null,

@@ -17,6 +17,7 @@ const ROOT_RUNTIME_FILES = [
 
 const SRC_COMMON_FILES = [
   "src/app.js",
+  "src/baud-probe.js",
   "src/bt-ble-ota.js",
   "src/bt-page.css",
   "src/bt-page.js",
@@ -93,6 +94,51 @@ async function listFilesRecursive(dir) {
     }
   }
   return files;
+}
+
+export async function verifyBundleModuleDependencies(bundleDir) {
+  const files = await listFilesRecursive(bundleDir);
+  const visited = new Set();
+  const missing = [];
+
+  async function walk(filePath) {
+    const abs = resolve(filePath);
+    if (visited.has(abs)) return;
+    visited.add(abs);
+    if (!/\.(?:m?js)$/i.test(abs)) return;
+    const text = await readFile(abs, "utf8");
+    const importRe = /(?:import|export)\s+(?:[^"'`]*?\s+from\s+)?["'](\.[^"']+)["']|import\(\s*["'](\.[^"']+)["']\s*\)/g;
+    for (const m of text.matchAll(importRe)) {
+      const spec = m[1] ?? m[2];
+      if (!spec) continue;
+      const target = resolve(dirname(abs), spec);
+      if (!files.some(f => resolve(f) === target)) {
+        missing.push(`${relative(bundleDir, abs).replace(/\\/g, "/")} -> ${spec}`);
+      } else {
+        await walk(target);
+      }
+    }
+  }
+
+  const htmlPath = join(bundleDir, "index.html");
+  if (files.some(f => resolve(f) === resolve(htmlPath))) {
+    const htmlText = await readFile(htmlPath, "utf8");
+    for (const m of htmlText.matchAll(/<script\b[^>]*\bsrc=["'](\.[^"']+)["']/gi)) {
+      const target = resolve(bundleDir, m[1]);
+      if (!files.some(f => resolve(f) === target)) {
+        missing.push(`index.html -> ${m[1]}`);
+      } else {
+        await walk(target);
+      }
+    }
+  }
+  for (const f of files) {
+    if (/\.(?:m?js)$/i.test(f)) await walk(f);
+  }
+  if (missing.length > 0) {
+    throw new Error(`打包依赖校验失败，缺少相对模块: ${missing.join(", ")}`);
+  }
+  return files.length;
 }
 
 export async function verifyCustomerNoLeak(customerDir) {
@@ -177,6 +223,7 @@ export async function packRelease(target, options = {}) {
     const files = await listFilesRecursive(outDir);
     verifiedFiles = files.map(f => relative(outDir, f).replace(/\\/g, "/")).sort();
   }
+  await verifyBundleModuleDependencies(outDir);
 
   return { target, outDir, files: verifiedFiles };
 }

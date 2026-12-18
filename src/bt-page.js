@@ -16,12 +16,19 @@ import {
   shouldRefreshModem,
   validEndpointHost
 } from "./ctrl2-codec.js";
+import { RS232_BAUD_RATES } from "./protocol.js";
 import { BtSppClient, hasCtrl2LocalOk } from "./bt-spp-client.js";
 import { onUiLanguageChange, t } from "./i18n.js";
 import { BtBleOtaController, evaluateBleCandidateSelection, normalizeMac } from "./bt-ble-ota.js";
 
 const BT_NAME_PATTERN = /^[A-Za-z0-9_-]{1,31}$/;
 const SETTINGS_READ_SEQ = ["AT+MCUMODE?", "AT+MCUHOST?", "AT+MCUPORT?", "AT+MCURS232?"];
+
+function normalizeUid24(value) {
+  const clean = String(value ?? "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+  if (!/^[0-9A-F]{24}$/.test(clean) || /^0+$/.test(clean)) return "";
+  return clean;
+}
 
 function parseStrictJsonInteger(value) {
   if (typeof value === "number") {
@@ -331,6 +338,8 @@ export function buildBluetoothConsoleMarkup() {
               <option value="38400">38400</option>
               <option value="57600">57600</option>
               <option value="115200" selected>115200</option>
+              <option value="128000">128000</option>
+              <option value="256000">256000</option>
             </select>
           </label>
           <button id="btBaudSetBtn" type="button" disabled>写入 RS232 波特率</button>
@@ -2551,20 +2560,45 @@ export class BluetoothPageController {
 
   getCurrentSppIdentityForCoord() {
     const ident = this.lastIdentityData ?? this.spp.terminalIdentity ?? {};
+    const rawUid = ident.mcu_uid ?? this.spp.terminalVersion?.uid ?? "";
     return {
       sessionEpoch: this.spp.isConnected() ? this.spp.epoch : 0,
       mac: normalizeMac(this.currentSppMac || ident.mac || ""),
-      mcuUid: String(ident.mcu_uid ?? "").trim(),
+      mcuUid: normalizeUid24(rawUid),
       imei: String(ident.imei ?? "").trim(),
       terminalSn: String(ident.terminal_sn ?? "").trim(),
       modemSn: String(ident.modem_sn ?? "").trim()
     };
   }
 
+  async ensureSppUidForHighSpeed(sessionToken, sessionEpoch) {
+    let btUid = this.getCurrentSppIdentityForCoord().mcuUid;
+    if (btUid) return btUid;
+    const verReply = await this.spp.sendLocal("AT+MCUVER?", { timeoutMs: 4000 });
+    if (!this.isSppSessionValid(sessionToken, sessionEpoch)) {
+      throw new Error("蓝牙 SPP 会话已变更或断开，已阻止写入高速波特率");
+    }
+    if (!hasCtrl2LocalOk(verReply)) {
+      throw new Error("蓝牙 SPP 读取 AT+MCUVER? 未返回完整 OK，已阻止写入高速波特率");
+    }
+    const verJson = extractPrefixedJson(verReply, "+MCUVER:");
+    btUid = normalizeUid24(verJson?.uid);
+    if (!btUid) {
+      throw new Error("当前蓝牙 SPP 会话缺少有效 24 位设备 UID，禁止写入 128000/256000 bps 高速波特率");
+    }
+    if (verJson && typeof verJson === "object") {
+      this.spp.terminalVersion = { ...(this.spp.terminalVersion || {}), ...verJson, uid: btUid };
+    }
+    return btUid;
+  }
+
   async writeRs232Baud() {
     if (this.settingsBusy) throw new Error("终端设置读写正在进行中");
+    if (this.isBleSessionBusy() || this.confirmingAction || this.selfTestBusy || this.modemBusy || this.gnssBusy) {
+      throw new Error("蓝牙控制台其他操作正在进行，请等待完成后再修改波特率");
+    }
     const targetBaud = Number(this.byId("btBaudSelect")?.value ?? 115200);
-    if (!Number.isInteger(targetBaud) || ![9600, 19200, 38400, 57600, 115200].includes(targetBaud)) {
+    if (!Number.isInteger(targetBaud) || !RS232_BAUD_RATES.includes(targetBaud)) {
       throw new Error(`不支持的目标波特率：${targetBaud}`);
     }
     const sessionToken = this.sppSessionToken;
@@ -2579,6 +2613,7 @@ export class BluetoothPageController {
 
     let coordinated = false;
     let coordSettled = false;
+    let pinnedBtUid = "";
     const settleCoord = async payload => {
       if (!coordinated || coordSettled) return null;
       coordSettled = true;
@@ -2587,19 +2622,37 @@ export class BluetoothPageController {
 
     try {
       if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+      if (targetBaud >= 128000 && typeof this.wiredBaudCoordinator?.beginBluetoothBaudTx !== "function") {
+        throw new Error("修改 128000/256000 bps 高速波特率前，必须先连接同一设备的有线串口完成 8 帧链路预检");
+      }
+      if (targetBaud >= 128000) {
+        pinnedBtUid = await this.ensureSppUidForHighSpeed(sessionToken, sessionEpoch);
+      }
+      let coord = null;
       if (this.wiredBaudCoordinator?.beginBluetoothBaudTx) {
-        const coord = await this.wiredBaudCoordinator.beginBluetoothBaudTx({
+        coord = await this.wiredBaudCoordinator.beginBluetoothBaudTx({
           txId,
           targetBaud,
           btIdentity: this.getCurrentSppIdentityForCoord()
         });
         coordinated = coord?.mode === "coordinated";
-        if (!this.isSppSessionValid(sessionToken, sessionEpoch)) {
+        if (!this.isSppSessionValid(sessionToken, sessionEpoch) || coord?.cancelled) {
           if (coordinated) {
             coordSettled = true;
-            this.wiredBaudCoordinator.abortBluetoothBaudTx?.(txId, "spp_session_invalid");
+            this.wiredBaudCoordinator.abortBluetoothBaudTx?.(txId, coord?.cancelled ? "user_cancelled" : "spp_session_invalid");
           }
+          if (coord?.cancelled) throw new Error("已取消蓝牙高速波特率修改，未发送永久写命令");
           return null;
+        }
+        if (targetBaud >= 128000) {
+          const liveBt = this.getCurrentSppIdentityForCoord();
+          if (liveBt.sessionEpoch !== sessionEpoch || !liveBt.mcuUid || liveBt.mcuUid !== pinnedBtUid) {
+            if (coordinated) {
+              coordSettled = true;
+              this.wiredBaudCoordinator.abortBluetoothBaudTx?.(txId, "bt_identity_changed");
+            }
+            throw new Error("预检期间蓝牙设备会话或 UID 发生变化，已阻止发送永久改速命令");
+          }
         }
       }
 

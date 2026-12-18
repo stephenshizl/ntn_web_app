@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import * as protocol from '../src/protocol.js';
 import * as mcuOta from '../src/mcu-ota.js';
 import { extractReleaseApp } from '../src/release-hex.js';
+import { runBaudSelfTestSweep } from '../src/baud-probe.js';
 
 async function app(supported=true) {
   const elements=new Map();
@@ -27,7 +28,7 @@ async function app(supported=true) {
     emit(name,detail){this.dispatchEvent(new CustomEvent(name,{detail}));}
   }
   const timers=new Map();let nextTimer=1;
-  const context={...protocol,...mcuOta,extractReleaseApp,SerialClient:FakeSerialClient,initI18n(){},t:s=>s,TextDecoder,TextEncoder,CustomEvent,Uint8Array,DataView,Date,
+  const context={...protocol,...mcuOta,extractReleaseApp,runBaudSelfTestSweep,SerialClient:FakeSerialClient,initI18n(){},t:s=>s,TextDecoder,TextEncoder,CustomEvent,Uint8Array,DataView,Date,
     document:{getElementById:element,querySelectorAll:()=>[],
       createElement:()=>({textContent:'',classList:{toggle(){}}})},navigator:supported?{serial:{addEventListener(){}}}:{},
     localStorage:{getItem(){return null;},setItem(){}},
@@ -475,4 +476,33 @@ test('RAW status polling waits for explicit maintenance entry', async () => {
   assert.ok(entering);
   assert.equal(queries, 0);
   await a.client.disconnect(); await drain();
+});
+
+test('corrupted leading glitch before ERROR and query timeout both release commandInFlight without busy lockup', async () => {
+  const a = await app();
+  await a.rx('+MCUSTAT:{"mode":0}\r\nOK\r\n');
+
+  await a.click('simQueryButton');
+  assert.equal(a.client.writes.at(-1), 'AT+CPIN?\r\n');
+  a.client.emit('rx', new Uint8Array([0xff, 0x45, 0x52, 0x52, 0x4f, 0x52, 0x0d, 0x0a]));
+  await a.settle();
+  assert.equal(a.element('simValue').textContent, '查询失败，状态未知');
+  assert.match(a.element('queryMessage').textContent, /AT\+CPIN\?.*设备返回错误/);
+
+  await a.click('networkQueryButton');
+  assert.equal(a.client.writes.at(-1), 'AT+CEREG?\r\n');
+  a.client.emit('rx', new Uint8Array([0xff, ...new TextEncoder().encode('+CEREG:0,0\r\nOK\r\n')]));
+  await a.settle();
+  assert.equal(a.element('networkValue').textContent, '未入网');
+
+  await a.click('simQueryButton');
+  assert.equal(a.client.writes.at(-1), 'AT+CPIN?\r\n');
+  const queryTimer = [...a.timers.values()].find(t => !t.interval && t.ms === 5000);
+  assert.ok(queryTimer);
+  queryTimer.fn();
+  await a.settle();
+
+  await a.click('networkQueryButton');
+  assert.equal(a.client.writes.at(-1), 'AT+CEREG?\r\n');
+  assert.doesNotMatch(a.element('connectionMessage').textContent, /当前通道忙/);
 });

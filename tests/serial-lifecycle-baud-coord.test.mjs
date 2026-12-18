@@ -9,6 +9,7 @@ import { BluetoothPageController } from "../src/bt-page.js";
 import { CTRL2_TYPE, Ctrl2Decoder, encodeCtrl2Frame } from "../src/ctrl2-codec.js";
 import * as protocol from "../src/protocol.js";
 import * as mcuOta from "../src/mcu-ota.js";
+import { runBaudSelfTestSweep, crc32IsoHdlc, invertHex } from "../src/baud-probe.js";
 import { extractReleaseApp } from "../src/release-hex.js";
 import { getUiLanguage, initI18n, onUiLanguageChange, setUiLanguage, t } from "../src/i18n.js";
 
@@ -424,7 +425,7 @@ async function mountIntegratedApp({ port }) {
         hidden: false,
         checked: false,
         dataset: {},
-        options: ["9600", "19200", "38400", "57600", "115200"].map(v => ({ value: v })),
+        options: ["9600", "19200", "38400", "57600", "115200", "128000", "256000"].map(v => ({ value: v })),
         handlers: {},
         replaceChildren(...c) { this.children = c; },
         showModal() {},
@@ -437,6 +438,7 @@ async function mountIntegratedApp({ port }) {
 
   let capturedInitBtOpts = null;
   let capturedClient = null;
+  let activeBtCtrl = null;
   const storage = new Map();
   const localStorage = {
     getItem: k => storage.get(k) ?? null,
@@ -468,11 +470,17 @@ async function mountIntegratedApp({ port }) {
     ...protocol,
     ...mcuOta,
     extractReleaseApp,
+    runBaudSelfTestSweep,
     SerialClient: InstrumentedSerialClient,
     initBluetoothPage: opts => {
       capturedInitBtOpts = opts;
       return {
-        isBusy: () => false,
+        isBusy: () => Boolean(activeBtCtrl?.isBusy?.()),
+        get isBleSessionBusy() { return () => Boolean(activeBtCtrl?.isBleSessionBusy?.()); },
+        get confirmingAction() { return Boolean(activeBtCtrl?.confirmingAction); },
+        get selfTestBusy() { return Boolean(activeBtCtrl?.selfTestBusy); },
+        get modemBusy() { return Boolean(activeBtCtrl?.modemBusy); },
+        get gnssBusy() { return Boolean(activeBtCtrl?.gnssBusy); },
         setWiredSerialContext: () => {},
         setExternalExclusive: () => {}
       };
@@ -513,6 +521,7 @@ async function mountIntegratedApp({ port }) {
   return {
     client: capturedClient,
     coordinator: capturedInitBtOpts.wiredBaudCoordinator,
+    attachBtController: c => { activeBtCtrl = c; },
     element: makeEl,
     storage,
     sendText: async text => {
@@ -537,7 +546,7 @@ function makeMinimalBtPage(coordinator, { sppSendLocalImpl, sppMac = "AA:BB:CC:D
         disabled: false,
         hidden: false,
         dataset: {},
-        options: ["9600", "19200", "38400", "57600", "115200"].map(v => ({ value: v })),
+        options: ["9600", "19200", "38400", "57600", "115200", "128000", "256000"].map(v => ({ value: v })),
         addEventListener() {}
       });
     }
@@ -852,4 +861,175 @@ test("U10: language switch translates cleanup_failed/FramingError UI while prese
   await tick();
   assert.equal(app.client.state, SERIAL_STATE.DISCONNECTED);
   assert.equal(port.isOpen, false);
+});
+
+test("Step1 high-speed bauds: BT writeRs232Baud supports 128000/256000 after 8-frame wired pre-check and rejects offline/unsupported rates", async () => {
+  const port = createMockSerialPort();
+  const app = await mountIntegratedApp({ port });
+  await app.client.open(port, 19200);
+  port.injectRx(new TextEncoder().encode('+MCUBTIDENT:{"mac":"AA:BB:CC:DD:EE:01"}\r\nOK\r\n'));
+  await tick();
+
+  let targetBaud = 256000;
+  let switchedBaud = 19200;
+  let savedBaud = 19200;
+  let activeSid = "";
+  let probeState = "IDLE";
+  let sppBaudWrites = [];
+  let linkCheckCount = 0;
+  let sppUid = "00112233445566778899AABB";
+
+  const { ctrl, spp, byId } = makeMinimalBtPage(app.coordinator, {
+    sppMac: "AA:BB:CC:DD:EE:01",
+    sppSendLocalImpl: async cmd => {
+      if (cmd === "AT+MCUVER?") {
+        return `\r\n+MCUVER:{"fw":"1.0.25","ctrl":2,"uid":"${sppUid}"}\r\nOK\r\n`;
+      }
+      if (cmd === `AT+MCURS232=${targetBaud}`) {
+        sppBaudWrites.push(cmd);
+        savedBaud = targetBaud;
+        switchedBaud = targetBaud;
+        return `\r\n+MCUAPPLY:{"state":"APPLIED","baud":${targetBaud},"persisted":true}\r\nOK\r\n`;
+      }
+      if (cmd === "AT+MCUMODE?") return '\r\n+MCUMODE:{"saved":0,"effective":0,"persisted":true}\r\nOK\r\n';
+      if (cmd === "AT+MCUHOST?") return '\r\n+MCUHOST:{"host":"1.2.3.4","persisted":true}\r\nOK\r\n';
+      if (cmd === "AT+MCUPORT?") return '\r\n+MCUPORT:{"remote":9000,"local":0,"persisted":true}\r\nOK\r\n';
+      if (cmd === "AT+MCURS232?") return `\r\n+MCURS232:{"saved_baud":${savedBaud},"effective_baud":${switchedBaud},"persisted":true}\r\nOK\r\n`;
+      return "\r\nOK\r\n";
+    }
+  });
+  ctrl.spp.terminalVersion = { fw: "1.0.25", ctrl: 2, uid: sppUid };
+  app.attachBtController(ctrl);
+
+  let wiredUid = "00112233445566778899AABB";
+  byId("btBaudSelect").value = "256000";
+  const origWrite = app.client.write.bind(app.client);
+  app.client.write = async bytes => {
+    const txt = new TextDecoder().decode(bytes).trim();
+    await origWrite(bytes);
+    setTimeout(() => {
+      if (!port.isOpen) return;
+      if (txt === "AT+MCUCAP?") {
+        port.injectRx(new TextEncoder().encode('\r\n+MCUCAP:{"baud_probe":1}\r\nOK\r\n'));
+      } else if (txt === "AT+MCUMODE?") {
+        port.injectRx(new TextEncoder().encode('\r\n+MCUMODE:{"saved":0,"effective":0,"persisted":true}\r\nOK\r\n'));
+      } else if (txt === "AT+MCUVER?") {
+        port.injectRx(new TextEncoder().encode(`\r\n+MCUVER:{"fw":"1.0.25","uid":"${wiredUid}","boot_id":"B1"}\r\nOK\r\n`));
+      } else if (txt === "AT+MCURS232?") {
+        port.injectRx(new TextEncoder().encode(`\r\n+MCURS232:{"saved_baud":${savedBaud},"effective_baud":${app.client.baudRate},"persisted":true}\r\nOK\r\n`));
+      } else if (txt.startsWith("AT+MCUBAUDPROBE=ENTER,")) {
+        const parts = txt.split(",");
+        activeSid = parts[1];
+        probeState = "ACTIVE";
+        port.injectRx(new TextEncoder().encode(`\r\n+MCUBAUDPROBE:{"ver":1,"state":"SWITCHING","sid":"${activeSid}","orig_eff":${savedBaud},"orig_saved":${savedBaud},"target":${parts[2]}}\r\nOK\r\n`));
+      } else if (txt.startsWith("AT+MCULINKCHK=")) {
+        linkCheckCount += 1;
+        const [sid, seqStr, , hex] = txt.slice("AT+MCULINKCHK=".length).split(",");
+        const decoded = new Uint8Array(hex.length / 2);
+        for (let i = 0; i < decoded.length; i += 1) decoded[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+        port.injectRx(new TextEncoder().encode(`\r\n+MCULINKCHK:{"sid":"${sid}","seq":${seqStr},"len":${decoded.length},"ul_ok":true,"rx_crc":"${crc32IsoHdlc(decoded)}","inv":"${invertHex(decoded)}"}\r\nOK\r\n`));
+      } else if (txt.startsWith("AT+MCUBAUDPROBE=RESTORE,")) {
+        probeState = "IDLE";
+        port.injectRx(new TextEncoder().encode(`\r\n+MCUBAUDPROBE:{"ver":1,"state":"IDLE","sid":"${activeSid}","baud":${savedBaud}}\r\nOK\r\n`));
+      } else if (txt === "AT+MCUBAUDPROBE?") {
+        port.injectRx(new TextEncoder().encode(`\r\n+MCUBAUDPROBE:{"ver":1,"state":"${probeState}","orig_eff":${savedBaud},"orig_saved":${savedBaud},"cur":${app.client.baudRate},"err":"NONE"}\r\nOK\r\n`));
+      }
+    }, 0);
+  };
+
+  await app.sendText("AT+MCUMODE?");
+  await tick();
+
+  // R1 regression: First-time precheck without cached wired UID MUST reject swapped DB9 board (0 link frames, 0 SPP writes)
+  wiredUid = "FFEEDDCCBBAA998877665544";
+  await assert.rejects(() => ctrl.writeRs232Baud(), /不一致/);
+  assert.equal(linkCheckCount, 0);
+  assert.equal(sppBaudWrites.length, 0);
+
+  // R1 regression: Missing BT UID blocks 256000 & 128000 (0 SPP writes) even when MAC matches
+  wiredUid = "00112233445566778899AABB";
+  ctrl.spp.terminalVersion = { fw: "1.0.25", ctrl: 2 };
+  sppUid = "";
+  await assert.rejects(() => ctrl.writeRs232Baud(), /24 位.*UID/);
+  assert.equal(sppBaudWrites.length, 0);
+  sppUid = "00112233445566778899AABB";
+  ctrl.spp.terminalVersion = { fw: "1.0.25", ctrl: 2, uid: sppUid };
+
+  const res256 = await ctrl.writeRs232Baud();
+  assert.equal(linkCheckCount, 8);
+  assert.equal(res256.persistState, "persisted");
+  assert.equal(res256.coordResult.wiredVerified, true);
+  assert.equal(app.client.baudRate, 256000);
+  assert.equal(app.element("baudSelect").value, "256000");
+
+  await tick(50);
+  port.injectRx(new TextEncoder().encode('+MCUBTIDENT:{"mac":"AA:BB:CC:DD:EE:01"}\r\nOK\r\n'));
+  await tick();
+  await app.sendText("AT+MCUMODE?");
+  await tick();
+  targetBaud = 128000;
+  byId("btBaudSelect").value = "128000";
+  const res128 = await ctrl.writeRs232Baud();
+  assert.equal(linkCheckCount, 16);
+  assert.equal(res128.persistState, "persisted");
+  assert.equal(res128.coordResult.wiredVerified, true);
+  assert.equal(app.client.baudRate, 128000);
+  assert.equal(app.element("baudSelect").value, "128000");
+
+  // UID swap mid-session blocks permanently writing 256000 over BT with 0 SPP writes
+  await tick(50);
+  port.injectRx(new TextEncoder().encode('+MCUBTIDENT:{"mac":"AA:BB:CC:DD:EE:01"}\r\nOK\r\n'));
+  await tick();
+  await app.sendText("AT+MCUVER?");
+  await tick();
+  await app.sendText("AT+MCUMODE?");
+  await tick();
+  wiredUid = "FFEEDDCCBBAA998877665544";
+  const writesBeforeSwap = sppBaudWrites.length;
+  targetBaud = 256000;
+  byId("btBaudSelect").value = "256000";
+  await assert.rejects(() => ctrl.writeRs232Baud(), /不一致|UID 发生变化/);
+  assert.equal(sppBaudWrites.length, writesBeforeSwap);
+
+  // Low-speed rescue (9600 bps) still allowed without 8-frame high-speed precheck
+  wiredUid = "00112233445566778899AABB";
+  port.injectRx(new TextEncoder().encode('+MCUBTIDENT:{"mac":"AA:BB:CC:DD:EE:01"}\r\nOK\r\n'));
+  await tick();
+  targetBaud = 9600;
+  byId("btBaudSelect").value = "9600";
+  const res9600 = await ctrl.writeRs232Baud();
+  assert.equal(res9600.persistState, "persisted");
+  assert.equal(app.client.baudRate, 9600);
+
+  // R2 regression: Clicking wired cancelSelfTestButton during BT high-speed precheck stops 0 SPP writes
+  port.injectRx(new TextEncoder().encode('+MCUBTIDENT:{"mac":"AA:BB:CC:DD:EE:01"}\r\nOK\r\n'));
+  await tick();
+  await app.sendText("AT+MCUMODE?");
+  await tick();
+  const prevWritesCancel = sppBaudWrites.length;
+  let cancelClicked = false;
+  const checkCancelWrap = app.client.write.bind(app.client);
+  app.client.write = async bytes => {
+    const txt = new TextDecoder().decode(bytes).trim();
+    if (!cancelClicked && txt.startsWith("AT+MCULINKCHK=")) {
+      cancelClicked = true;
+      app.element("cancelSelfTestButton").handlers.click();
+    }
+    return checkCancelWrap(bytes);
+  };
+  targetBaud = 256000;
+  byId("btBaudSelect").value = "256000";
+  await assert.rejects(() => ctrl.writeRs232Baud(), /取消/);
+  assert.equal(sppBaudWrites.length, prevWritesCancel);
+  app.client.write = checkCancelWrap;
+
+  // Offline wired port blocks permanently writing high-speed baud over BT with 0 SPP baud writes
+  await app.client.disconnect();
+  const prevWrites = sppBaudWrites.length;
+  byId("btBaudSelect").value = "256000";
+  await assert.rejects(() => ctrl.writeRs232Baud(), /仅蓝牙在线时禁止升至 128000\/256000 bps 高速档/);
+  assert.equal(sppBaudWrites.length, prevWrites);
+
+  byId("btBaudSelect").value = "230400";
+  await assert.rejects(() => ctrl.writeRs232Baud(), /不支持的目标波特率：230400/);
 });

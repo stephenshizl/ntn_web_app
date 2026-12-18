@@ -6,6 +6,13 @@ export const SERIAL_STATE = Object.freeze({
   CLEANUP_FAILED: "cleanup_failed"
 });
 
+const RECOVERABLE_LINE_ERRORS = new Set([
+  "FramingError",
+  "BreakError",
+  "ParityError",
+  "BufferOverrunError"
+]);
+
 function makeSerialError(error, { stage = "unknown", sessionId = 0, baudRate = 0 } = {}) {
   const rawName = String(error?.rawName ?? error?.name ?? "Error");
   const rawMessage = String(error?.rawMessage ?? error?.message ?? error ?? "未知错误");
@@ -43,9 +50,11 @@ function portAppearsOpen(port) {
 }
 
 export class SerialClient extends EventTarget {
-  constructor({ closeTimeoutMs = 3000 } = {}) {
+  constructor({ closeTimeoutMs = 3000, openTimeoutMs = 4000, writeTimeoutMs = 3000 } = {}) {
     super();
     this.closeTimeoutMs = closeTimeoutMs;
+    this.openTimeoutMs = openTimeoutMs;
+    this.writeTimeoutMs = writeTimeoutMs;
     this.port = null;
     this.reader = null;
     this.readTask = null;
@@ -57,7 +66,16 @@ export class SerialClient extends EventTarget {
     this.activeSession = null;
     this.lastCleanupError = null;
     this.lastActivityAt = 0;
+    this.lineErrorRecovery = false;
     this._opChain = Promise.resolve();
+  }
+
+  setLineErrorRecovery(enabled) {
+    this.lineErrorRecovery = Boolean(enabled);
+  }
+
+  get recoverableLineErrors() {
+    return this.activeSession?.recoverableErrors ?? 0;
   }
 
   static isSupported() { return typeof navigator !== "undefined" && "serial" in navigator; }
@@ -171,14 +189,18 @@ export class SerialClient extends EventTarget {
     });
 
     try {
-      await port.open({
-        baudRate: targetBaud,
-        dataBits: 8,
-        stopBits: 1,
-        parity: "none",
-        flowControl: "none",
-        bufferSize: 4096
-      });
+      await withTimeout(
+        port.open({
+          baudRate: targetBaud,
+          dataBits: 8,
+          stopBits: 1,
+          parity: "none",
+          flowControl: "none",
+          bufferSize: 4096
+        }),
+        this.openTimeoutMs,
+        "等待串口打开超时，底层端口可能被占用或驱动未响应"
+      );
     } catch (error) {
       const wrapped = makeSerialError(error, { stage, sessionId: nextSessionId, baudRate: targetBaud });
       this.connected = false;
@@ -215,6 +237,9 @@ export class SerialClient extends EventTarget {
       readTask: null,
       activeWriter: null,
       writePromises: new Set(),
+      inWrite: 0,
+      lastWriteAt: 0,
+      recoverableErrors: 0,
       closing: false,
       closed: false,
       unexpectedError: null,
@@ -443,11 +468,34 @@ export class SerialClient extends EventTarget {
     }
     const writer = session.port.writable.getWriter();
     session.activeWriter = writer;
+    session.inWrite += 1;
+    session.lastWriteAt = Date.now();
     const writePromise = (async () => {
+      let writeTimer = null;
       try {
-        await writer.write(bytes);
+        const pendingWrite = Promise.resolve(writer.write(bytes));
+        pendingWrite.catch(() => {});
+        if (Number.isFinite(this.writeTimeoutMs) && this.writeTimeoutMs > 0) {
+          await Promise.race([
+            pendingWrite,
+            new Promise((_, reject) => {
+              writeTimer = setTimeout(() => {
+                try {
+                  Promise.resolve(writer.abort?.()).catch(() => {});
+                } catch {
+                  /* ignore abort errors on stalled writer */
+                }
+                reject(Object.assign(new Error("串口写入超时"), { name: "TimeoutError" }));
+              }, this.writeTimeoutMs);
+            })
+          ]);
+        } else {
+          await pendingWrite;
+        }
         if (this.activeSession === session && !session.closing) {
-          this.lastActivityAt = Date.now();
+          const now = Date.now();
+          this.lastActivityAt = now;
+          session.lastWriteAt = now;
           this.emit("tx", bytes);
         }
       } catch (error) {
@@ -457,6 +505,9 @@ export class SerialClient extends EventTarget {
           baudRate: session.baudRate
         });
       } finally {
+        if (writeTimer) clearTimeout(writeTimer);
+        session.inWrite = Math.max(0, session.inWrite - 1);
+        session.lastWriteAt = Date.now();
         try { writer.releaseLock(); } catch { /* already released */ }
         if (session.activeWriter === writer) session.activeWriter = null;
       }
@@ -486,6 +537,7 @@ export class SerialClient extends EventTarget {
         localReader = session.port.readable.getReader();
         session.reader = localReader;
         if (this.activeSession === session) this.reader = localReader;
+        let recoverStream = false;
         try {
           while (!session.closing && this.activeSession === session) {
             const { value, done } = await localReader.read();
@@ -495,10 +547,34 @@ export class SerialClient extends EventTarget {
               this.emit("rx", value);
             }
           }
+        } catch (readErr) {
+          const errName = String(readErr?.rawName ?? readErr?.name ?? "");
+          const txCrosstalkWindow = session.inWrite > 0 || (session.lastWriteAt > 0 && (Date.now() - session.lastWriteAt) <= 1000);
+          const canRecover =
+            !session.closing &&
+            this.activeSession === session &&
+            RECOVERABLE_LINE_ERRORS.has(errName) &&
+            (this.lineErrorRecovery || txCrosstalkWindow);
+          if (!canRecover) {
+            throw readErr;
+          }
+          recoverStream = true;
+          session.recoverableErrors += 1;
+          this.emit("line-error", makeSerialError(readErr, {
+            stage: "read_recover",
+            sessionId: session.id,
+            baudRate: session.baudRate
+          }));
         } finally {
           try { localReader.releaseLock(); } catch { /* already released */ }
           if (session.reader === localReader) session.reader = null;
           if (this.reader === localReader) this.reader = null;
+        }
+        if (recoverStream) {
+          await new Promise(resolve => setTimeout(resolve, 8));
+          if (!session.closing && this.activeSession === session && session.port?.readable) {
+            continue;
+          }
         }
         break;
       }

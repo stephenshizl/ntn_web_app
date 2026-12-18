@@ -119,6 +119,8 @@ export function extractJsonResponse(text, prefix) {
   return null;
 }
 
+export const RS232_BAUD_RATES = Object.freeze([9600, 19200, 38400, 57600, 115200, 128000, 256000]);
+
 export function safeCommandValue(value, label, pattern = /^[\x21-\x7e]+$/) {
   const clean = String(value ?? "").trim();
   if (!clean || !pattern.test(clean) || /[\r\n,]/.test(clean)) {

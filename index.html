@@ -79,7 +79,8 @@
         <label>波特率
           <select id="baudSelect">
             <option>9600</option><option selected>19200</option><option>38400</option>
-            <option>57600</option><option>115200</option>
+            <option>57600</option><option>115200</option><option>128000</option>
+            <option>256000</option>
           </select>
         </label>
         <button id="connectButton" class="primary">选择并连接串口</button>
@@ -129,8 +130,27 @@
       </div>
       <div class="query-result">
         <h3>设备自检</h3>
-        <button data-at="AT+MCUSELFTEST?">运行设备自检</button>
-        <p class="hint">模式1请先进入维护，或用 Android App 自检。</p>
+        <div class="inline">
+          <button id="selfTestButton" type="button">运行设备自检</button>
+          <select id="selfTestBandSelect" aria-label="自检目标波特率">
+            <option value="all" selected>全部 7 档</option>
+            <option value="9600">9600 bps (单档)</option>
+            <option value="19200">19200 bps (单档)</option>
+            <option value="38400">38400 bps (单档)</option>
+            <option value="57600">57600 bps (单档)</option>
+            <option value="115200">115200 bps (单档)</option>
+            <option value="128000">128000 bps (单档)</option>
+            <option value="256000">256000 bps (单档)</option>
+          </select>
+          <select id="selfTestFramesSelect" aria-label="自检链路帧数">
+            <option value="default" selected>标准链路自检 (4/8帧)</option>
+            <option value="64">工程长测 64帧</option>
+            <option value="256">工程长测 256帧</option>
+          </select>
+          <span id="selfTestPlanHint" class="muted">共 48 帧</span>
+          <button id="cancelSelfTestButton" type="button" class="secondary" hidden disabled>取消自检</button>
+        </div>
+        <p class="hint">连接后请先点击“运行状态”确认工作模式；模式0可直接自检，模式1请先进入维护（或用 Android App 自检）。</p>
         <p id="bootDiagnostic" role="status" hidden></p>
         <p id="selfTestSummary" role="status">尚未自检</p>
         <ul id="selfTestItems" hidden></ul>
@@ -206,7 +226,7 @@
         <button id="exitMaintenanceButton">退出维护</button>
       </div>
       <div class="baud-change">
-        <label>修改RS232波特率<select id="newBaudSelect"><option>9600</option><option>19200</option><option>38400</option><option>57600</option><option selected>115200</option></select></label>
+        <label>修改RS232波特率<select id="newBaudSelect"><option>9600</option><option>19200</option><option>38400</option><option>57600</option><option selected>115200</option><option>128000</option><option>256000</option></select></label>
         <button id="changeBaudButton">改速并自动重开</button>
       </div>
     </section>
