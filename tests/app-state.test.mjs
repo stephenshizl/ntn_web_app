@@ -353,6 +353,7 @@ const drain = async (rounds = 6) => {
 
 test('manual disconnect during OTA immediately aborts while intentional baud reopen succeeds', async () => {
   const a = await app();
+  await a.rx('+MCUSTAT:{"mode":0}\r\nOK\r\n');
   a.element('mcuOtaFile').files = [fakeOtaImage(0xb2)];
   // Part 1: manual disconnect during AT+MCUCAP? wait wakes immediately
   a.client.onWrite = () => {};
@@ -365,6 +366,7 @@ test('manual disconnect during OTA immediately aborts while intentional baud reo
   // Part 2: intentional 115200 -> 19200 -> 115200 reopen completes end-to-end
   a.client.connected = true;
   a.client.baudRate = 115200;
+  await a.rx('+MCUSTAT:{"mode":0}\r\nOK\r\n');
   const newBuild = 'b2'.repeat(16);
   const oldBuild = 'a1'.repeat(16);
   attachFakeOtaDevice(a, {
@@ -380,6 +382,7 @@ test('manual disconnect during OTA immediately aborts while intentional baud reo
 test('rollback to previous confirmed build is detected immediately and same-build still confirms', async () => {
   // Case 1: rollback detected immediately after seeing trial/boot
   const a = await app();
+  await a.rx('+MCUSTAT:{"mode":0}\r\nOK\r\n');
   const oldBuild = 'a1'.repeat(16);
   a.element('mcuOtaFile').files = [fakeOtaImage(0xb2)];
   attachFakeOtaDevice(a, {
@@ -400,6 +403,7 @@ test('rollback to previous confirmed build is detected immediately and same-buil
 
   // Case 2: same-build upgrade confirms without false rollback
   const b = await app();
+  await b.rx('+MCUSTAT:{"mode":0}\r\nOK\r\n');
   b.element('mcuOtaFile').files = [fakeOtaImage(0xa1)];
   attachFakeOtaDevice(b, {
     prevBuild: oldBuild,
@@ -417,6 +421,8 @@ test('rollback to previous confirmed build is detected immediately and same-buil
 test('RAW mode post-upgrade confirmation enters +++ maintenance only once across multiple polls', async () => {
   const a = await app();
   await a.rx('+MCUSTAT:{"mode":1}\r\nOK\r\n');
+  await a.click('enterMaintenanceButton');
+  await a.rx('+MCUAPPLY:{"pc_config":true}\r\nOK\r\n');
   const newBuild = 'c3'.repeat(16);
   a.element('mcuOtaFile').files = [fakeOtaImage(0xc3)];
   const dev = attachFakeOtaDevice(a, {
@@ -439,6 +445,7 @@ test('RAW mode post-upgrade confirmation enters +++ maintenance only once across
 
 test('an old confirmed reply and generic boot banner do not prove rollback', async () => {
   const a = await app();
+  await a.rx('+MCUSTAT:{"mode":0}\r\nOK\r\n');
   const old = 'a1'.repeat(16);
   const target = 'c3'.repeat(16);
   a.element('mcuOtaFile').files = [fakeOtaImage(0xc3)];
@@ -456,6 +463,8 @@ test('an old confirmed reply and generic boot banner do not prove rollback', asy
 test('RAW status polling waits for explicit maintenance entry', async () => {
   const a = await app();
   await a.rx('+MCUSTAT:{"mode":1}\r\nOK\r\n');
+  await a.click('enterMaintenanceButton');
+  await a.rx('+MCUAPPLY:{"pc_config":true}\r\nOK\r\n');
   a.element('mcuOtaFile').files = [fakeOtaImage(0xc3)];
   attachFakeOtaDevice(a, {prevBuild:'a1'.repeat(16),rawMode:true,postReplies:[]});
   const original = a.client.onWrite;

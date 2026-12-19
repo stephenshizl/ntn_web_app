@@ -1446,6 +1446,62 @@ const W1_W2_I18N = {
     es: "Serie",
     ar: "تسلسلي"
   },
+  "API暴露": {
+    en: "API exposed",
+    fr: "API exposée",
+    ru: "API доступно",
+    es: "API expuesta",
+    ar: "واجهة API"
+  },
+  "串口暴露": {
+    en: "Serial API",
+    fr: "API Série",
+    ru: "Serial API",
+    es: "API Serie",
+    ar: "Serial API"
+  },
+  "SPP过滤API": {
+    en: "SPP Filter API",
+    fr: "API Filtre SPP",
+    ru: "SPP-фильтр",
+    es: "API Filtro SPP",
+    ar: "تصفية SPP"
+  },
+  "已暴露": {
+    en: "Yes",
+    fr: "Oui",
+    ru: "Да",
+    es: "Sí",
+    ar: "نعم"
+  },
+  "未暴露": {
+    en: "No",
+    fr: "Non",
+    ru: "Нет",
+    es: "No",
+    ar: "لا"
+  },
+  "后台恢复待重新确认": {
+    en: "Resumed from background; re-confirm required",
+    fr: "Reprise arrière-plan ; reconfirmation requise",
+    ru: "Возврат из фона; требуется подтверждение",
+    es: "Reanudado; requiere reconfirmación",
+    ar: "استئناف من الخلفية؛ يلزم إعادة التأكيد"
+  },
+  "后台恢复·待重新确认": {
+    en: "Resumed · re-confirm required",
+    fr: "Reprise · reconfirmation",
+    ru: "Возврат · подтвердить",
+    es: "Reanudado · reconfirmar",
+    ar: "استئناف · إعادة تأكيد"
+  },
+  "页面从后台恢复，已暂停自动轮询与旧会话回写；请重新查询版本与状态确认当前设备。": {
+    en: "Page resumed from background; auto-polling and stale callbacks were paused. Re-query version and status to confirm the current device.",
+    fr: "Page reprise en premier plan ; actualisation auto interrompue. Relisez la version et l'état.",
+    ru: "Страница вернулась из фона; автоопрос остановлен. Повторно запросите версию и статус.",
+    es: "Página reanudada; sondeo automático detenido. Vuelva a consultar versión y estado.",
+    ar: "تم استئناف الصفحة من الخلفية؛ أُوقف الاستعلام التلقائي. أعد قراءة الإصدار والحالة لتأكيد الجهاز."
+  },
   "安全上下文已就绪": {
     en: "Ready",
     fr: "Prêt",

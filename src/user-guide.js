@@ -24,14 +24,14 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "1. 打开网页与浏览器要求",
         paragraphs: [
-          "Windows 运行 start.bat / start.ps1；macOS 或 Ubuntu/Linux 运行 ./start.sh（默认绑定 http://127.0.0.1:18787，端口冲突时直接退出不会误开其他服务）。推荐稳定版桌面 Chrome / Edge；Android 请通过受信任 HTTPS 站点使用稳定版 Chrome (138+) 访问。",
+          "Windows 运行 start.bat / start.ps1；macOS 或 Ubuntu/Linux 运行 bash start.sh 或 ./start.sh（默认绑定 http://127.0.0.1:18787，端口冲突时直接退出不会误开其他服务）。推荐稳定版桌面 Chrome / Edge；Android 请通过受信任 HTTPS 站点使用稳定版 Chrome (138+) 访问。",
           "页面顶部可在「有线串口配置台」与「蓝牙无线控制台」之间切换。有线串口与蓝牙无线操作互斥，执行无线蓝牙升级或蓝牙业务连接前，请先断开有线串口。"
         ]
       },
       {
         heading: "2. 有线串口连接与基础通信验证",
         paragraphs: [
-          "在「有线串口配置台」选择设备实际波特率（固定 8N1、无流控），点击「选择并连接串口」并选择 USB 转 RS232 端口（macOS 优先选 /dev/cu.*；Ubuntu 若无权限或被占用可运行只读脚本 ./diag-unix-serial.sh 核查 dialout 属组、ACL 与浏览器沙箱；Android 有线依赖系统 OTG 暴露情况）。缺少 USB VID/PID 标识的端口会弹出人工确认，确认前保持 0 字节发送。",
+          "在「有线串口配置台」选择设备实际波特率（固定 8N1、无流控），点击「选择并连接串口」并选择 USB 转 RS232 端口（macOS 优先选 /dev/cu.*；Ubuntu 若无权限或被占用可运行只读脚本 bash diag-unix-serial.sh 或 ./diag-unix-serial.sh 核查 dialout 属组、ACL 与浏览器沙箱；Android 有线依赖系统 OTG 暴露情况）。缺少 USB VID/PID 标识的端口会弹出人工确认，确认前保持 0 字节发送。",
           "连接后先点击「固件版本」和「运行状态」，预期返回 MCU 信息及 OK。模式 0 下，在串口终端发送 ATI 或 AT（CRLF 行尾），预期返回 NTN 模组信息或 OK。网页中的「固件版本」查询的是 MCU 版本。"
         ]
       },
@@ -95,7 +95,7 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "1. Opening the Console & Browser Requirements",
         paragraphs: [
-          "Run start.bat / start.ps1 on Windows, or ./start.sh on macOS / Ubuntu/Linux (binds http://127.0.0.1:18787 by default and exits cleanly on port conflict without opening another service). Use stable desktop Chrome or Edge; on Android, open a trusted HTTPS deployment in stable Chrome (138+).",
+          "Run start.bat / start.ps1 on Windows, or bash start.sh (./start.sh) on macOS / Ubuntu/Linux (binds http://127.0.0.1:18787 by default and exits cleanly on port conflict without opening another service). Use stable desktop Chrome or Edge; on Android, open a trusted HTTPS deployment in stable Chrome (138+).",
           "Use the top tabs to switch between the Wired Serial Console and the Bluetooth Wireless Console. Wired serial and Bluetooth operations are mutually exclusive—disconnect the wired serial port before running wireless Bluetooth updates or SPP business sessions."
         ]
       },

@@ -63,6 +63,8 @@ let authorizedPortCount = null;
 let stagePortTypeState = { kind: "none", label: "" };
 let stageOpenState = "closed";
 let stageIdentityInvalidated = false;
+let visibilityReconfirmRequired = false;
+let wiredSessionGen = 0;
 const SUPPORTED_RS232_BAUDS = new Set(RS232_BAUD_RATES);
 
 function getRuntimeEnv() {
@@ -93,17 +95,17 @@ function renderEnvStageBar() {
   const bar = byId("envStageBar");
   if (!bar || typeof bar.replaceChildren !== "function") return;
   const env = getRuntimeEnv();
-  const availWord = t("可用");
-  const unavailWord = t("不可用");
+  const exposedWord = t("已暴露");
+  const unexposedWord = t("未暴露");
 
   const s1Tone = env.secureContext ? "ok" : "error";
   const s1Val = env.secureContext ? t("安全上下文已就绪") : t("非安全源（需 HTTPS 或 127.0.0.1）");
 
   const apiSummary = [
-    `${t("串口")}:${env.apis.wiredSerial ? availWord : unavailWord}`,
-    `SPP:${env.apis.btSpp ? availWord : unavailWord}`,
-    `BLE:${env.apis.webBluetooth ? availWord : unavailWord}`,
-    `USB:${env.apis.webUsb ? availWord : unavailWord}`
+    `${t("串口暴露")}:${env.apis.wiredSerial ? exposedWord : unexposedWord}`,
+    `${t("SPP过滤API")}:${env.apis.btSpp ? exposedWord : unexposedWord}`,
+    `BLE:${env.apis.webBluetooth ? exposedWord : unexposedWord}`,
+    `USB:${env.apis.webUsb ? exposedWord : unexposedWord}`
   ].join(" · ");
   const s2Tone = env.apis.wiredSerial ? "ok" : (env.apis.webBluetooth || env.apis.webUsb ? "warn" : "error");
 
@@ -152,7 +154,10 @@ function renderEnvStageBar() {
   let s6Tone = "";
   if (client.connected) {
     const uidShort = wiredBtContext.mcuUid ? `${wiredBtContext.mcuUid.slice(0, 8)}…` : "";
-    if (stageIdentityInvalidated) {
+    if (visibilityReconfirmRequired) {
+      s6Val = t("后台恢复待重新确认");
+      s6Tone = "warn";
+    } else if (stageIdentityInvalidated) {
       s6Val = t("身份变更已重置（需重读）");
       s6Tone = "warn";
     } else if (uidShort && (effectiveMode === 0 || effectiveMode === 1)) {
@@ -171,7 +176,7 @@ function renderEnvStageBar() {
 
   const stages = [
     ["1. " + t("安全源"), s1Val, s1Tone],
-    ["2. API", apiSummary, s2Tone],
+    ["2. " + t("API暴露"), apiSummary, s2Tone],
     ["3. " + t("授权"), s3Val, s3Tone],
     ["4. " + t("端口类型"), s4Val, s4Tone],
     ["5. " + t("打开状态"), s5Val, s5Tone],
@@ -219,13 +224,21 @@ function confirmUntypedWiredPort(_info, { entry = "choose" } = {}) {
 }
 
 function handleWiredIdentityChange(reasonLabel) {
+  wiredSessionGen += 1;
   effectiveMode = null;
   pendingModemAfterMode = null;
+  knownDeviceBaud = null;
+  textStream = "";
   stageIdentityInvalidated = true;
+  visibilityReconfirmRequired = false;
   stopNetworkRefresh();
   stopBtNamePoll();
   clearPendingBaud();
   resetQuery("检测到终端身份变更，请重新查询确认当前设备");
+  resetTelemetry();
+  byId("btNameState").textContent = t("连接后查询名称");
+  byId("btNameActual").textContent = "";
+  byId("btNameIdentity").textContent = "";
   invalidateMaintenanceSession("身份变更·维护已失效", "warn");
   Object.assign(wiredBtContext, {
     appliedName: "",
@@ -238,7 +251,37 @@ function handleWiredIdentityChange(reasonLabel) {
     imei: "",
     updatedAt: ""
   });
-  appendSystem(`检测到有线连接终端身份发生变化 (${reasonLabel})，已自动作废原工作模式与维护写权限，请重新读取版本与模式`);
+  pushWiredBtContext();
+  appendSystem(`检测到有线连接终端身份发生变化 (${reasonLabel})，已自动作废原工作模式、波特率缓存与维护写权限，请重新读取版本与模式`);
+  setControls(client.connected);
+  renderEnvStageBar();
+}
+
+function handleWiredVisibilityReturn() {
+  if (!client.connected) return;
+  if (otaInput || baudSwitching || baudSelfTestActive || otaReopening || btBaudCoordLock) {
+    // Do not disrupt an active upgrade, baud switch, or coordinated transaction.
+    return;
+  }
+  if (client.port && (!client.port.readable || !client.port.writable)) {
+    appendSystem("页面从后台恢复，检测到有线串口流已部分或全部关闭，正在断开并释放会话");
+    void client.disconnect().catch(() => {});
+    return;
+  }
+  wiredSessionGen += 1;
+  visibilityReconfirmRequired = true;
+  effectiveMode = null;
+  pendingModemAfterMode = null;
+  knownDeviceBaud = null;
+  textStream = "";
+  stopNetworkRefresh();
+  stopBtNamePoll();
+  clearPendingBaud();
+  resetQuery("页面从后台恢复，已暂停写入与轮询；请重新查询版本与模式确认当前设备");
+  invalidateMaintenanceSession("后台恢复·待重新确认", "warn");
+  clearWiredBtIdentity();
+  setConnectionMessage("页面从后台恢复，为防止跨设备陈旧状态误写，已重置当前模式与维护授权；请重新查询 AT+MCUVER? / AT+MCUMODE? 或执行 +++ 维护宏确认。", "warn");
+  setControls(client.connected);
   renderEnvStageBar();
 }
 const wiredBtContext = {
@@ -551,23 +594,41 @@ function appendSystem(message) {
   appendLog("SYSTEM", new TextEncoder().encode(t(message)));
 }
 
+function isMaintConfirmedPure() {
+  if (!maintenanceConfirmed) return false;
+  if (pendingMaintenance === "exit") return false;
+  if (maintenanceLastActivityMs > 0 && (Date.now() - maintenanceLastActivityMs) >= MAINTENANCE_IDLE_MS) {
+    return false;
+  }
+  return true;
+}
+
+function canRunNormalUpgrade() {
+  if (visibilityReconfirmRequired || stageIdentityInvalidated) return false;
+  if (pendingMaintenance) return false;
+  if (effectiveMode === 0) return true;
+  if (effectiveMode === 1) return isMaintConfirmedPure();
+  return isMaintConfirmedPure();
+}
+
 function setControls(connected) {
   const cleanupFailed = client.state === "cleanup_failed";
   const closing = client.state === "closing";
   const opening = client.state === "opening";
   const coordLocked = Boolean(btBaudCoordLock);
   const lingering = Boolean(client.hasLingeringResource?.());
+  const normalUpgradeReady = connected && !otaInput && !coordLocked && !baudSelfTestActive && canRunNormalUpgrade();
   byId("connectButton").disabled = connected || opening || closing || coordLocked || !SerialClient.isSupported();
   byId("disconnectButton").disabled = (!connected && !cleanupFailed && !lingering) || closing || coordLocked;
   byId("disconnectButton").textContent = t(cleanupFailed ? "重试释放串口" : "断开");
   byId("connectAuthorizedButton").disabled = connected || opening || closing || coordLocked || !SerialClient.isSupported();
   document.querySelectorAll("[data-at], form button, #selfTestButton, #sendTextButton, #sendHexButton, #enterMaintenanceButton, #exitMaintenanceButton, #changeBaudButton, #networkQueryButton, #simQueryButton")
     .forEach(button => { button.disabled = !connected || Boolean(otaInput) || coordLocked || baudSelfTestActive; });
-  byId("mcuOtaStart").disabled = !connected || Boolean(otaInput) || coordLocked || baudSelfTestActive;
+  byId("mcuOtaStart").disabled = !normalUpgradeReady;
   byId("mcuOtaRecovery").disabled = !connected || Boolean(otaInput) || coordLocked || baudSelfTestActive;
   byId("mcuOtaCancel").disabled = !otaCanCancel;
   for (const id of ["ntnUpgradeProbe", "ntnUpgradeStart", "ntnUpgradeRecover"]) {
-    byId(id).disabled = !connected || Boolean(otaInput) || coordLocked || baudSelfTestActive;
+    byId(id).disabled = !normalUpgradeReady;
   }
   const bandSel = byId("selfTestBandSelect");
   if (bandSel) bandSel.disabled = !connected || Boolean(otaInput) || coordLocked || baudSelfTestActive;
@@ -613,6 +674,12 @@ function isMaintenanceSessionUsable() {
 function ensureDiagSafeChannel() {
   if (!client.connected) throw new Error("请先连接串口");
   if (pendingMaintenance) throw new Error("维护模式状态切换中，已暂停诊断发送");
+  if (visibilityReconfirmRequired) {
+    throw new Error("页面从后台恢复，当前设备身份与工作模式待重新确认：请先通过同板 SPP、AT+MCUMODE?/AT+MCUVER? 或 +++ 维护宏重新确认后再试");
+  }
+  if (stageIdentityInvalidated) {
+    throw new Error("检测到终端身份变更，已暂停常规诊断与升级：请先重新确认当前工作模式或执行 +++ 维护宏后再试");
+  }
   if (effectiveMode === 0) return { mode: 0 };
   if (effectiveMode === 1) {
     if (!isMaintenanceSessionUsable()) {
@@ -623,7 +690,7 @@ function ensureDiagSafeChannel() {
   if (isMaintenanceSessionUsable()) {
     return { mode: "maint_confirmed" };
   }
-  throw new Error("当前运行模式未知：为防止诊断指令误入模式1业务队列，请先确认处于模式0或执行 +++ 维护宏");
+  throw new Error("当前运行模式未知：为防止诊断或升级指令误入模式1业务队列，请先经同板 SPP / AT+MCUMODE? 确认处于模式0，或执行 +++ 维护宏（19200 上电恢复救援仍可单独使用）");
 }
 
 function beginMaintenance(action) {
@@ -689,6 +756,7 @@ async function queryAt(command, onComplete, options = {}) {
   if (pendingQuery) throw new Error("请等待当前查询结束");
   const prefix = options.prefix ?? command.split("=")[0].replace(/^AT/, "").replace(/\?$/, "");
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 5000;
+  const capturedGen = wiredSessionGen;
   pendingQuery = {
     command,
     prefix: prefix === "+MCUQUEUE" ? "+MCUSTAT" : prefix,
@@ -696,6 +764,7 @@ async function queryAt(command, onComplete, options = {}) {
     lines: [],
     errorCode: null,
     quiet: Boolean(options.quiet),
+    sessionGen: capturedGen,
     onComplete
   };
   if (command === "AT+MCUSELFTEST?" && !options.quiet) renderSelfTest("等待设备应答");
@@ -703,6 +772,7 @@ async function queryAt(command, onComplete, options = {}) {
   byId("queryMessage").textContent = `${command} · ${t("等待设备应答")}`;
   byId("queryMessage").className = "";
   queryTimer = setTimeout(() => {
+    if (!pendingQuery || pendingQuery.sessionGen !== capturedGen || capturedGen !== wiredSessionGen) return;
     if (pendingQuery?.command === "AT+MCUSTAT?") pendingModemAfterMode = null;
     if (pendingQuery && !pendingQuery.quiet) finishQueryStatus(pendingQuery, false);
     pendingQuery?.onComplete?.(null, { ok: false, errorCode: null, timeout: true, lines: pendingQuery.lines });
@@ -716,7 +786,8 @@ async function queryAt(command, onComplete, options = {}) {
     await sendAt(command, {
       allowDuringBaudSelfTest: Boolean(options.quiet),
       coordTxId: options.coordTxId ?? null,
-      commandTimeoutMs: timeoutMs + 500
+      commandTimeoutMs: timeoutMs + 500,
+      expectedSessionGen: capturedGen
     });
   } catch (error) {
     const failedQuery = pendingQuery;
@@ -867,6 +938,9 @@ function stopNetworkRefresh() {
 
 function updateQueryResponse(line) {
   if (!pendingQuery) return;
+  if (pendingQuery.sessionGen !== undefined && pendingQuery.sessionGen !== wiredSessionGen) {
+    return;
+  }
   if (line.includes(`${pendingQuery.prefix}:`)) {
     pendingQuery.matched = true;
     const data = extractJsonResponse(line, pendingQuery.prefix);
@@ -907,21 +981,19 @@ function updateQueryResponse(line) {
 function updateStatusFromResponse(line) {
   const version = extractJsonResponse(line, "+MCUVER");
   if (version) {
-    byId("firmwareValue").textContent = version.fw ?? "—";
-    byId("hardwareValue").textContent = version.hw ?? "—";
-    byId("buildValue").textContent = version.build ?? "—";
     if (!btBaudCoordLock && wiredBtContext.connected && typeof version.uid === "string" && version.uid.trim()) {
       const nextUid = normalizeUid24(version.uid) || version.uid.trim().toUpperCase();
       const prevUid = normalizeUid24(wiredBtContext.mcuUid);
       if (prevUid && nextUid && prevUid !== nextUid) {
         handleWiredIdentityChange(`UID ${prevUid} -> ${nextUid}`);
-      } else {
-        stageIdentityInvalidated = false;
       }
       wiredBtContext.mcuUid = nextUid;
       pushWiredBtContext();
-      renderEnvStageBar();
     }
+    byId("firmwareValue").textContent = version.fw ?? "—";
+    byId("hardwareValue").textContent = version.hw ?? "—";
+    byId("buildValue").textContent = version.build ?? "—";
+    renderEnvStageBar();
   }
   const gnss = extractJsonResponse(line, "+MCUGNSS");
   if (gnss) byId("gnssValue").textContent = gnss.valid === true ? t("定位有效") : gnss.valid === false ? t("未定位") : "—";
@@ -937,7 +1009,9 @@ function updateStatusFromResponse(line) {
   if (mode === 0 || mode === 1) {
     effectiveMode = mode;
     stageIdentityInvalidated = false;
+    visibilityReconfirmRequired = false;
     if (mode !== 0) stopNetworkRefresh();
+    setControls(client.connected);
     renderEnvStageBar();
   }
   byId("modeValue").textContent = mode === 0 ? t("模式0 · AT透传") : mode === 1 ? t("模式1 · RAW上行") : mode ?? "—";
@@ -1005,7 +1079,6 @@ function processLine(rawLine) {
   }
   const identity=extractJsonResponse(line,"+MCUBTIDENT");
   if (identity) {
-    byId("btNameIdentity").textContent=`Terminal SN: ${identity.terminal_sn}\nModem SN: ${identity.modem_sn}\nIMEI: ${identity.imei}`;
     const nextUid = identity.mcu_uid ? (normalizeUid24(identity.mcu_uid) || String(identity.mcu_uid).trim()) : "";
     const prevUid = normalizeUid24(wiredBtContext.mcuUid);
     const nextMac = identity.mac ? String(identity.mac).trim().toUpperCase() : "";
@@ -1015,9 +1088,8 @@ function processLine(rawLine) {
       (prevMac && nextMac && prevMac !== nextMac)
     )) {
       handleWiredIdentityChange(prevUid && nextUid && prevUid !== nextUid ? `UID ${prevUid} -> ${nextUid}` : `MAC ${prevMac} -> ${nextMac}`);
-    } else if (nextUid || nextMac) {
-      stageIdentityInvalidated = false;
     }
+    byId("btNameIdentity").textContent=`Terminal SN: ${identity.terminal_sn}\nModem SN: ${identity.modem_sn}\nIMEI: ${identity.imei}`;
     wiredBtContext.sessionId = client.sessionId || wiredIdentitySessionId || (client.connected ? 1 : 0);
     wiredBtContext.terminalSn = String(identity.terminal_sn ?? "").trim();
     wiredBtContext.modemSn = String(identity.modem_sn ?? "").trim();
@@ -1057,7 +1129,9 @@ function processLine(rawLine) {
   if (reportedMode === 0 || reportedMode === 1) {
     effectiveMode = reportedMode;
     stageIdentityInvalidated = false;
+    visibilityReconfirmRequired = false;
     if (reportedMode !== 0) stopNetworkRefresh();
+    setControls(client.connected);
     renderEnvStageBar();
   }
   if (applied?.mode === 0 || mode?.effective === 0) {
@@ -1073,13 +1147,20 @@ function processLine(rawLine) {
       maintenanceLastActivityMs = 0;
     }
     setBadge(byId("maintenanceBadge"), maintenance.active ? "维护模式" : "RAW/普通模式", maintenance.active ? "warn" : "");
+    setControls(client.connected);
   }
   if (line === "OK" && pendingMaintenance && maintenanceResponseMatched) {
     const active = pendingMaintenance === "enter";
     maintenanceConfirmed = active;
     maintenanceLastActivityMs = active ? Date.now() : 0;
+    if (active) {
+      visibilityReconfirmRequired = false;
+      stageIdentityInvalidated = false;
+    }
     setBadge(byId("maintenanceBadge"), active ? "维护模式" : "RAW/普通模式", active ? "warn" : "");
     clearPendingMaintenance();
+    setControls(client.connected);
+    renderEnvStageBar();
     if (active && effectiveMode === null && client.connected) {
       setTimeout(() => {
         if (maintenanceConfirmed && effectiveMode === null && client.connected && !pendingQuery && !baudSelfTestActive) {
@@ -1131,6 +1212,9 @@ function guardNoBluetoothConflict(actionName = "有线串口操作", { coordTxId
 async function sendBytes(bytes, note = "", options = {}) {
   if (otaInput) throw new Error("固件升级正在使用串口");
   if (baudSelfTestActive && !options.allowDuringBaudSelfTest) throw new Error("波特率自检进行中，禁止并发发送");
+  if (options.expectedSessionGen !== undefined && options.expectedSessionGen !== wiredSessionGen) {
+    throw new Error("串口会话状态已变更，已取消发送旧指令（0 字节发送）");
+  }
   guardNoBluetoothConflict("有线串口指令发送", options);
   setCommandInFlight(true, options.commandTimeoutMs ?? 5500);
   try { await client.write(bytes); }
@@ -1210,6 +1294,10 @@ client.addEventListener("state", event => {
     return;
   }
   if (state.connected) {
+    if (!baudSelfTestReopening) {
+      wiredSessionGen += 1;
+      visibilityReconfirmRequired = false;
+    }
     stageOpenState = "open";
     stageIdentityInvalidated = false;
     wiredIdentitySessionId = state.sessionId || (wiredIdentitySessionId + 1);
@@ -1262,6 +1350,8 @@ client.addEventListener("state", event => {
     if (!state.openFailed) {
       stagePortTypeState = { kind: "none", label: "" };
     }
+    wiredSessionGen += 1;
+    visibilityReconfirmRequired = false;
     stageIdentityInvalidated = false;
     resetWiredBtContext();
     setCommandInFlight(false);
@@ -1310,7 +1400,8 @@ async function upgradeNtn(action) {
   if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || baudSelfTestActive || commandInFlight) {
     throw new Error("串口有操作正在执行");
   }
-  if (effectiveMode === 1 && !maintenanceConfirmed) throw new Error("模式 1 请先进入维护模式");
+  ensureDiagSafeChannel();
+  const startSessionGen = wiredSessionGen;
 
   const status = byId("ntnUpgradeStatus");
   const progress = byId("ntnUpgradeProgress");
@@ -1351,6 +1442,9 @@ async function upgradeNtn(action) {
   stopBtNamePoll();
   setControls(true);
   try {
+    if (wiredSessionGen !== startSessionGen) {
+      throw new Error("会话状态已变更，已取消 NTN 升级探测（0 字节发送）");
+    }
     status.textContent = t("正在查询 MCU 的 NTN 升级能力");
     const capability = await queryNtnCapability(client, input, { log: appendSystem });
     if (!capability?.supported || !capability.storage_ready) throw new Error("MCU 未开放 NTN 升级或外置 NOR 未就绪");
@@ -1429,12 +1523,26 @@ function ntnSelectedFiles() {
 
 async function upgradeMcu(recovery) {
   guardNoBluetoothConflict("有线 MCU 固件升级");
+  if (!recovery) {
+    if (!client.connected) throw new Error("请先连接串口");
+    if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || baudSelfTestActive || commandInFlight) {
+      throw new Error("串口有操作正在执行");
+    }
+    ensureDiagSafeChannel();
+  }
+  const startSessionGen = wiredSessionGen;
   const file = byId("mcuOtaFile").files[0];
   const isHex = file?.name.toLowerCase().endsWith(".hex");
   if (!file || file.size > (isHex ? 2 * 1024 * 1024 : 0x5c000))
     throw new Error("请选择整机 HEX 或 App 签名 BIN");
   const image = isHex ? extractReleaseApp(await file.text()) : new Uint8Array(await file.arrayBuffer());
   inspectMcuPackage(image);
+  if (!recovery) {
+    if (wiredSessionGen !== startSessionGen) {
+      throw new Error("读取升级包期间会话状态已变更，已取消发送（0 字节发送）");
+    }
+    ensureDiagSafeChannel();
+  }
   if (otaInput || pendingQuery || pendingBaud || pendingMaintenance || baudSwitching || baudSelfTestActive || commandInFlight) throw new Error("串口有操作正在执行");
 
   const progress = byId("mcuOtaProgress");
@@ -2299,12 +2407,8 @@ function init() {
     void refreshAuthorizedPortCount();
   });
   document.addEventListener?.("visibilitychange", () => {
-    if (!document.hidden && client.connected) {
-      isMaintenanceSessionUsable();
-      if (client.port && !client.port.readable && !client.port.writable && !baudSwitching && !otaReopening) {
-        void client.disconnect().catch(() => {});
-      }
-      renderEnvStageBar();
+    if (!document.hidden) {
+      handleWiredVisibilityReturn();
     }
   });
   if (typeof onUiLanguageChange === "function") {

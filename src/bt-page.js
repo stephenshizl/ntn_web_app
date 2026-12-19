@@ -606,13 +606,36 @@ export class BluetoothPageController {
     if (!this.visibilityBound && typeof this.doc.addEventListener === "function") {
       this.visibilityBound = true;
       this.doc.addEventListener("visibilitychange", () => {
-        if (!this.doc?.hidden && this.spp.isConnected?.()) {
-          const port = this.spp.port;
-          if (port && !port.readable && !port.writable && !this.spp.handshaking) {
-            this.appendBtLog("页面从后台恢复，检测到经典蓝牙 SPP 端口已不可读写，正在重置会话并清除在途写入状态");
-            void this.spp.drainAndDisconnect("visibility_lost");
-          }
+        if (this.doc?.hidden || !this.spp.isConnected?.() || this.isBleSessionBusy()) return;
+        const port = this.spp.port;
+        if (port && (!port.readable || !port.writable) && !this.spp.handshaking) {
+          this.appendBtLog("页面从后台恢复，检测到经典蓝牙 SPP 端口流已关闭，正在重置会话并清除在途写入状态");
+          void this.spp.drainAndDisconnect("visibility_lost");
+          return;
         }
+        // Streams still exist, but mobile suspend/resume may have swapped or stalled the peer:
+        // bump session token, pause auto-polling, and require fresh readback before trusting cached identity.
+        this.sppSessionToken += 1;
+        this.sppReconfirmRequired = true;
+        this.namePollActive = false;
+        this.settingsBusy = false;
+        this.settingsBusyOwner = 0;
+        this.modemBusy = false;
+        this.modemBusyOwner = 0;
+        this.gnssBusy = false;
+        this.gnssBusyOwner = 0;
+        this.selfTestBusy = false;
+        const netAuto = this.byId("btNetAutoCheck");
+        if (netAuto) netAuto.checked = false;
+        const gnssAuto = this.byId("btGnssAutoCheck");
+        if (gnssAuto) gnssAuto.checked = false;
+        const msg = this.byId("btSppMessage");
+        if (msg) {
+          msg.textContent = t("页面从后台恢复，已暂停自动轮询与旧会话回写；请重新查询版本与状态确认当前设备。");
+          msg.className = "connection-message warn";
+        }
+        this.appendBtLog("页面从后台恢复，已递增 SPP 会话令牌并暂停自动轮询，等待重新查询确认当前设备");
+        this.syncControls();
       });
     }
     if (!this.unsubLanguageChange) {
@@ -1558,6 +1581,7 @@ export class BluetoothPageController {
       const text = await this.spp.sendLocal("AT+MCUVER?");
       if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
       if (!hasCtrl2LocalOk(text)) throw new Error(`AT+MCUVER? 返回错误：${text.trim()}`);
+      this.sppReconfirmRequired = false;
       this.renderMcuVersion(extractPrefixedJson(text, "+MCUVER:"));
     }));
 
