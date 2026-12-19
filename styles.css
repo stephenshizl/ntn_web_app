@@ -49,7 +49,7 @@ button.ghost { background: transparent; }
 .connection-message.info { color: #28536b; background: #edf7fb; border-color: #b9dfed; }
 .connection-message.ok { color: #176548; background: #eaf8f0; border-color: #b8e2cc; }
 .connection-message.error { color: #8d281d; background: #fff0ee; border-color: #efbdb6; }
-.quick-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
 .telemetry-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
 .telemetry-grid article { padding: 12px; border-radius: 12px; background: #f0f7f7; border: 1px solid #d5ebeb; }
 .telemetry-grid span { display: block; color: var(--muted); font-size: 11px; }.telemetry-grid strong { display: block; margin-top: 5px; overflow-wrap: anywhere; }
