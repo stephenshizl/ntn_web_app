@@ -2054,3 +2054,58 @@ test("【V1.2 P0-7 回归】手机等待 POLL 在途期间人工中止、查询�
     assert.equal(writeCount, 0, `PC BLE 在 ${staleStage} 阶段轮次失效后写令牌次数必须为 0`);
   }
 });
+
+test("【IMEI 歧义回归】空标签混入裸数字、双标签冲突、残缺引号、错误终止符与双入口阻断", async () => {
+  const valid = "123456789012345";
+  assert.equal(parseModemImei(["+CGSN:" + valid, "OK"]), valid);
+  assert.equal(parseModemImei(["+CGSN: \"" + valid + "\"", "OK"]), valid);
+  assert.equal(parseModemImei([valid, "OK"]), valid);
+  assert.equal(parseModemImei(["\"" + valid + "\"", "OK"]), valid);
+  for (const bad of [
+    ["+CGSN:", "OK"],
+    ["+CGSN:000000000000000", "OK"],
+    ["+CGSN:", valid, "OK"],
+    ["+CGSN:" + valid, "+CGSN:123456789012346", "OK"],
+    ["+CGSN:\"" + valid, "OK"],
+    ["+CGSN:" + valid + "\"", "OK"],
+    ["\"" + valid, "OK"],
+    [valid, "123456789012346", "OK"],
+    ["+CGSN:" + valid, "ERROR"],
+    ["+CGSN:" + valid, "OK", "123456789012346"]
+  ]) {
+    assert.equal(parseModemImei(bad), null, `应拒绝异常 IMEI 回包: ${JSON.stringify(bad)}`);
+  }
+
+  // Verify BOTH callers (readRoundModemImei and runSingle("ntn")) reject, never keep stale IMEI, and never call MCUBTREFRESH.
+  for (const badLines of [
+    ["+CGSN:", valid],
+    ["+CGSN:" + valid, "+CGSN:123456789012346"],
+    ["+CGSN:\"" + valid]
+  ]) {
+    const writes = [];
+    const client = new MockSerialClient(text => {
+      writes.push(text.trim());
+      if (text.startsWith("AT+MCURND=")) return `\r\n+MCURND:{"round":"${text.slice(10).trim()}"}\r\nOK\r\n`;
+      if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true}\r\nOK\r\n";
+      if (text === "AT+MCUBAUDPROBE?\r\n") return "\r\n+MCUBAUDPROBE:{\"ver\":1,\"state\":\"IDLE\",\"rx_fe\":0,\"rx_pe\":0,\"rx_ore\":0,\"dma_ovf\":0,\"dma_err\":0,\"rx_epoch\":0,\"rx_err\":0,\"base_rx_err\":0,\"rx_diag_ok\":true,\"err\":\"NONE\"}\r\nOK\r\n";
+      if (text === "AT+MCUMODE?\r\n") return "\r\n+MCUMODE:{\"saved\":0,\"effective\":0,\"revision\":1,\"persisted\":true}\r\nOK\r\n";
+      if (text === "AT+MCUVER?\r\n") return "\r\n+MCUVER:{\"boot_id\":1,\"uid\":\"11223344556677889900AABB\",\"fw\":\"V3.0.0\"}\r\nOK\r\n";
+      if (text === "AT+MCUSN?\r\n") return "\r\n+MCUSN:{\"sn\":\"S1\"}\r\nOK\r\n";
+      if (text === "AT+MCUPWR?\r\n") return "\r\n+MCUPWR:{\"bt\":1,\"gps\":1,\"ntn\":1}\r\nOK\r\n";
+      if (text === "AT+CGMR\r\n") return "\r\nfirmware:V00_R005_CA035\r\nOK\r\n";
+      if (text === "AT+CGSN=1\r\n") return [...badLines, "OK", ""].join("\r\n");
+      return "\r\nOK\r\n";
+    });
+    const runner = new FactoryAtRunner(client, { sleep: async () => {} });
+    const engine = new FactoryTestEngine({ client, runner, sleep: async () => {} });
+    engine.ensureNtnAwakeAndEchoOff = async () => {};
+    await assert.rejects(() => engine.readRoundModemImei(engine.roundSeq));
+    assert.equal(engine.summary.ntnImei, "");
+    await engine.runSingle("ntn");
+    assert.equal(engine.items.ntn.status, "fail");
+    assert.equal(engine.summary.ntnImei, "");
+    assert.equal(engine.buildSnapshotReport([]).releaseEligible, false);
+    assert.equal(writes.some(w => w.includes("MCUBTREFRESH")), false);
+    runner.dispose();
+  }
+});

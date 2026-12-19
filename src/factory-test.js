@@ -512,15 +512,47 @@ export function parseModemFirmware(lines) {
 
 export function parseModemImei(lines) {
   const list = Array.isArray(lines) ? lines : String(lines ?? "").split(/\r?\n/);
+  const tagCandidates = [];
+  const bareCandidates = [];
+  let tagLineCount = 0;
+  let sawOk = false;
+
   for (const raw of list) {
     const line = String(raw ?? "").trim();
     if (!line) continue;
-    const prefixed = line.match(/^\+CGSN\s*:\s*"?(\d{15})"?$/i);
-    if (prefixed) return /^(\d)\1{14}$/.test(prefixed[1]) ? null : prefixed[1];
-    const bare = line.match(/^"?(\d{15})"?$/);
-    if (bare) return /^(\d)\1{14}$/.test(bare[1]) ? null : bare[1];
+    if (/^AT\+CGSN(?:=\d+)?$/i.test(line)) continue;
+    if (/^(?:ERROR|\+CME\s+ERROR\s*:|\+CMS\s+ERROR\s*:)/i.test(line)) return null;
+    if (line.toUpperCase() === "OK") {
+      sawOk = true;
+      continue;
+    }
+    if (sawOk) return null;
+
+    if (/^\+CGSN\s*:/i.test(line)) {
+      tagLineCount += 1;
+      const m = line.match(/^\+CGSN\s*:\s*(?:"(\d{15})"|(\d{15}))$/i);
+      if (!m) return null;
+      const val = m[1] ?? m[2];
+      if (/^(\d)\1{14}$/.test(val)) return null;
+      tagCandidates.push(val);
+      continue;
+    }
+    if (/^"?\d{15}"?$/.test(line)) {
+      const m = line.match(/^(?:"(\d{15})"|(\d{15}))$/);
+      if (!m) return null;
+      const val = m[1] ?? m[2];
+      if (/^(\d)\1{14}$/.test(val)) return null;
+      bareCandidates.push(val);
+    }
   }
-  return null;
+
+  /* If any +CGSN: tag is present, require a single unique valid tagged IMEI and never fall back to bare digits. */
+  if (tagLineCount > 0) {
+    return (tagLineCount === 1 && tagCandidates.length === 1 && bareCandidates.length === 0)
+      ? tagCandidates[0]
+      : null;
+  }
+  return bareCandidates.length === 1 ? bareCandidates[0] : null;
 }
 
 export function parseExactCpinState(lines) {
