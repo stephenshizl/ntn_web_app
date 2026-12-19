@@ -526,6 +526,8 @@ test("Employee 1 S3.2/S3.3/S3.4 regressions: exitLost/noiseExpiry, enterAckLost/
     let effectiveMode = effectiveModeInit;
     let visibilityReconfirmRequired = false;
     let stageIdentityInvalidated = false;
+    let wiredSessionGen = 1;
+    let maintenanceRequestSessionGen = 1;
     let pendingQuery = null;
     let baudSelfTestActive = false;
     const client = { connected: true };
@@ -545,7 +547,7 @@ test("Employee 1 S3.2/S3.3/S3.4 regressions: exitLost/noiseExpiry, enterAckLost/
     const body = `
       ${clip("function clearPendingMaintenance()", "function resetQuery(")}
       function feedLine(line, applied) {
-        ${clip("if (pendingMaintenance && typeof applied?.pc_config", "if (line === \"ERROR\")")}
+        ${clip("if (pendingMaintenance && maintenanceRequestSessionGen === wiredSessionGen", "if (line === \"ERROR\")")}
       }
       beginMaintenance("enter");
       feedLine("+MCUAPPLY", { pc_config: true });
@@ -568,6 +570,7 @@ test("Employee 1 S3.2/S3.3/S3.4 regressions: exitLost/noiseExpiry, enterAckLost/
       "pendingMaintenanceTimer", "pendingMaintenance", "maintenanceResponseMatched",
       "maintenanceConfirmed", "maintenanceLastActivityMs", "effectiveMode",
       "visibilityReconfirmRequired", "stageIdentityInvalidated",
+      "wiredSessionGen", "maintenanceRequestSessionGen",
       "pendingQuery", "baudSelfTestActive", "client", "MAINTENANCE_IDLE_MS",
       "Date", "byId", "setBadge", "setControls", "renderEnvStageBar",
       "setTimeout", "clearTimeout", "appendSystem",
@@ -576,6 +579,7 @@ test("Employee 1 S3.2/S3.3/S3.4 regressions: exitLost/noiseExpiry, enterAckLost/
     )(scenario, pendingMaintenanceTimer, pendingMaintenance, maintenanceResponseMatched,
       maintenanceConfirmed, maintenanceLastActivityMs, effectiveMode,
       visibilityReconfirmRequired, stageIdentityInvalidated,
+      wiredSessionGen, maintenanceRequestSessionGen,
       pendingQuery, baudSelfTestActive, client, MAINTENANCE_IDLE_MS,
       Date, byId, setBadge, setControls, renderEnvStageBar,
       setTimeout, clearTimeout, appendSystem,

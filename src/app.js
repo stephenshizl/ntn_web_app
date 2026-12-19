@@ -65,6 +65,7 @@ let stageOpenState = "closed";
 let stageIdentityInvalidated = false;
 let visibilityReconfirmRequired = false;
 let wiredSessionGen = 0;
+let maintenanceRequestSessionGen = 0;
 const SUPPORTED_RS232_BAUDS = new Set(RS232_BAUD_RATES);
 
 function getRuntimeEnv() {
@@ -697,6 +698,7 @@ function beginMaintenance(action) {
   if (pendingMaintenance) throw new Error("已有维护操作进行中");
   pendingMaintenance = action;
   maintenanceResponseMatched = false;
+  maintenanceRequestSessionGen = wiredSessionGen;
   if (action === "enter") {
     maintenanceConfirmed = false;
     maintenanceLastActivityMs = 0;
@@ -936,6 +938,11 @@ function stopNetworkRefresh() {
   byId("networkAutoRefresh").checked = false;
 }
 
+function isActiveReconfirmQuery(expectedCommands) {
+  if (!pendingQuery || pendingQuery.sessionGen !== wiredSessionGen) return false;
+  return expectedCommands.includes(pendingQuery.command);
+}
+
 function updateQueryResponse(line) {
   if (!pendingQuery) return;
   if (pendingQuery.sessionGen !== undefined && pendingQuery.sessionGen !== wiredSessionGen) {
@@ -969,6 +976,20 @@ function updateQueryResponse(line) {
     }
     if (maintenanceConfirmed && completedOk && /^AT\+MCU/.test(completedCommand)) {
       maintenanceLastActivityMs = Date.now();
+    }
+    if (completedOk && pendingQuery.matched && (completedCommand === "AT+MCUSTAT?" || completedCommand === "AT+MCUMODE?")) {
+      const qData = pendingQuery.data;
+      const confirmedMode = completedCommand === "AT+MCUSTAT?"
+        ? (qData?.mode ?? qData?.work_mode)
+        : qData?.effective;
+      if (confirmedMode === 0 || confirmedMode === 1) {
+        effectiveMode = confirmedMode;
+        visibilityReconfirmRequired = false;
+        stageIdentityInvalidated = false;
+        if (confirmedMode !== 0) stopNetworkRefresh();
+        setControls(client.connected);
+        renderEnvStageBar();
+      }
     }
     pendingQuery = null;
     byId("queryResponse").textContent = lines.join("\n");
@@ -1006,13 +1027,21 @@ function updateStatusFromResponse(line) {
   const status = extractJsonResponse(line, "+MCUSTAT");
   if (!status) return;
   const mode = status.mode ?? status.work_mode;
+  const needsReconfirm = visibilityReconfirmRequired || stageIdentityInvalidated;
   if (mode === 0 || mode === 1) {
-    effectiveMode = mode;
-    stageIdentityInvalidated = false;
-    visibilityReconfirmRequired = false;
-    if (mode !== 0) stopNetworkRefresh();
-    setControls(client.connected);
-    renderEnvStageBar();
+    if (needsReconfirm) {
+      // Do NOT let an unassociated/late +MCUSTAT frame lift the reconfirm gate.
+      // Only an active AT+MCUSTAT? query in the current sessionGen clears it on matching OK.
+      if (!isActiveReconfirmQuery(["AT+MCUSTAT?"])) {
+        appendSystem("已忽略待重新确认期间的非关联 +MCUSTAT 回包（常规升级门禁保持锁定）");
+        return;
+      }
+    } else {
+      effectiveMode = mode;
+      if (mode !== 0) stopNetworkRefresh();
+      setControls(client.connected);
+      renderEnvStageBar();
+    }
   }
   byId("modeValue").textContent = mode === 0 ? t("模式0 · AT透传") : mode === 1 ? t("模式1 · RAW上行") : mode ?? "—";
   const registration = ["未注册", "已注册（本地）", "正在搜网", "注册被拒", "网络状态未知", "已注册（漫游）"];
@@ -1126,18 +1155,23 @@ function processLine(rawLine) {
   }
   const mode = extractJsonResponse(line, "+MCUMODE");
   const reportedMode = applied?.mode ?? mode?.effective;
+  const needsReconfirm = visibilityReconfirmRequired || stageIdentityInvalidated;
   if (reportedMode === 0 || reportedMode === 1) {
-    effectiveMode = reportedMode;
-    stageIdentityInvalidated = false;
-    visibilityReconfirmRequired = false;
-    if (reportedMode !== 0) stopNetworkRefresh();
-    setControls(client.connected);
-    renderEnvStageBar();
+    if (needsReconfirm) {
+      if (!isActiveReconfirmQuery(["AT+MCUMODE?"])) {
+        appendSystem("已忽略待重新确认期间的非关联模式回包（常规升级门禁保持锁定）");
+      }
+    } else {
+      effectiveMode = reportedMode;
+      if (reportedMode !== 0) stopNetworkRefresh();
+      setControls(client.connected);
+      renderEnvStageBar();
+    }
   }
-  if (applied?.mode === 0 || mode?.effective === 0) {
+  if (!needsReconfirm && (applied?.mode === 0 || mode?.effective === 0)) {
     invalidateMaintenanceSession("RAW/普通模式");
   }
-  if (pendingMaintenance && typeof applied?.pc_config === "boolean") {
+  if (pendingMaintenance && maintenanceRequestSessionGen === wiredSessionGen && typeof applied?.pc_config === "boolean") {
     maintenanceResponseMatched = applied.pc_config === (pendingMaintenance === "enter");
   }
   const maintenance = extractJsonResponse(line, "+MCUCFG");
@@ -1149,7 +1183,7 @@ function processLine(rawLine) {
     setBadge(byId("maintenanceBadge"), maintenance.active ? "维护模式" : "RAW/普通模式", maintenance.active ? "warn" : "");
     setControls(client.connected);
   }
-  if (line === "OK" && pendingMaintenance && maintenanceResponseMatched) {
+  if (line === "OK" && pendingMaintenance && maintenanceRequestSessionGen === wiredSessionGen && maintenanceResponseMatched) {
     const active = pendingMaintenance === "enter";
     maintenanceConfirmed = active;
     maintenanceLastActivityMs = active ? Date.now() : 0;

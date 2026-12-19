@@ -5,11 +5,48 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { packRelease, verifyBundleModuleDependencies, verifyCustomerNoLeak } from "../scripts/pack-release.mjs";
 import { pathToFileURL } from "node:url";
 import { provisionStationAuth } from "../scripts/provision-station-auth.mjs";
+
+function localHttpFetch(url, options = {}) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const req = http.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: options.method || "GET",
+        headers: options.headers || {}
+      },
+      res => {
+        const chunks = [];
+        res.on("data", c => chunks.push(c));
+        res.on("end", () => {
+          const buf = Buffer.concat(chunks);
+          const textBody = buf.toString("utf8");
+          const setCookie = res.headers["set-cookie"];
+          const cookieStr = Array.isArray(setCookie) ? setCookie.join("; ") : String(setCookie ?? "");
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: {
+              get: name => (name.toLowerCase() === "set-cookie" ? cookieStr : res.headers[name.toLowerCase()] ?? "")
+            },
+            text: async () => textBody,
+            json: async () => JSON.parse(textBody)
+          });
+        });
+      }
+    );
+    req.on("error", reject);
+    if (options.body) req.write(options.body);
+    req.end();
+  });
+}
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -65,9 +102,9 @@ function startOutOfRepoServer(kind, cwd, port) {
 
 async function verifyServerAuthLifecycle(baseUrl) {
   // 1. Before station password provisioning: factory script blocked (403), login returns 503
-  const preRes = await fetch(`${baseUrl}/src/factory-test.js`);
+  const preRes = await localHttpFetch(`${baseUrl}/src/factory-test.js`);
   assert.equal(preRes.status, 403, "未配置口令前必须拒绝下发 factory-test.js");
-  const unprovLogin = await fetch(`${baseUrl}/api/station-auth/login`, {
+  const unprovLogin = await localHttpFetch(`${baseUrl}/api/station-auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ password: "Station#2026" })
@@ -77,15 +114,15 @@ async function verifyServerAuthLifecycle(baseUrl) {
 
 async function verifyProvisionedAuthLifecycle(baseUrl) {
   // 1. Unauthenticated request for factory script/css & internal auth config MUST be 403
-  assert.equal((await fetch(`${baseUrl}/src/factory-test.js`)).status, 403);
-  assert.equal((await fetch(`${baseUrl}/src/factory-test.css`)).status, 403);
-  assert.equal((await fetch(`${baseUrl}/station-auth.local.json`)).status, 403);
+  assert.equal((await localHttpFetch(`${baseUrl}/src/factory-test.js`)).status, 403);
+  assert.equal((await localHttpFetch(`${baseUrl}/src/factory-test.css`)).status, 403);
+  assert.equal((await localHttpFetch(`${baseUrl}/station-auth.local.json`)).status, 403);
 
   // 2. Main index.html loads normally (200)
-  assert.equal((await fetch(`${baseUrl}/`)).status, 200);
+  assert.equal((await localHttpFetch(`${baseUrl}/`)).status, 200);
 
   // 3. Wrong password returns 401
-  const badLogin = await fetch(`${baseUrl}/api/station-auth/login`, {
+  const badLogin = await localHttpFetch(`${baseUrl}/api/station-auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ password: "WrongPassword!" })
@@ -93,7 +130,7 @@ async function verifyProvisionedAuthLifecycle(baseUrl) {
   assert.equal(badLogin.status, 401);
 
   // 4. Correct password returns 200 + HttpOnly cookie -> factory-test.js loads 200
-  const okLogin = await fetch(`${baseUrl}/api/station-auth/login`, {
+  const okLogin = await localHttpFetch(`${baseUrl}/api/station-auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ password: "Station#2026" })
@@ -104,7 +141,7 @@ async function verifyProvisionedAuthLifecycle(baseUrl) {
   assert.match(setCookie, /HttpOnly/i);
   const cookieHeader = setCookie.split(";")[0];
 
-  const authedJs = await fetch(`${baseUrl}/src/factory-test.js`, {
+  const authedJs = await localHttpFetch(`${baseUrl}/src/factory-test.js`, {
     headers: { Cookie: cookieHeader }
   });
   assert.equal(authedJs.status, 200);
@@ -113,28 +150,28 @@ async function verifyProvisionedAuthLifecycle(baseUrl) {
 
   // 5. Wait past idleTimeoutMs (250ms) -> session expires -> 403 again
   await new Promise(r => setTimeout(r, 320));
-  const expiredJs = await fetch(`${baseUrl}/src/factory-test.js`, {
+  const expiredJs = await localHttpFetch(`${baseUrl}/src/factory-test.js`, {
     headers: { Cookie: cookieHeader }
   });
   assert.equal(expiredJs.status, 403, "会话空闲超时后必须重新拒绝加载工厂脚本");
 
   // 6. Login again and explicit logout -> immediately 403
-  const relogin = await fetch(`${baseUrl}/api/station-auth/login`, {
+  const relogin = await localHttpFetch(`${baseUrl}/api/station-auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ password: "Station#2026" })
   });
   const cookie2 = (relogin.headers.get("set-cookie") || "").split(";")[0];
   assert.equal(
-    (await fetch(`${baseUrl}/src/factory-test.js`, { headers: { Cookie: cookie2 } })).status,
+    (await localHttpFetch(`${baseUrl}/src/factory-test.js`, { headers: { Cookie: cookie2 } })).status,
     200
   );
-  await fetch(`${baseUrl}/api/station-auth/logout`, {
+  await localHttpFetch(`${baseUrl}/api/station-auth/logout`, {
     method: "POST",
     headers: { Cookie: cookie2 }
   });
   assert.equal(
-    (await fetch(`${baseUrl}/src/factory-test.js`, { headers: { Cookie: cookie2 } })).status,
+    (await localHttpFetch(`${baseUrl}/src/factory-test.js`, { headers: { Cookie: cookie2 } })).status,
     403
   );
 }
@@ -202,10 +239,10 @@ test("双目标白名单打包裁剪与仓库外干净目录双启动路径 (Nod
       const port = await getFreePort();
       const srv = await startOutOfRepoServer(kind, customerClean.outDir, port);
       try {
-        assert.equal((await fetch(`${srv.url}/`)).status, 200);
-        assert.equal((await fetch(`${srv.url}/src/app.js`)).status, 200);
-        assert.equal((await fetch(`${srv.url}/src/factory-test.js`)).status, 404);
-        const scanRes = await fetch(`${srv.url}/api/bt/scan?ms=800`);
+        assert.equal((await localHttpFetch(`${srv.url}/`)).status, 200);
+        assert.equal((await localHttpFetch(`${srv.url}/src/app.js`)).status, 200);
+        assert.equal((await localHttpFetch(`${srv.url}/src/factory-test.js`)).status, 404);
+        const scanRes = await localHttpFetch(`${srv.url}/api/bt/scan?ms=800`);
         assert.equal(scanRes.status, 200);
         const scanJson = await scanRes.json();
         assert.equal(Array.isArray(scanJson.devices), true);

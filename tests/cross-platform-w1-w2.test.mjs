@@ -668,7 +668,24 @@ test("W2 整改复核: 未知模式常规 MCU/NTN 升级 0 写 0 字节，19200 
   assert.equal(a.totalTxBytes(), 0);
   assert.match(a.element("envStageBar").children[5].textContent, /后台恢复待重新确认/);
 
-  // 5. Re-confirm Mode 1 without maintenance -> still blocked (0 writes / 0 bytes); with maintenance confirmed -> allowed
+  // 4b. Late unassociated +MCUSTAT / +MCUMODE / +MCUAPPLY MUST NOT lift visibilityReconfirmRequired!
+  for (const staleLine of [
+    '+MCUSTAT:{"mode":0}\r\nOK\r\n',
+    '+MCUMODE:{"effective":0}\r\nOK\r\n',
+    '+MCUAPPLY:{"state":"APPLIED","mode":0}\r\nOK\r\n'
+  ]) {
+    await a.rx(staleLine);
+    assert.equal(a.element("mcuOtaStart").disabled, true, `迟到回包不得提前解除门禁: ${staleLine.trim()}`);
+    assert.equal(a.element("ntnUpgradeProbe").disabled, true);
+    a.element("mcuOtaStart").handlers.click();
+    await a.settle();
+  }
+  assert.equal(a.client.writes.length, 0, "迟到回包后常规升级必须仍为 0 次写入");
+  assert.equal(a.totalTxBytes(), 0, "迟到回包后常规升级写入字节必须为 0");
+
+  // 5. Explicit fresh AT+MCUSTAT? confirming Mode 1 without maintenance -> still blocked (0 writes / 0 bytes); with maintenance confirmed -> allowed
+  await a.query("AT+MCUSTAT?");
+  a.clearWrites();
   await a.rx('+MCUSTAT:{"mode":1}\r\nOK\r\n');
   assert.equal(a.element("mcuOtaStart").disabled, true);
   a.element("mcuOtaStart").handlers.click();
@@ -687,12 +704,17 @@ test("W2 整改复核: 未知模式常规 MCU/NTN 升级 0 写 0 字节，19200 
   assert.equal(a.element("mcuOtaStart").disabled, true);
   assert.equal(a.element("modeValue").textContent, "—", "换板后旧工作模式显示必须清空");
   assert.match(a.element("envStageBar").children[5].textContent, /身份变更已重置/);
+  // Late unassociated mode reply after board swap must NOT unlock upgrades
+  await a.rx('+MCUSTAT:{"mode":0}\r\nOK\r\n');
+  assert.equal(a.element("mcuOtaStart").disabled, true);
   a.element("mcuOtaStart").handlers.click();
   await a.settle();
   assert.equal(a.client.writes.length, 0);
   assert.equal(a.totalTxBytes(), 0);
 
-  // 7. Mode 0 confirmed again -> mcuOtaStart sends AT+MCUCAP?
+  // 7. Explicit fresh AT+MCUSTAT? confirming Mode 0 -> mcuOtaStart sends AT+MCUCAP?
+  await a.query("AT+MCUSTAT?");
+  a.clearWrites();
   await a.rx('+MCUSTAT:{"mode":0}\r\nOK\r\n');
   assert.equal(a.element("mcuOtaStart").disabled, false);
   a.element("mcuOtaStart").handlers.click();
