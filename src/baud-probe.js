@@ -455,9 +455,9 @@ export async function runBaudSelfTestSweep({
           checkStrictResponse(chk, `AT+MCULINKCHK=${sid},${seq},${expectedCrc},${payloadHex}`, "+MCULINKCHK");
         }
         if (!allowLegacyAppOnly) {
-          if (d.rx_diag_ok === false || !isNonNegInt(d.rx_err)) {
+          if (d.rx_diag_ok !== true || !isNonNegInt(d.rx_err)) {
             band.mcuRxErrors = Math.max(band.mcuRxErrors, 1);
-            throw new Error(`第 ${seq}/${timing.frames} 帧 MCU 错误计数缺失或非法 (rx_err=${String(d.rx_err)})`);
+            throw new Error(`第 ${seq}/${timing.frames} 帧 MCU 错误计数缺失或非法 (rx_diag_ok=${String(d.rx_diag_ok)}, rx_err=${String(d.rx_err)})`);
           }
         }
         const mcuRxErr = isNonNegInt(d.rx_err) ? d.rx_err : 0;
@@ -644,13 +644,20 @@ export async function runBaudSelfTestSweep({
         if (!allowLegacyAppOnly) {
           const rxErr = probeQ.data?.rx_err;
           const baseErr = probeQ.data?.base_rx_err;
-          if (!probeQ.ok || probeQ.data?.rx_diag_ok === false || !isNonNegInt(rxErr) || !isNonNegInt(baseErr) || rxErr < baseErr) {
+          const dmaOvf = probeQ.data?.dma_ovf;
+          const dmaErr = probeQ.data?.dma_err;
+          const rxEpoch = probeQ.data?.rx_epoch;
+          const hasEpoch = rxEpoch === undefined ? false : isNonNegInt(rxEpoch);
+          const hasDmaFields = dmaOvf === undefined ? false : (isNonNegInt(dmaOvf) && isNonNegInt(dmaErr));
+          if (!probeQ.ok || probeQ.data?.rx_diag_ok !== true || !isNonNegInt(rxErr) || !isNonNegInt(baseErr) || rxErr < baseErr ||
+              (hasEpoch === false && probeQ.data?.rx_epoch !== undefined) ||
+              (hasDmaFields === false && (probeQ.data?.dma_ovf !== undefined || probeQ.data?.dma_err !== undefined))) {
             mcuDiagValid = false;
             band.mcuRxErrors = Math.max(band.mcuRxErrors, 1);
-            const whyDiag = `MCU 错误计数无效或倒退 (rx_err=${String(rxErr)}, base=${String(baseErr)})`;
+            const whyDiag = `MCU 错误计数缺失、无效或倒退 (rx_diag_ok=${String(probeQ.data?.rx_diag_ok)}, rx_err=${String(rxErr)}, base=${String(baseErr)})`;
             bandError = bandError ? `${bandError}；${whyDiag}` : whyDiag;
-          } else if (rxErr > baseErr) {
-            const delta = rxErr - baseErr;
+          } else if (rxErr > baseErr || (hasDmaFields && (dmaOvf > 0 || dmaErr > 0))) {
+            const delta = Math.max(rxErr - baseErr, hasDmaFields ? (dmaOvf + dmaErr) : 0);
             band.mcuRxErrors = Math.max(band.mcuRxErrors, delta);
             const whyErr = `MCU 硬件/DMA 接收错误计数增加 (${delta})`;
             bandError = bandError ? `${bandError}；${whyErr}` : whyErr;

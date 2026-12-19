@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { SerialClient } from "./serial-client.js";
 import { buildTextBytes, extractJsonResponse } from "./protocol.js";
+import { inspectStrictAtLines } from "./baud-probe.js";
 
 export const DEFAULT_AUTH_VERIFIER = Object.freeze({
   saltHex: "00000000000000000000000000000000",
@@ -1715,11 +1716,91 @@ export class FactoryTestEngine {
       this.setSubcheck("rs232", "baud", "fail", "串口客户端缺少错误计数能力（严格诊断未验证）", guardSeq);
       throw makeClassifiedError("串口客户端缺少 getLinkCounters() 错误计数能力，严格 RS232 产测未验证", RESULT_CATEGORY.STATION_NOT_READY);
     }
+    const isNonNegInt = v => typeof v === "number" && Number.isInteger(v) && v >= 0;
+    const checkMcuSnapshot = (res, label) => {
+      const d = res?.json;
+      if (!res?.ok || !d || d.rx_diag_ok !== true) {
+        return `${label} 缺少有效 MCU 诊断标志 (rx_diag_ok=${String(d?.rx_diag_ok)})`;
+      }
+      const fields = ["rx_fe", "rx_pe", "rx_ore", "dma_ovf", "dma_err", "rx_epoch", "rx_err", "base_rx_err"];
+      for (const f of fields) {
+        if (!isNonNegInt(d[f])) {
+          return `${label} 缺少或非法字段 ${f}=${String(d[f])}`;
+        }
+      }
+      const sum = d.rx_fe + d.rx_pe + d.rx_ore + d.dma_ovf + d.dma_err;
+      if (d.rx_err !== sum) {
+        return `${label} 错误总数不一致 (rx_err=${d.rx_err}, sum=${sum})`;
+      }
+      if (d.rx_err < d.base_rx_err) {
+        return `${label} 错误计数倒退 (rx_err=${d.rx_err} < base=${d.base_rx_err})`;
+      }
+      return "";
+    };
+
     const linkBefore = this.client.getLinkCounters();
-    const ver1 = await this.runner.exec("AT+MCUVER?", { expectPrefix: "+MCUVER", timeoutMs: 1500 });
-    const rs232 = await this.runner.exec("AT+MCURS232?", { expectPrefix: "+MCURS232", timeoutMs: 1500 });
-    const snRes = await this.runner.exec("AT+MCUSN?", { expectPrefix: "+MCUSN", timeoutMs: 1500 });
-    const ver2 = await this.runner.exec("AT+MCUVER?", { expectPrefix: "+MCUVER", timeoutMs: 1500 });
+    const pcErrBefore = linkBefore?.recoverableErrors;
+    const pcNoiseBefore = linkBefore?.noiseBytes;
+    if (!isNonNegInt(pcErrBefore) || !isNonNegInt(pcNoiseBefore)) {
+      this.setSubcheck("rs232", "baud", "fail", "PC 错误计数快照无效", guardSeq);
+      throw makeClassifiedError("PC 串口错误计数快照无效，无法完成严格 RS232 核验", RESULT_CATEGORY.STATION_NOT_READY);
+    }
+
+    const rawDecoder = typeof TextDecoder === "function" ? new TextDecoder("utf-8", { fatal: false }) : null;
+    const canTapRx = typeof this.client?.addEventListener === "function" && typeof this.client?.removeEventListener === "function";
+    let tapBuf = "";
+    const onTapRx = event => {
+      const bytes = event?.detail;
+      if (!bytes) return;
+      tapBuf += rawDecoder ? rawDecoder.decode(bytes, { stream: true }) : String.fromCharCode(...bytes);
+    };
+    const execCaptured = async (cmd, expectPrefix, timeoutMs = 1500) => {
+      let gapAnomaly = "";
+      if (canTapRx && tapBuf.trim()) {
+        gapAnomaly = `命令间隙意外帧外内容:${tapBuf.trim().slice(0, 20)}`;
+      }
+      tapBuf = "";
+      const res = await this.runner.exec(cmd, { expectPrefix, timeoutMs });
+      const rawText = canTapRx ? tapBuf : "";
+      if (canTapRx) tapBuf = "";
+      const capturedLines = canTapRx ? rawText.split(/\r?\n/) : null;
+      return { res, capturedLines, gapAnomaly };
+    };
+
+    let cap, probeBefore, ver1, rs232, snRes, ver2, probeAfter;
+    let capW, pbW, v1W, rW, snW, v2W, paW;
+    if (canTapRx) this.client.addEventListener("rx", onTapRx);
+    try {
+      capW = await execCaptured("AT+MCUCAP?", "+MCUCAP", 1500);
+      cap = capW.res;
+      if (guardSeq !== this.roundSeq) return;
+      if (!cap.ok || !cap.json || cap.json.rx_error_counters !== true) {
+        this.setSubcheck("rs232", "baud", "fail", "MCU 缺少严格错误计数能力 (rx_error_counters!==true)", guardSeq);
+        throw makeClassifiedError("MCU 未上报 rx_error_counters=true，严格 RS232 产测拒绝通过", RESULT_CATEGORY.DUT_TEST_FAIL);
+      }
+
+      pbW = await execCaptured("AT+MCUBAUDPROBE?", "+MCUBAUDPROBE", 1500);
+      probeBefore = pbW.res;
+      if (guardSeq !== this.roundSeq) return;
+      const beforeErr = checkMcuSnapshot(probeBefore, "测试前快照");
+      if (beforeErr) {
+        this.setSubcheck("rs232", "baud", "fail", beforeErr, guardSeq);
+        throw makeClassifiedError(`RS232 诊断失败：${beforeErr}`, RESULT_CATEGORY.DUT_TEST_FAIL);
+      }
+
+      v1W = await execCaptured("AT+MCUVER?", "+MCUVER", 1500);
+      rW = await execCaptured("AT+MCURS232?", "+MCURS232", 1500);
+      snW = await execCaptured("AT+MCUSN?", "+MCUSN", 1500);
+      v2W = await execCaptured("AT+MCUVER?", "+MCUVER", 1500);
+      paW = await execCaptured("AT+MCUBAUDPROBE?", "+MCUBAUDPROBE", 1500);
+      ver1 = v1W.res;
+      rs232 = rW.res;
+      snRes = snW.res;
+      ver2 = v2W.res;
+      probeAfter = paW.res;
+    } finally {
+      if (canTapRx) this.client.removeEventListener("rx", onTapRx);
+    }
     const linkAfter = this.client.getLinkCounters();
 
     if (guardSeq !== this.roundSeq) return;
@@ -1728,42 +1809,65 @@ export class FactoryTestEngine {
       throw makeClassifiedError("RS232 连续 4 帧校验未通过，请检查线缆或串口接触", RESULT_CATEGORY.DUT_TEST_FAIL);
     }
 
-    const lineErrDelta = Math.max(0, Number(linkAfter.recoverableErrors ?? 0) - Number(linkBefore.recoverableErrors ?? 0));
-    const noiseCounterDelta = Math.max(0, Number(linkAfter.noiseBytes ?? 0) - Number(linkBefore.noiseBytes ?? 0));
-    const ALLOWED_URCS = new Set(["RDY", "BOOT", "NORMAL POWER DOWN", "ENTER DEEPSLEEP", "EXIT DEEPSLEEP"]);
+    const afterErr = checkMcuSnapshot(probeAfter, "测试后快照");
+    if (afterErr) {
+      this.setSubcheck("rs232", "baud", "fail", afterErr, guardSeq);
+      throw makeClassifiedError(`RS232 诊断失败：${afterErr}`, RESULT_CATEGORY.DUT_TEST_FAIL);
+    }
+
+    const pb = probeBefore.json;
+    const pa = probeAfter.json;
+    if (pa.rx_epoch !== pb.rx_epoch) {
+      this.setSubcheck("rs232", "baud", "fail", `MCU 接收代次变化 (${pb.rx_epoch}->${pa.rx_epoch})`, guardSeq);
+      throw makeClassifiedError(`RS232 检测到 DMA 接收异常/代次变化 (${pb.rx_epoch}->${pa.rx_epoch})`, RESULT_CATEGORY.DUT_TEST_FAIL);
+    }
+    const mcuDiffs = [];
+    for (const k of ["rx_fe", "rx_pe", "rx_ore", "dma_ovf", "dma_err", "rx_err"]) {
+      if (pa[k] < pb[k]) mcuDiffs.push(`${k}:复位(${pb[k]}->${pa[k]})`);
+      else if (pa[k] > pb[k]) mcuDiffs.push(`${k}:+${pa[k] - pb[k]}`);
+    }
+    if (mcuDiffs.length > 0) {
+      this.setSubcheck("rs232", "baud", "fail", `MCU 接收错误异常 (${mcuDiffs.join(", ")})`, guardSeq);
+      throw makeClassifiedError(`RS232 检测到 MCU 侧硬件/DMA 接收错误 (${mcuDiffs.join(", ")})`, RESULT_CATEGORY.DUT_TEST_FAIL);
+    }
+
+    const pcErrAfter = linkAfter?.recoverableErrors;
+    const pcNoiseAfter = linkAfter?.noiseBytes;
+    if (!isNonNegInt(pcErrAfter) || !isNonNegInt(pcNoiseAfter) || pcErrAfter < pcErrBefore || pcNoiseAfter < pcNoiseBefore) {
+      this.setSubcheck("rs232", "baud", "fail", "PC 接收计数无效或发生倒退", guardSeq);
+      throw makeClassifiedError("RS232 检测到 PC 接收计数无效或复位", RESULT_CATEGORY.DUT_TEST_FAIL);
+    }
+    const lineErrDelta = pcErrAfter - pcErrBefore;
+    const noiseCounterDelta = pcNoiseAfter - pcNoiseBefore;
+
     const checks = [
-      { cmd: "AT+MCUVER?", pfx: "+MCUVER:", lines: ver1.lines },
-      { cmd: "AT+MCURS232?", pfx: "+MCURS232:", lines: rs232.lines },
-      { cmd: "AT+MCUSN?", pfx: "+MCUSN:", lines: snRes.lines },
-      { cmd: "AT+MCUVER?", pfx: "+MCUVER:", lines: ver2.lines }
+      { cmd: "AT+MCUCAP?", pfx: "+MCUCAP", wrap: capW },
+      { cmd: "AT+MCUBAUDPROBE?", pfx: "+MCUBAUDPROBE", wrap: pbW },
+      { cmd: "AT+MCUVER?", pfx: "+MCUVER", wrap: v1W },
+      { cmd: "AT+MCURS232?", pfx: "+MCURS232", wrap: rW },
+      { cmd: "AT+MCUSN?", pfx: "+MCUSN", wrap: snW },
+      { cmd: "AT+MCUVER?", pfx: "+MCUVER", wrap: v2W },
+      { cmd: "AT+MCUBAUDPROBE?", pfx: "+MCUBAUDPROBE", wrap: paW }
     ];
     let rawLineAnomaly = "";
     for (const c of checks) {
-      if (!Array.isArray(c.lines)) continue;
-      let okCnt = 0;
-      let pfxCnt = 0;
-      for (const raw of c.lines) {
-        const s = String(raw ?? "");
-        if (/[\uFFFD\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(s)) {
-          rawLineAnomaly = "控制符或替换符";
-          break;
-        }
-        const t = s.trim();
-        if (!t || t.toUpperCase() === c.cmd || ALLOWED_URCS.has(t.toUpperCase())) continue;
-        if (t === "OK") {
-          okCnt += 1;
-          if (okCnt > 1) { rawLineAnomaly = "重复 OK"; break; }
-          continue;
-        }
-        if (t.startsWith(c.pfx)) {
-          pfxCnt += 1;
-          if (pfxCnt > 1) { rawLineAnomaly = `重复 ${c.pfx}`; break; }
-          continue;
-        }
-        rawLineAnomaly = `意外帧外内容:${t.slice(0, 20)}`;
+      if (c.wrap.gapAnomaly) {
+        rawLineAnomaly = `${c.cmd}:${c.wrap.gapAnomaly}`;
         break;
       }
-      if (rawLineAnomaly) break;
+      const resLines = c.wrap.res?.rawLines ?? c.wrap.res?.lines;
+      if (!Array.isArray(resLines)) {
+        rawLineAnomaly = `${c.cmd} 缺少原始应答记录`;
+        break;
+      }
+      const lines = c.wrap.capturedLines && c.wrap.capturedLines.some(l => l.trim())
+        ? c.wrap.capturedLines
+        : resLines;
+      const audit = inspectStrictAtLines(lines, c.cmd, c.pfx);
+      if (!audit.clean) {
+        rawLineAnomaly = `${c.cmd}:${audit.reason}`;
+        break;
+      }
     }
     if (lineErrDelta > 0 || noiseCounterDelta > 0 || rawLineAnomaly) {
       this.setSubcheck("rs232", "baud", "fail", `检测到线路异常 (err=${lineErrDelta}, noise=${noiseCounterDelta}${rawLineAnomaly ? `, ${rawLineAnomaly}` : ""})`, guardSeq);
@@ -1780,7 +1884,7 @@ export class FactoryTestEngine {
       "rs232",
       "baud",
       baudOk ? "pass" : "fail",
-      `${rs232.json.effective_baud} ${rs232.json.format} · 4/4帧 OK · RTT ${avgRtt}ms`,
+      `${rs232.json.effective_baud} ${rs232.json.format} · 4/4帧 OK · MCU零错误 · RTT ${avgRtt}ms`,
       guardSeq
     );
     if (!baudOk) {

@@ -59,6 +59,65 @@ class MockSerialClient extends EventTarget {
   }
 }
 
+test("P0-3 工厂 RS232 严格 MCU 诊断契约：缺能力、缺 rx_diag_ok、ORE 增加(PC=0)、代次跳变、总数不一致、XYZ/重复OK均拦截", async () => {
+  const makeCase = async ({ cap, before, after, extraVer1 = "", missingLines = false, pcErrDelta = 0 }) => {
+    let probeIdx = 0;
+    const client = new MockSerialClient(text => {
+      if (text === "AT+MCUCAP?\r\n") return `\r\n+MCUCAP:${JSON.stringify(cap)}\r\nOK\r\n`;
+      if (text === "AT+MCUBAUDPROBE?\r\n") {
+        probeIdx += 1;
+        const snap = probeIdx === 1 ? before : after;
+        return `\r\n+MCUBAUDPROBE:${JSON.stringify(snap)}\r\nOK\r\n`;
+      }
+      if (text === "AT+MCUVER?\r\n") return `\r\n+MCUVER:{"boot_id":1,"uid":"00112233445566778899AABB","fw":"V3.0.0","hw":"V2"}\r\nOK\r\n${extraVer1}`;
+      if (text === "AT+MCURS232?\r\n") return `\r\n+MCURS232:{"saved_baud":19200,"effective_baud":19200,"format":"8N1","persisted":true}\r\nOK\r\n`;
+      if (text === "AT+MCUSN?\r\n") return `\r\n+MCUSN:{"sn":"S1"}\r\nOK\r\n`;
+      return "\r\nOK\r\n";
+    }, 19200);
+    const runner = new FactoryAtRunner(client);
+    const engine = new FactoryTestEngine({ client, runner });
+    if (missingLines) {
+      const origExec = engine.runner.exec.bind(engine.runner);
+      engine.runner.exec = async (cmd, opts) => {
+        const r = await origExec(cmd, opts);
+        if (cmd === "AT+MCUSN?") { delete r.lines; delete r.rawLines; }
+        return r;
+      };
+    } else if (pcErrDelta > 0) {
+      const origExec = engine.runner.exec.bind(engine.runner);
+      engine.runner.exec = async (cmd, opts) => {
+        const r = await origExec(cmd, opts);
+        if (cmd === "AT+MCUSN?") client.linkCounters.recoverableErrors += pcErrDelta;
+        return r;
+      };
+    }
+    const item = engine.items.rs232;
+    try {
+      await engine.testRs232(item, engine.roundSeq);
+      return { passed: true };
+    } catch (e) {
+      return { passed: false, message: e.message };
+    } finally {
+      runner.dispose();
+    }
+  };
+
+  const goodCap = { baud_probe: 1, link_chk: 1, rx_error_counters: true };
+  const goodSnap = { ver: 1, state: "IDLE", rx_fe: 0, rx_pe: 0, rx_ore: 0, dma_ovf: 0, dma_err: 0, rx_epoch: 0, rx_err: 0, base_rx_err: 0, rx_diag_ok: true, err: "NONE" };
+
+  assert.equal((await makeCase({ cap: goodCap, before: goodSnap, after: goodSnap })).passed, true);
+  assert.equal((await makeCase({ cap: { baud_probe: 1, link_chk: 1 }, before: goodSnap, after: goodSnap })).passed, false);
+  const { rx_diag_ok: _omitted, ...noDiagFlag } = goodSnap;
+  assert.equal((await makeCase({ cap: goodCap, before: noDiagFlag, after: noDiagFlag })).passed, false);
+  assert.equal((await makeCase({ cap: goodCap, before: goodSnap, after: { ...goodSnap, rx_ore: 1, rx_err: 1 } })).passed, false);
+  assert.equal((await makeCase({ cap: goodCap, before: goodSnap, after: { ...goodSnap, rx_epoch: 1 } })).passed, false);
+  assert.equal((await makeCase({ cap: goodCap, before: goodSnap, after: { ...goodSnap, rx_ore: 1, rx_err: 0 } })).passed, false);
+  assert.equal((await makeCase({ cap: goodCap, before: goodSnap, after: goodSnap, extraVer1: "XYZ\r\n" })).passed, false);
+  assert.equal((await makeCase({ cap: goodCap, before: goodSnap, after: goodSnap, extraVer1: "OK\r\n" })).passed, false);
+  assert.equal((await makeCase({ cap: goodCap, before: goodSnap, after: goodSnap, missingLines: true })).passed, false);
+  assert.equal((await makeCase({ cap: goodCap, before: goodSnap, after: goodSnap, pcErrDelta: 1 })).passed, false);
+});
+
 test("PBKDF2 工位门禁：默认未配置口令不可解锁、5次错误冻结60秒与30分钟空闲自动锁定", async () => {
   assert.equal(DEFAULT_AUTH_VERIFIER.provisioned, false);
   assert.equal(await verifyFactoryPassword("any", DEFAULT_AUTH_VERIFIER), false);
@@ -298,7 +357,7 @@ test("全流程产测 (V1.1 零清队列)：可维护模式1带离线数据无�
         case "AT+MCURND?\r\n":
           return `\r\n+MCURND:{"round":"${mcuRoundToken}"}\r\nOK\r\n`;
         case "AT+MCUCAP?\r\n":
-          return "\r\n+MCUCAP:{\"udp\":true,\"factory_v2\":true,\"raw_max\":256}\r\nOK\r\n";
+          return "\r\n+MCUCAP:{\"udp\":true,\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true,\"raw_max\":256}\r\nOK\r\n";
         case "AT+MCUMODE?\r\n":
           return `\r\n+MCUMODE:{"saved":${savedMode},"effective":${mode},"revision":2,"persisted":true,"flash_valid":true}\r\nOK\r\n`;
         case "AT+MCUMODE=0\r\n":
@@ -308,6 +367,8 @@ test("全流程产测 (V1.1 零清队列)：可维护模式1带离线数据无�
           return "\r\n+MCUAPPLY:{\"state\":\"APPLIED\",\"rev\":3,\"mode\":0,\"saved\":0,\"persisted\":true}\r\nOK\r\n";
         case "AT+MCUSTAT?\r\n":
           return `\r\n+MCUSTAT:{"mode":${mode},"ram_blocks":${ramBlocks},"ram_bytes":256,"building_bytes":0,"flash_pending":${flashPending}}\r\nOK\r\n`;
+        case "AT+MCUBAUDPROBE?\r\n":
+          return "\r\n+MCUBAUDPROBE:{\"ver\":1,\"state\":\"IDLE\",\"rx_fe\":0,\"rx_pe\":0,\"rx_ore\":0,\"dma_ovf\":0,\"dma_err\":0,\"rx_epoch\":0,\"rx_err\":0,\"base_rx_err\":0,\"rx_diag_ok\":true,\"err\":\"NONE\"}\r\nOK\r\n";
         case "AT+MCUVER?\r\n":
           return "\r\n+MCUVER:{\"boot_id\":99,\"uid\":\"00112233445566778899AABB\",\"fw\":\"V3.0.0\",\"hw\":\"HC32F460-V2.0\"}\r\nOK\r\n";
         case "AT+MCUOTASTAT?\r\n":
@@ -677,8 +738,9 @@ test("【V1.1 负例组3】断线封存、不拔USB仅换DB9裸板(UID变化)、
       return `\r\n+MCURND:{"round":"${mcuRamRound}"}\r\nOK\r\n`;
     }
     if (text === "AT+MCURND?\r\n") return `\r\n+MCURND:{"round":"${mcuRamRound}"}\r\nOK\r\n`;
-    if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true}\r\nOK\r\n";
+    if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true}\r\nOK\r\n";
     if (text === "AT+MCUMODE?\r\n") return "\r\n+MCUMODE:{\"saved\":0,\"effective\":0,\"revision\":1,\"persisted\":true}\r\nOK\r\n";
+    if (text === "AT+MCUBAUDPROBE?\r\n") return "\r\n+MCUBAUDPROBE:{\"ver\":1,\"state\":\"IDLE\",\"rx_fe\":0,\"rx_pe\":0,\"rx_ore\":0,\"dma_ovf\":0,\"dma_err\":0,\"rx_epoch\":0,\"rx_err\":0,\"base_rx_err\":0,\"rx_diag_ok\":true,\"err\":\"NONE\"}\r\nOK\r\n";
     if (text === "AT+MCUVER?\r\n") return `\r\n+MCUVER:{"boot_id":100,"uid":"${currentUid}","fw":"V3.0.0","hw":"V2"}\r\nOK\r\n`;
     if (text === "AT+MCUSN?\r\n") return `\r\n+MCUSN:{"sn":"${currentSn}"}\r\nOK\r\n`;
     if (text === "AT+MCURS232?\r\n") return "\r\n+MCURS232:{\"saved_baud\":19200,\"effective_baud\":19200,\"format\":\"8N1\",\"persisted\":true}\r\nOK\r\n";
@@ -782,7 +844,8 @@ test("【V1.1 负例组4】NTN 读参失败/格式错误/频点不符三态零�
   ]) {
     const c = new MockSerialClient(text => {
       if (text.startsWith("AT+MCURND=")) return `\r\n+MCURND:{"round":"${text.slice(10).trim()}"}\r\nOK\r\n`;
-      if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true}\r\nOK\r\n";
+      if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true}\r\nOK\r\n";
+      if (text === "AT+MCUBAUDPROBE?\r\n") return "\r\n+MCUBAUDPROBE:{\"ver\":1,\"state\":\"IDLE\",\"rx_fe\":0,\"rx_pe\":0,\"rx_ore\":0,\"dma_ovf\":0,\"dma_err\":0,\"rx_epoch\":0,\"rx_err\":0,\"base_rx_err\":0,\"rx_diag_ok\":true,\"err\":\"NONE\"}\r\nOK\r\n";
       if (text === "AT+MCUMODE?\r\n") return "\r\n+MCUMODE:{\"saved\":0,\"effective\":0,\"revision\":1,\"persisted\":true}\r\nOK\r\n";
       if (text === "AT+MCUVER?\r\n") return "\r\n+MCUVER:{\"boot_id\":1,\"uid\":\"11223344556677889900AABB\",\"fw\":\"V3.0.0\"}\r\nOK\r\n";
       if (text === "AT+MCUSN?\r\n") return "\r\n+MCUSN:{\"sn\":\"S1\"}\r\nOK\r\n";
@@ -812,7 +875,7 @@ test("【V1.1 负例组4】NTN 读参失败/格式错误/频点不符三态零�
   const cGnss = new MockSerialClient(text => {
     if (text.startsWith("AT+MCURND=")) return `\r\n+MCURND:{"round":"${text.slice(10).trim()}"}\r\nOK\r\n`;
     if (text === "AT+MCURND?\r\n") return `\r\n+MCURND:{"round":"${eGnss.roundToken}"}\r\nOK\r\n`;
-    if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true}\r\nOK\r\n";
+    if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true}\r\nOK\r\n";
     if (text === "AT+MCUMODE?\r\n") return "\r\n+MCUMODE:{\"saved\":0,\"effective\":0,\"revision\":1,\"persisted\":true}\r\nOK\r\n";
     if (text === "AT+MCUVER?\r\n") return "\r\n+MCUVER:{\"boot_id\":1,\"uid\":\"11223344556677889900AABB\",\"fw\":\"V3.0.0\"}\r\nOK\r\n";
     if (text === "AT+MCUSN?\r\n") return "\r\n+MCUSN:{\"sn\":\"S1\"}\r\nOK\r\n";
@@ -1013,7 +1076,8 @@ test("【V1.2 P0-2 回归】96-bit 硅片 UID 格式校验：初次绑定、RS23
   for (const badUid of ["X", "00112233445566778899AABZ", "00112233445566778899AAB", ""]) {
     const cBadUid = new MockSerialClient(text => {
       if (text.startsWith("AT+MCURND=")) return `\r\n+MCURND:{"round":"${text.slice(10).trim()}"}\r\nOK\r\n`;
-      if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true}\r\nOK\r\n";
+      if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true}\r\nOK\r\n";
+      if (text === "AT+MCUBAUDPROBE?\r\n") return "\r\n+MCUBAUDPROBE:{\"ver\":1,\"state\":\"IDLE\",\"rx_fe\":0,\"rx_pe\":0,\"rx_ore\":0,\"dma_ovf\":0,\"dma_err\":0,\"rx_epoch\":0,\"rx_err\":0,\"base_rx_err\":0,\"rx_diag_ok\":true,\"err\":\"NONE\"}\r\nOK\r\n";
       if (text === "AT+MCUMODE?\r\n") return "\r\n+MCUMODE:{\"saved\":0,\"effective\":0,\"revision\":1,\"persisted\":true}\r\nOK\r\n";
       if (text === "AT+MCUVER?\r\n") return `\r\n+MCUVER:{"boot_id":10,"uid":"${badUid}","fw":"V3.0.0","hw":"V2"}\r\nOK\r\n`;
       if (text === "AT+MCUSN?\r\n") return "\r\n+MCUSN:{\"sn\":\"S1\"}\r\nOK\r\n";
@@ -1032,7 +1096,7 @@ test("【V1.2 P0-2 回归】96-bit 硅片 UID 格式校验：初次绑定、RS23
   let rs232VerCalls = 0;
   const cMidBadUid = new MockSerialClient(text => {
     if (text.startsWith("AT+MCURND=")) return `\r\n+MCURND:{"round":"${text.slice(10).trim()}"}\r\nOK\r\n`;
-    if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true}\r\nOK\r\n";
+    if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true}\r\nOK\r\n";
     if (text === "AT+MCUMODE?\r\n") return "\r\n+MCUMODE:{\"saved\":0,\"effective\":0,\"revision\":1,\"persisted\":true}\r\nOK\r\n";
     if (text === "AT+MCUVER?\r\n") {
       rs232VerCalls += 1;
@@ -1063,7 +1127,8 @@ test("【V1.2 P0-3 回归】已绑定蓝牙 MAC 及 UID 复核在局部重测/5�
         return `\r\n+MCURND:{"round":"${mcuRoundToken}"}\r\nOK\r\n`;
       }
       if (text === "AT+MCURND?\r\n") return `\r\n+MCURND:{"round":"${mcuRoundToken}"}\r\nOK\r\n`;
-      if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true}\r\nOK\r\n";
+      if (text === "AT+MCUCAP?\r\n") return "\r\n+MCUCAP:{\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true}\r\nOK\r\n";
+      if (text === "AT+MCUBAUDPROBE?\r\n") return "\r\n+MCUBAUDPROBE:{\"ver\":1,\"state\":\"IDLE\",\"rx_fe\":0,\"rx_pe\":0,\"rx_ore\":0,\"dma_ovf\":0,\"dma_err\":0,\"rx_epoch\":0,\"rx_err\":0,\"base_rx_err\":0,\"rx_diag_ok\":true,\"err\":\"NONE\"}\r\nOK\r\n";
       if (text === "AT+MCUMODE?\r\n") return "\r\n+MCUMODE:{\"saved\":0,\"effective\":0,\"revision\":1,\"persisted\":true}\r\nOK\r\n";
       if (text === "AT+MCUVER?\r\n") {
         const uid = uidMode === "INVALID" ? "X" : "35473931FF125045FFFF6014";
@@ -1241,9 +1306,10 @@ test("【V1.2 P0-4 回归】模式失效封存防跨板/重启继承、UART4 离
         return `\r\n+MCURND:{"round":"${marker}"}\r\nOK\r\n`;
       }
       if (cmd === "AT+MCURND?") return `\r\n+MCURND:{"round":"${marker}"}\r\nOK\r\n`;
-      if (cmd === "AT+MCUCAP?") return "\r\n+MCUCAP:{\"factory_v2\":true}\r\nOK\r\n";
+      if (cmd === "AT+MCUCAP?") return "\r\n+MCUCAP:{\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true}\r\nOK\r\n";
       if (cmd === "AT+MCUSTAT?") return "\r\n+MCUSTAT:{\"ram_blocks\":0,\"ram_bytes\":0,\"building_bytes\":0,\"flash_pending\":0}\r\nOK\r\n";
       if (cmd === "AT+MCUMODE?") return `\r\n+MCUMODE:{"saved":0,"effective":${mode},"revision":1,"persisted":${mode === 0}}\r\nOK\r\n`;
+      if (cmd === "AT+MCUBAUDPROBE?") return "\r\n+MCUBAUDPROBE:{\"ver\":1,\"state\":\"IDLE\",\"rx_fe\":0,\"rx_pe\":0,\"rx_ore\":0,\"dma_ovf\":0,\"dma_err\":0,\"rx_epoch\":0,\"rx_err\":0,\"base_rx_err\":0,\"rx_diag_ok\":true,\"err\":\"NONE\"}\r\nOK\r\n";
       if (cmd === "AT+MCUVER?") {
         const uidVal = hasUidOverride ? uidOverride : dev.uid;
         return `\r\n+MCUVER:${JSON.stringify({ boot_id: dev.bootId, uid: uidVal, fw: "V3.0.0", hw: "V2" })}\r\nOK\r\n`;
@@ -1510,9 +1576,10 @@ test("【V1.2 P0-5 回归】主动 POLL 协议证明：实板断电后台编号�
         return `\r\n+MCURND:{"round":"${marker}"}\r\nOK\r\n`;
       }
       if (cmd === "AT+MCURND?") return `\r\n+MCURND:{"round":"${marker}"}\r\nOK\r\n`;
-      if (cmd === "AT+MCUCAP?") return "\r\n+MCUCAP:{\"factory_v2\":true}\r\nOK\r\n";
+      if (cmd === "AT+MCUCAP?") return "\r\n+MCUCAP:{\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true}\r\nOK\r\n";
       if (cmd === "AT+MCUMODE?") return "\r\n+MCUMODE:{\"saved\":0,\"effective\":0,\"revision\":61,\"persisted\":true}\r\nOK\r\n";
       if (cmd === "AT+MCUSTAT?") return "\r\n+MCUSTAT:{\"ram_blocks\":0,\"ram_bytes\":0,\"building_bytes\":0,\"flash_pending\":6}\r\nOK\r\n";
+      if (cmd === "AT+MCUBAUDPROBE?") return "\r\n+MCUBAUDPROBE:{\"ver\":1,\"state\":\"IDLE\",\"rx_fe\":0,\"rx_pe\":0,\"rx_ore\":0,\"dma_ovf\":0,\"dma_err\":0,\"rx_epoch\":0,\"rx_err\":0,\"base_rx_err\":0,\"rx_diag_ok\":true,\"err\":\"NONE\"}\r\nOK\r\n";
       if (cmd === "AT+MCUVER?") return `\r\n+MCUVER:{"boot_id":707,"uid":"${uid}","fw":"V3.0.0","hw":"V2"}\r\nOK\r\n`;
       if (cmd === "AT+MCUSN?") return "\r\n+MCUSN:{\"sn\":\"\"}\r\nOK\r\n";
       if (cmd === "AT+MCUOTASTAT?") return "\r\n+MCUOTASTAT:{\"build\":\"c34d9082c67055be65279b36437f95f1\",\"confirmed\":true}\r\nOK\r\n";
@@ -1673,9 +1740,10 @@ test("【V1.2 P0-6 回归】手机辅助四路径（自动回退/手动选手机
       const cmd = text.trim();
       if (cmd.startsWith("AT+MCURND=")) { marker = cmd.slice(10); return `\r\n+MCURND:{"round":"${marker}"}\r\nOK\r\n`; }
       if (cmd === "AT+MCURND?") return `\r\n+MCURND:{"round":"${marker}"}\r\nOK\r\n`;
-      if (cmd === "AT+MCUCAP?") return "\r\n+MCUCAP:{\"factory_v2\":true}\r\nOK\r\n";
+      if (cmd === "AT+MCUCAP?") return "\r\n+MCUCAP:{\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true}\r\nOK\r\n";
       if (cmd === "AT+MCUMODE?") return "\r\n+MCUMODE:{\"saved\":0,\"effective\":0,\"revision\":1,\"persisted\":true}\r\nOK\r\n";
       if (cmd === "AT+MCUSTAT?") return "\r\n+MCUSTAT:{\"ram_blocks\":0,\"ram_bytes\":0,\"building_bytes\":0,\"flash_pending\":0}\r\nOK\r\n";
+      if (cmd === "AT+MCUBAUDPROBE?") return "\r\n+MCUBAUDPROBE:{\"ver\":1,\"state\":\"IDLE\",\"rx_fe\":0,\"rx_pe\":0,\"rx_ore\":0,\"dma_ovf\":0,\"dma_err\":0,\"rx_epoch\":0,\"rx_err\":0,\"base_rx_err\":0,\"rx_diag_ok\":true,\"err\":\"NONE\"}\r\nOK\r\n";
       if (cmd === "AT+MCUVER?") return `\r\n+MCUVER:{"boot_id":88,"uid":"${uid}","fw":"V3.0.0","hw":"V2"}\r\nOK\r\n`;
       if (cmd === "AT+MCUSN?") return "\r\n+MCUSN:{\"sn\":\"\"}\r\nOK\r\n";
       if (cmd === "AT+MCUOTASTAT?") return "\r\n+MCUOTASTAT:{\"build\":\"c34d9082c67055be65279b36437f95f1\",\"confirmed\":true}\r\nOK\r\n";
@@ -1793,9 +1861,10 @@ test("【V1.2 P0-7 回归】手机等待 POLL 在途期间人工中止、查询�
       const cmd = text.trim();
       if (cmd.startsWith("AT+MCURND=")) { marker = cmd.slice(10); return `\r\n+MCURND:{"round":"${marker}"}\r\nOK\r\n`; }
       if (cmd === "AT+MCURND?") return `\r\n+MCURND:{"round":"${marker}"}\r\nOK\r\n`;
-      if (cmd === "AT+MCUCAP?") return "\r\n+MCUCAP:{\"factory_v2\":true}\r\nOK\r\n";
+      if (cmd === "AT+MCUCAP?") return "\r\n+MCUCAP:{\"factory_v2\":true,\"baud_probe\":1,\"link_chk\":1,\"rx_error_counters\":true}\r\nOK\r\n";
       if (cmd === "AT+MCUMODE?") return "\r\n+MCUMODE:{\"saved\":0,\"effective\":0,\"revision\":1,\"persisted\":true}\r\nOK\r\n";
       if (cmd === "AT+MCUSTAT?") return "\r\n+MCUSTAT:{\"ram_blocks\":0,\"ram_bytes\":0,\"building_bytes\":0,\"flash_pending\":0}\r\nOK\r\n";
+      if (cmd === "AT+MCUBAUDPROBE?") return "\r\n+MCUBAUDPROBE:{\"ver\":1,\"state\":\"IDLE\",\"rx_fe\":0,\"rx_pe\":0,\"rx_ore\":0,\"dma_ovf\":0,\"dma_err\":0,\"rx_epoch\":0,\"rx_err\":0,\"base_rx_err\":0,\"rx_diag_ok\":true,\"err\":\"NONE\"}\r\nOK\r\n";
       if (cmd === "AT+MCUVER?") return "\r\n+MCUVER:{\"boot_id\":88,\"uid\":\"35473931FF125045FFFF6014\",\"fw\":\"V3.0.0\",\"hw\":\"V2\"}\r\nOK\r\n";
       if (cmd === "AT+MCUSN?") return "\r\n+MCUSN:{\"sn\":\"\"}\r\nOK\r\n";
       if (cmd === "AT+MCUOTASTAT?") return "\r\n+MCUOTASTAT:{\"build\":\"c34d9082c67055be65279b36437f95f1\",\"confirmed\":true}\r\nOK\r\n";

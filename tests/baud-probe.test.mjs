@@ -959,14 +959,14 @@ test("self-test fails on out-of-frame noise bytes, recoverable line errors, and 
         const crc = parts[2];
         const payload = buildLinkCheckPayload(seq, 128);
         if (injectHook) injectHook(seq);
-        return { ok: true, data: { sid: activeSid, seq, len: 128, ul_ok: true, rx_crc: crc, rx_err: mcuRxErr, inv: invertHex(payload) } };
+        return { ok: true, data: { sid: activeSid, seq, len: 128, ul_ok: true, rx_crc: crc, rx_err: mcuRxErr, rx_diag_ok: true, inv: invertHex(payload) } };
       }
       if (cmd.startsWith("AT+MCUBAUDPROBE=RESTORE,")) {
         state = "IDLE";
         return { ok: true, data: { ver: 1, state: "IDLE", sid: activeSid, baud: 115200 } };
       }
       if (cmd === "AT+MCUBAUDPROBE?") {
-        return { ok: true, data: { ver: 1, state, sid: activeSid, cur: 115200, err: "NONE", base_rx_err: 0, rx_err: mcuRxErr } };
+        return { ok: true, data: { ver: 1, state, sid: activeSid, cur: 115200, err: "NONE", base_rx_err: 0, rx_err: mcuRxErr, rx_diag_ok: true } };
       }
       if (cmd === "AT+MCURS232?") return { ok: true, data: { ...baseRs232 } };
       if (cmd === "AT+MCUVER?") return { ok: true, data: { ...baseVer } };

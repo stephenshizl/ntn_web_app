@@ -1759,12 +1759,13 @@ function init() {
         const errDetail = pre?.bands?.[0]?.error || pre?.reason || "8 帧预检未通过";
         throw new Error(`${targetBaud} bps 8 帧预检未通过，已阻止永久改速（未写入 Flash）：${errDetail}`);
       }
+      const pcCountersAfterSweep = client.getLinkCounters?.() ?? null;
       verifyUidAgainstExpectedBt(pre.finalIdentity || base.baselineIdentity, expectedBtIdentity, baselineWiredUid);
       ensureDiagSafeChannel();
       if (txCancel.cancelled) {
         throw new Error("自检已人工取消，已阻止永久改速（未写入 Flash）");
       }
-      return { required: true, passed: true, origBaud: base.runOrigEffective, wiredUid: baselineWiredUid };
+      return { required: true, passed: true, origBaud: base.runOrigEffective, wiredUid: baselineWiredUid, pcCounters: pcCountersAfterSweep };
     } finally {
       client.setLineErrorRecovery?.(prevRecovery);
       if (activeBaudSweepCancelToken === txCancel) {
@@ -1956,13 +1957,24 @@ function init() {
     const txCancel = { id: ++baudSweepTxSeq, cancelled: false, commitSent: false };
     activeBaudSweepCancelToken = txCancel;
     try {
+      let preWriteCheck = null;
       if (targetBaud >= 128000) {
-        await verifyHighSpeedLinkBeforeWrite(targetBaud, { cancelToken: txCancel });
+        preWriteCheck = await verifyHighSpeedLinkBeforeWrite(targetBaud, { cancelToken: txCancel });
       }
       if (txCancel.cancelled) throw new Error("已取消修改波特率");
       if (!client.connected) throw new Error("请先连接串口");
       if (targetBaud >= 128000 || pendingMaintenance || effectiveMode === 1) {
         ensureDiagSafeChannel();
+      }
+      if (preWriteCheck?.pcCounters) {
+        const nowCounters = client.getLinkCounters?.() ?? null;
+        const errNow = Number(nowCounters?.recoverableErrors ?? -1);
+        const noiseNow = Number(nowCounters?.noiseBytes ?? -1);
+        const errBase = Number(preWriteCheck.pcCounters.recoverableErrors ?? 0);
+        const noiseBase = Number(preWriteCheck.pcCounters.noiseBytes ?? 0);
+        if (!Number.isInteger(errNow) || !Number.isInteger(noiseNow) || errNow < errBase || noiseNow < noiseBase || errNow > errBase || noiseNow > noiseBase) {
+          throw new Error("预检结束后、发送永久改速前检测到新增线路错误，已阻止写入 Flash");
+        }
       }
       if (txCancel.cancelled) throw new Error("已取消修改波特率");
       pendingBaud = targetBaud;
@@ -2133,6 +2145,7 @@ function init() {
       stopBtNamePoll();
       setControls(false);
       try {
+        let preBtCounters = null;
         if (targetBaud >= 128000) {
           appendSystem(`蓝牙同板改速事务 #${txId}：正在通过有线串口执行 ${targetBaud} bps 8 帧链路预检…`);
           const preResult = await verifyHighSpeedLinkBeforeWrite(targetBaud, {
@@ -2141,6 +2154,7 @@ function init() {
             expectedWiredUid: initialWiredUid,
             cancelToken: coordCancelToken
           });
+          preBtCounters = preResult?.pcCounters ?? null;
           if (btBaudCoordLock?.cancelled || coordCancelToken.cancelled) {
             throw new Error("蓝牙高速改速已在提交前被取消");
           }
@@ -2152,6 +2166,18 @@ function init() {
           btBaudCoordLock.oldSessionId = client.sessionId || wiredIdentitySessionId;
           btBaudCoordLock.wiredUid = preResult?.wiredUid || normalizeUid24(wiredBtContext.mcuUid);
         }
+        const assertBtPreWriteCounters = stageLabel => {
+          if (!preBtCounters) return;
+          const nowCounters = client.getLinkCounters?.() ?? null;
+          const errNow = Number(nowCounters?.recoverableErrors ?? -1);
+          const noiseNow = Number(nowCounters?.noiseBytes ?? -1);
+          const errBase = Number(preBtCounters.recoverableErrors ?? 0);
+          const noiseBase = Number(preBtCounters.noiseBytes ?? 0);
+          if (!Number.isInteger(errNow) || !Number.isInteger(noiseNow) || errNow !== errBase || noiseNow !== noiseBase) {
+            throw new Error(`${stageLabel}检测到新增或异常线路错误，已阻止蓝牙永久改速`);
+          }
+        };
+        assertBtPreWriteCounters("有线释放前");
         if (btBaudCoordLock?.cancelled || coordCancelToken.cancelled) {
           throw new Error("蓝牙高速改速已在释放有线端口前被取消");
         }
@@ -2162,6 +2188,7 @@ function init() {
         if (client.hasLingeringResource?.() || client.state === "cleanup_failed") {
           throw new Error("有线串口未能确认释放完成");
         }
+        assertBtPreWriteCounters("蓝牙写入前");
         if (btBaudCoordLock?.cancelled || coordCancelToken.cancelled) {
           throw new Error("蓝牙高速改速已在发送永久改速前被取消");
         }
