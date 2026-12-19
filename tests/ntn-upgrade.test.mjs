@@ -286,8 +286,8 @@ test("reuses matching verified NOR cache without re-uploading blocks", async () 
   assert.equal(seenTypes.includes(5), false);
 });
 
-test("negotiates 230400 session baud and automatically falls back to 115200 on probe failure", async () => {
-  const makeEnv = failHighBaud => {
+test("negotiates supported session baud (256000/128000) and automatically falls back to 115200 on probe failure", async () => {
+  const makeEnv = (failBaud) => {
     const replies = [];
     const reopens = [];
     let baudRate = 115200;
@@ -296,7 +296,7 @@ test("negotiates 230400 session baud and automatically falls back to 115200 on p
       async write(bytes) {
         if (bytes[0] === 65) return;
         const frame = decodeNupgFrame(bytes);
-        if (baudRate === 230400 && failHighBaud) return;
+        if (baudRate === failBaud) return;
         const payload = new Uint8Array(16);
         replies.push(...encodeNupgFrame({ ...frame, type: 0x80, payload }));
       }
@@ -313,21 +313,30 @@ test("negotiates 230400 session baud and automatically falls back to 115200 on p
     return { port, input, reopen, reopens };
   };
 
-  const okEnv = makeEnv(false);
+  const okEnv = makeEnv(0);
   const okOpen = await openNtnUpgradeSession(okEnv.port, okEnv.input, { pause: async () => {}, windowSize: 3 });
   const boosted = await negotiateNtnSessionBaud(okOpen.session, okEnv.port, okEnv.input,
-    { wire: 4, max_baud: 230400, window: 3 }, { reopen: okEnv.reopen, pause: async () => {} });
+    { wire: 4, max_baud: 256000, window: 3 }, { reopen: okEnv.reopen, pause: async () => {} });
   assert.equal(boosted.boosted, true);
-  assert.equal(boosted.activeBaud, 230400);
-  assert.deepEqual(okEnv.reopens, [230400]);
+  assert.equal(boosted.activeBaud, 256000);
+  assert.deepEqual(okEnv.reopens, [256000]);
 
-  const fbEnv = makeEnv(true);
+  const fbEnv = makeEnv(256000);
   const fbOpen = await openNtnUpgradeSession(fbEnv.port, fbEnv.input, { pause: async () => {}, windowSize: 2 });
   const fallback = await negotiateNtnSessionBaud(fbOpen.session, fbEnv.port, fbEnv.input,
-    { wire: 4, max_baud: 230400, window: 2 }, { reopen: fbEnv.reopen, pause: async () => {} });
+    { wire: 4, max_baud: 256000, window: 2 }, { reopen: fbEnv.reopen, pause: async () => {} });
   assert.equal(fallback.boosted, false);
   assert.equal(fallback.activeBaud, 115200);
-  assert.deepEqual(fbEnv.reopens, [230400, 115200]);
+  assert.deepEqual(fbEnv.reopens, [256000, 115200]);
+
+  // Legacy capability declaring 230400 negotiates 128000 (supported) rather than fake 230400
+  const cap128Env = makeEnv(0);
+  const cap128Open = await openNtnUpgradeSession(cap128Env.port, cap128Env.input, { pause: async () => {}, windowSize: 2 });
+  const cap128 = await negotiateNtnSessionBaud(cap128Open.session, cap128Env.port, cap128Env.input,
+    { wire: 4, max_baud: 230400, window: 2 }, { reopen: cap128Env.reopen, pause: async () => {} });
+  assert.equal(cap128.boosted, true);
+  assert.equal(cap128.activeBaud, 128000);
+  assert.deepEqual(cap128Env.reopens, [128000]);
 });
 
 test("recovers from dropped pipelined request frame via confirmCommittedData without sequence deadlock", async () => {

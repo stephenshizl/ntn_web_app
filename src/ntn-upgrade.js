@@ -334,7 +334,7 @@ export async function negotiateNtnSessionBaud(session, port, input, capability,
   { reopen, log = () => {}, pause = wait } = {}) {
   const originalBaud = Number(port.baudRate) || 115200;
   const maxBaud = Number(capability?.max_baud) || 115200;
-  const targetBaud = 230400;
+  const targetBaud = maxBaud >= 256000 ? 256000 : maxBaud >= 128000 ? 128000 : 115200;
   if (!reopen || (capability?.wire ?? 1) < 4 || maxBaud < targetBaud || originalBaud >= targetBaud) {
     return { session, boosted: false, originalBaud, activeBaud: originalBaud };
   }
@@ -349,7 +349,7 @@ export async function negotiateNtnSessionBaud(session, port, input, capability,
     log(`升级会话已临时提速至 ${targetBaud} bps`);
     return { session, boosted: true, originalBaud, activeBaud: targetBaud };
   } catch {
-    log("230400 bps 链路自检未通过，正在自动回退至原波特率");
+    log(`${targetBaud} bps 链路自检未通过，正在自动回退至原波特率`);
     await pause(baudProbeRevertMs);
     await reopen(originalBaud);
     const reopened = await openNtnUpgradeSession(port, input, {

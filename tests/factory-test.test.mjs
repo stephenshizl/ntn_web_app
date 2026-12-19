@@ -125,10 +125,14 @@ test("MS150 严格 CGMR 版本解析（拦截空标签/hardware/杂行）、SIM 
   assert.equal(parseModemFirmware(["hardware:HW_V2.0", "rfe:RFE_1.1", "OK"]), null);
   assert.equal(parseModemFirmware(["+CEREG: 1", "RDY", "ENTER DEEPSLEEP", "OK"]), null);
   assert.equal(parseModemFirmware(["AT+CGMR", "OK"]), null);
+  assert.equal(parseModemFirmware(["123456789", "OK"]), null);
 
   assert.equal(parseModemImei(["+CGSN: \"862130042600001\"", "OK"]), "862130042600001");
   assert.equal(parseModemImei(["862130042600001", "OK"]), "862130042600001");
   assert.equal(parseModemImei(["yixing_249_005", "OK"]), null);
+  assert.equal(parseModemImei(["000000000000000", "OK"]), null);
+  assert.equal(parseModemImei(["111111111111111", "OK"]), null);
+  assert.equal(parseModemImei(["+CGSN: \"000000000000000\"", "OK"]), null);
 
   assert.equal(parseExactCpinState(["+CPIN: READY"]), "READY");
   assert.equal(parseExactCpinState(["+CPIN: NOT READY"]), "NOT READY");

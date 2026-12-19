@@ -32,7 +32,7 @@ export const NTN_INSTRUMENT_CONFIG = {
 export const ITEM_ORDER = Object.freeze(["rs232", "gnss", "bt", "ntn", "flash"]);
 export const BATCH_EXEC_ORDER = Object.freeze(["rs232", "flash", "ntn", "bt", "gnss"]);
 
-const VALID_MODEM_FW_RE = /^(?=.*\d)[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$/;
+const VALID_MODEM_FW_RE = /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$/;
 
 const FACTORY_EN = {
   "🔒 工厂测试": "🔒 Factory Test",
@@ -515,9 +515,9 @@ export function parseModemImei(lines) {
     const line = String(raw ?? "").trim();
     if (!line) continue;
     const prefixed = line.match(/^\+CGSN\s*:\s*"?(\d{15})"?$/i);
-    if (prefixed) return prefixed[1];
+    if (prefixed) return /^(\d)\1{14}$/.test(prefixed[1]) ? null : prefixed[1];
     const bare = line.match(/^"?(\d{15})"?$/);
-    if (bare) return bare[1];
+    if (bare) return /^(\d)\1{14}$/.test(bare[1]) ? null : bare[1];
   }
   return null;
 }
@@ -1711,15 +1711,34 @@ export class FactoryTestEngine {
 
   async testRs232(item, guardSeq) {
     this.recordRoundEvidence("STEP", "[01] 开始 RS232 串口双向通信与硅片身份核验");
+    const linkBefore = typeof this.client?.getLinkCounters === "function" ? this.client.getLinkCounters() : null;
     const ver1 = await this.runner.exec("AT+MCUVER?", { expectPrefix: "+MCUVER", timeoutMs: 1500 });
     const rs232 = await this.runner.exec("AT+MCURS232?", { expectPrefix: "+MCURS232", timeoutMs: 1500 });
     const snRes = await this.runner.exec("AT+MCUSN?", { expectPrefix: "+MCUSN", timeoutMs: 1500 });
     const ver2 = await this.runner.exec("AT+MCUVER?", { expectPrefix: "+MCUVER", timeoutMs: 1500 });
+    const linkAfter = typeof this.client?.getLinkCounters === "function" ? this.client.getLinkCounters() : null;
 
     if (guardSeq !== this.roundSeq) return;
     if (!ver1.ok || !ver1.json || !rs232.ok || !rs232.json || !snRes.ok || !snRes.json || !ver2.ok || !ver2.json) {
       this.setSubcheck("rs232", "baud", "fail", "MCU本地AT应答不完整或JSON损坏", guardSeq);
       throw makeClassifiedError("RS232 连续 4 帧校验未通过，请检查线缆或串口接触", RESULT_CATEGORY.DUT_TEST_FAIL);
+    }
+
+    const lineErrDelta = linkBefore && linkAfter
+      ? Math.max(0, Number(linkAfter.recoverableErrors ?? 0) - Number(linkBefore.recoverableErrors ?? 0))
+      : 0;
+    const noiseCounterDelta = linkBefore && linkAfter
+      ? Math.max(0, Number(linkAfter.noiseBytes ?? 0) - Number(linkBefore.noiseBytes ?? 0))
+      : 0;
+    const rawLineNoise = [ver1, rs232, snRes, ver2].some(r =>
+      Array.isArray(r.lines) && r.lines.some(l => /[\uFFFD\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(String(l)))
+    );
+    if (lineErrDelta > 0 || noiseCounterDelta > 0 || rawLineNoise) {
+      this.setSubcheck("rs232", "baud", "fail", `检测到线路异常 (err=${lineErrDelta}, noise=${noiseCounterDelta})`, guardSeq);
+      throw makeClassifiedError(
+        `RS232 检测到帧错误或帧外乱码字节 (lineErr=${lineErrDelta}, noiseBytes=${noiseCounterDelta}, rawNoise=${rawLineNoise})`,
+        RESULT_CATEGORY.DUT_TEST_FAIL
+      );
     }
 
     const expectedBaud = Number(this.client.baudRate);

@@ -67,6 +67,15 @@ export class SerialClient extends EventTarget {
     this.lastCleanupError = null;
     this.lastActivityAt = 0;
     this.lineErrorRecovery = false;
+    this.linkCounters = {
+      rxBytes: 0,
+      noiseBytes: 0,
+      recoverableErrors: 0,
+      framing: 0,
+      parity: 0,
+      breakErr: 0,
+      overrun: 0
+    };
     this._opChain = Promise.resolve();
   }
 
@@ -76,6 +85,10 @@ export class SerialClient extends EventTarget {
 
   get recoverableLineErrors() {
     return this.activeSession?.recoverableErrors ?? 0;
+  }
+
+  getLinkCounters() {
+    return { ...this.linkCounters };
   }
 
   static isSupported() { return typeof navigator !== "undefined" && "serial" in navigator; }
@@ -544,6 +557,13 @@ export class SerialClient extends EventTarget {
             if (done) break;
             if (value?.length && this.activeSession === session && !session.closing) {
               this.lastActivityAt = Date.now();
+              this.linkCounters.rxBytes += value.length;
+              for (let i = 0; i < value.length; i += 1) {
+                const b = value[i];
+                if (b >= 0x80 || b === 0x7f || (b < 0x20 && b !== 0x0a && b !== 0x0d)) {
+                  this.linkCounters.noiseBytes += 1;
+                }
+              }
               this.emit("rx", value);
             }
           }
@@ -560,6 +580,11 @@ export class SerialClient extends EventTarget {
           }
           recoverStream = true;
           session.recoverableErrors += 1;
+          this.linkCounters.recoverableErrors += 1;
+          if (errName === "FramingError") this.linkCounters.framing += 1;
+          else if (errName === "ParityError") this.linkCounters.parity += 1;
+          else if (errName === "BreakError") this.linkCounters.breakErr += 1;
+          else if (errName === "BufferOverrunError") this.linkCounters.overrun += 1;
           this.emit("line-error", makeSerialError(readErr, {
             stage: "read_recover",
             sessionId: session.id,

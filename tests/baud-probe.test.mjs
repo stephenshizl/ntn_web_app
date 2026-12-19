@@ -938,3 +938,92 @@ test("SerialClient writeTimeoutMs aborts stalled writer, releases lock, and allo
   assert.equal(writerLocked, false);
   await client.disconnect();
 });
+
+test("self-test fails on out-of-frame noise bytes, recoverable line errors, and MCU rx_err delta", async () => {
+  const baseVer = { uid: "35473931FF125045FFFF6014", boot_id: 1, fw: "V3.0.0" };
+  const baseRs232 = { effective_baud: 115200, saved_baud: 115200, persisted: true };
+  const cap = { baud_probe: 1, link_chk: 1 };
+
+  const makeMockExec = ({ mcuRxErr = 0, injectHook = null } = {}) => {
+    let activeSid = "";
+    let state = "IDLE";
+    return async (cmd) => {
+      if (cmd.startsWith("AT+MCUBAUDPROBE=START,")) {
+        activeSid = cmd.split(",")[1];
+        state = "ACTIVE";
+        return { ok: true, data: { ver: 1, state: "ACTIVE", sid: activeSid, orig_eff: 115200, orig_saved: 115200, target: 115200 } };
+      }
+      if (cmd.startsWith("AT+MCULINKCHK=")) {
+        const parts = cmd.slice("AT+MCULINKCHK=".length).split(",");
+        const seq = Number(parts[1]);
+        const crc = parts[2];
+        const payload = buildLinkCheckPayload(seq, 128);
+        if (injectHook) injectHook(seq);
+        return { ok: true, data: { sid: activeSid, seq, len: 128, ul_ok: true, rx_crc: crc, rx_err: mcuRxErr, inv: invertHex(payload) } };
+      }
+      if (cmd.startsWith("AT+MCUBAUDPROBE=RESTORE,")) {
+        state = "IDLE";
+        return { ok: true, data: { ver: 1, state: "IDLE", sid: activeSid, baud: 115200 } };
+      }
+      if (cmd === "AT+MCUBAUDPROBE?") {
+        return { ok: true, data: { ver: 1, state, sid: activeSid, cur: 115200, err: "NONE", base_rx_err: 0, rx_err: mcuRxErr } };
+      }
+      if (cmd === "AT+MCURS232?") return { ok: true, data: { ...baseRs232 } };
+      if (cmd === "AT+MCUVER?") return { ok: true, data: { ...baseVer } };
+      return { ok: false };
+    };
+  };
+
+  // Case 1: out-of-frame noise bytes (e.g. FB FD 7F) must FAIL the band even if CRC/inv match
+  const noiseCounters = { recoverableErrors: 0, noiseBytes: 0 };
+  const noiseRes = await runBaudSelfTestSweep({
+    execAt: makeMockExec({ injectHook: () => { noiseCounters.noiseBytes += 3; } }),
+    reopenBaud: async () => {},
+    getLinkCounters: () => ({ ...noiseCounters }),
+    runOrigEffective: 115200,
+    baselineIdentity: baseVer,
+    baselineRs232: baseRs232,
+    capability: cap,
+    targetBauds: [115200],
+    frameCountForBaud: () => 2,
+    delay: async () => {}
+  });
+  assert.equal(noiseRes.allPassed, false);
+  assert.equal(noiseRes.bands[0].status, "fail");
+  assert.equal(noiseRes.bands[0].noiseBytes, 6);
+
+  // Case 2: recoverable line errors (e.g. FramingError) must FAIL the band
+  const lineCounters = { recoverableErrors: 0, noiseBytes: 0 };
+  const lineRes = await runBaudSelfTestSweep({
+    execAt: makeMockExec({ injectHook: (seq) => { if (seq === 1) lineCounters.recoverableErrors += 2; } }),
+    reopenBaud: async () => {},
+    getLinkCounters: () => ({ ...lineCounters }),
+    runOrigEffective: 115200,
+    baselineIdentity: baseVer,
+    baselineRs232: baseRs232,
+    capability: cap,
+    targetBauds: [115200],
+    frameCountForBaud: () => 2,
+    delay: async () => {}
+  });
+  assert.equal(lineRes.allPassed, false);
+  assert.equal(lineRes.bands[0].status, "fail");
+  assert.equal(lineRes.bands[0].lineErrors, 2);
+
+  // Case 3: MCU hardware RX error counter delta (rx_err > 0) must FAIL the band
+  const mcuErrRes = await runBaudSelfTestSweep({
+    execAt: makeMockExec({ mcuRxErr: 1 }),
+    reopenBaud: async () => {},
+    getLinkCounters: () => ({ recoverableErrors: 0, noiseBytes: 0 }),
+    runOrigEffective: 115200,
+    baselineIdentity: baseVer,
+    baselineRs232: baseRs232,
+    capability: cap,
+    targetBauds: [115200],
+    frameCountForBaud: () => 2,
+    delay: async () => {}
+  });
+  assert.equal(mcuErrRes.allPassed, false);
+  assert.equal(mcuErrRes.bands[0].status, "fail");
+  assert.equal(mcuErrRes.bands[0].mcuRxErrors, 1);
+});

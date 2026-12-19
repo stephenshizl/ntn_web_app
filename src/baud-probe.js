@@ -154,6 +154,7 @@ export async function runBaudSelfTestSweep({
   execAt,
   reopenBaud,
   disconnectPort = null,
+  getLinkCounters = null,
   ensureSafeChannel = null,
   runOrigEffective,
   baselineIdentity,
@@ -214,6 +215,9 @@ export async function runBaudSelfTestSweep({
       seqErrors: 0,
       timeouts: 0,
       linkErrors: 0,
+      lineErrors: 0,
+      noiseBytes: 0,
+      mcuRxErrors: 0,
       unknownFrames: 0,
       untriggeredFrames: plannedFrames,
       comparableBytes: 0,
@@ -252,6 +256,9 @@ export async function runBaudSelfTestSweep({
     }
 
     const sid = sidGenerator(idx, band.baud).toUpperCase();
+    const countersBeforeBand = typeof getLinkCounters === "function" ? getLinkCounters() : null;
+    const baseRecoverableErr = Number(countersBeforeBand?.recoverableErrors ?? 0);
+    const baseNoiseBytes = Number(countersBeforeBand?.noiseBytes ?? 0);
     const timing = computeBaudProbeTiming(band.baud, band.plannedFrames);
     const started = Date.now();
     band.status = "running";
@@ -357,6 +364,11 @@ export async function runBaudSelfTestSweep({
         const lenMatch = Number(d.len) === payload.length;
         const invValid = typeof d.inv === "string" && d.inv.length === payload.length * 2 && /^[0-9A-F]+$/i.test(d.inv);
         const crcMatch = d.ul_ok === true && String(d.rx_crc ?? "").toUpperCase() === expectedCrc;
+        const mcuRxErr = Number(d.rx_err ?? 0);
+        if (Number.isFinite(mcuRxErr) && mcuRxErr > 0) {
+          band.mcuRxErrors = Math.max(band.mcuRxErrors, mcuRxErr);
+          throw new Error(`第 ${seq}/${timing.frames} 帧检测到 MCU 硬件接收错误 (rx_err=${mcuRxErr})`);
+        }
         if (!crcMatch) {
           band.crcFail += 1;
           throw new Error(`第 ${seq}/${timing.frames} 帧上行校验失败 (ul_ok=${d.ul_ok})`);
@@ -493,6 +505,19 @@ export async function runBaudSelfTestSweep({
       }
     }
 
+    const countersAfterBand = typeof getLinkCounters === "function" ? getLinkCounters() : null;
+    if (countersAfterBand) {
+      const lineErrDelta = Math.max(0, Number(countersAfterBand.recoverableErrors ?? 0) - baseRecoverableErr);
+      const noiseDelta = Math.max(0, Number(countersAfterBand.noiseBytes ?? 0) - baseNoiseBytes);
+      band.lineErrors = lineErrDelta;
+      band.noiseBytes = noiseDelta;
+      if (!bandError && lineErrDelta > 0) {
+        bandError = `检测到串口线路错误 (${lineErrDelta} 次)`;
+      } else if (!bandError && noiseDelta > 0) {
+        bandError = `检测到帧外异常/乱码字节 (${noiseDelta} B)`;
+      }
+    }
+
     band.untriggeredFrames = Math.max(0, band.plannedFrames - band.sentFrames);
     if (band.sentFrames < band.plannedFrames && bandError) {
       band.stoppedEarly = true;
@@ -523,6 +548,14 @@ export async function runBaudSelfTestSweep({
         const stateIdle = Boolean(probeQ.ok && probeQ.data?.state === "IDLE");
         const curMatch = Boolean(probeQ.ok && Number.isInteger(probeQ.data?.cur) && Number(probeQ.data.cur) === orig);
         const probeErrClean = Boolean(probeQ.ok && probeQ.data?.err === "NONE");
+        const mcuProbeRxErr = (probeQ.ok && Number.isFinite(Number(probeQ.data?.rx_err)) && Number.isFinite(Number(probeQ.data?.base_rx_err)))
+          ? Math.max(0, Number(probeQ.data.rx_err) - Number(probeQ.data.base_rx_err))
+          : 0;
+        if (mcuProbeRxErr > 0) {
+          band.mcuRxErrors = Math.max(band.mcuRxErrors, mcuProbeRxErr);
+          const whyErr = `MCU 硬件接收错误计数增加 (${mcuProbeRxErr})`;
+          bandError = bandError ? `${bandError}；${whyErr}` : whyErr;
+        }
         const baudRestored = Boolean(baudQ.ok && Number(baudQ.data?.effective_baud) === orig);
         const savedMatch = Boolean(baudQ.ok && Number(baudQ.data?.saved_baud) === expectedSaved);
         const persistMatch = Boolean(baudQ.ok && baudQ.data?.persisted === expectedPersisted);
@@ -583,6 +616,9 @@ export async function runBaudSelfTestSweep({
       band.seqErrors === 0 &&
       band.timeouts === 0 &&
       band.linkErrors === 0 &&
+      band.lineErrors === 0 &&
+      band.noiseBytes === 0 &&
+      band.mcuRxErrors === 0 &&
       band.unknownFrames === 0 &&
       band.diffBits === 0 &&
       band.recoveryState === "RESTORED";

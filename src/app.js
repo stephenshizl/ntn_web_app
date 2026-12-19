@@ -1710,6 +1710,7 @@ function init() {
           execAt: (c, p, ms) => execLocalAt(c, p, ms, { coordTxId }),
           reopenBaud: reopenForBaudSweep,
           disconnectPort: disconnectForBaudSweep,
+          getLinkCounters: () => client.getLinkCounters?.() ?? null,
           ensureSafeChannel: async () => ensureDiagSafeChannel(),
           isCancelled: () => Boolean(txCancel.cancelled),
           runOrigEffective: base.runOrigEffective,
@@ -1791,6 +1792,15 @@ function init() {
       if ((b.unknownFrames ?? 0) > 0) {
         metrics.push(`${t("结果不明")} ${b.unknownFrames}`);
       }
+      if ((b.lineErrors ?? 0) > 0) {
+        metrics.push(`${t("线路错误")} ${b.lineErrors}`);
+      }
+      if ((b.noiseBytes ?? 0) > 0) {
+        metrics.push(`${t("杂散")} ${b.noiseBytes}B`);
+      }
+      if ((b.mcuRxErrors ?? 0) > 0) {
+        metrics.push(`MCU ${b.mcuRxErrors}`);
+      }
       if (b.comparableBytes > 0) {
         metrics.push(`${b.comparableBytes}B Δ${b.diffBytes}B/${b.diffBits}bit`);
       }
@@ -1835,6 +1845,7 @@ function init() {
         execAt: execLocalAt,
         reopenBaud: reopenForBaudSweep,
         disconnectPort: disconnectForBaudSweep,
+        getLinkCounters: () => client.getLinkCounters?.() ?? null,
         ensureSafeChannel: async () => ensureDiagSafeChannel(),
         runOrigEffective: origBaud,
         baselineIdentity: base.baselineIdentity,
