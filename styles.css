@@ -49,6 +49,11 @@ button.ghost { background: transparent; }
 .connection-message.info { color: #28536b; background: #edf7fb; border-color: #b9dfed; }
 .connection-message.ok { color: #176548; background: #eaf8f0; border-color: #b8e2cc; }
 .connection-message.error { color: #8d281d; background: #fff0ee; border-color: #efbdb6; }
+.env-stage-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.env-stage-pill { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid var(--line); background: #f4f7fa; color: #334e68; max-width: 100%; overflow-wrap: anywhere; }
+.env-stage-pill.ok { color: #145a43; background: #e6f7ef; border-color: #a8dfc4; }
+.env-stage-pill.warn { color: #7c4a03; background: #fff6e5; border-color: #f3cd82; }
+.env-stage-pill.error { color: #8d281d; background: #fff0ee; border-color: #efbdb6; }
 .quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
 .telemetry-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
 .telemetry-grid article { padding: 12px; border-radius: 12px; background: #f0f7f7; border: 1px solid #d5ebeb; }
@@ -89,14 +94,24 @@ footer { padding: 0 24px 30px; text-align: center; color: var(--muted); font-siz
   .config-grid { grid-template-columns: 1fr 1fr; }
   .quick-grid { grid-template-columns: repeat(2, 1fr); }
 }
-@media (max-width: 600px) {
-  .hero { padding: 32px 20px 62px; }
-  .layout { width: min(100% - 20px, 1320px); }
-  .panel { padding: 16px; }
+@media (max-width: 640px) {
+  html, body { overflow-x: hidden; }
+  .hero { padding: 28px 14px 56px; gap: 14px; }
+  .hero-status { width: 100%; max-width: none; }
+  .layout { width: min(100% - 16px, 1320px); gap: 12px; }
+  .panel { padding: 14px; border-radius: 14px; }
+  .panel-title { flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+  .toolbar { align-items: stretch; }
+  .toolbar > button, .toolbar > label { flex: 1 1 100%; }
   .config-grid, .telemetry-grid { grid-template-columns: 1fr; }
+  .quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .two-cols, .three-cols { grid-template-columns: 1fr; }
   .baud-change { align-items: stretch; flex-direction: column; }
   .firmware-row, .terminal-log-grid { grid-template-columns: 1fr; }
+  .env-stage-pill { width: 100%; border-radius: 10px; }
+  #serialLog, #rawLog { min-height: 220px; padding: 12px; }
+  .guide-header { padding: 12px 14px; flex-wrap: wrap; }
+  .guide-content { padding: 0 14px 18px; }
 }
 
 .guide-open { background: white; color: #18394b; }

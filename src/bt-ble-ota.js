@@ -1337,9 +1337,22 @@ export class BtBleOtaController extends EventTarget {
     }
   }
 
-  async scanNearbyBleDevices({ fetchFn = typeof fetch === "function" ? fetch : null, durationMs = 2000 } = {}) {
+  async scanNearbyBleDevices({
+    fetchFn = typeof fetch === "function" ? fetch : null,
+    durationMs = 2000,
+    win = typeof window !== "undefined" ? window : null
+  } = {}) {
     let hostScan = { supported: false, platform: "", error: "", durationMs: 0, devices: [] };
-    if (typeof fetchFn === "function") {
+    const loc = win?.location ?? (typeof location !== "undefined" ? location : null);
+    const protocol = String(loc?.protocol ?? "");
+    const hostname = String(loc?.hostname ?? "");
+    const isLoopback =
+      hostname === "127.0.0.1" ||
+      hostname === "localhost" ||
+      hostname === "::1" ||
+      hostname === "[::1]";
+    const isStaticRemoteHttps = protocol === "https:" && Boolean(hostname) && !isLoopback;
+    if (typeof fetchFn === "function" && !isStaticRemoteHttps) {
       try {
         const ms = Math.max(800, Math.min(4500, Number(durationMs) || 2000));
         const res = await fetchFn(`/api/bt/scan?ms=${ms}`, { cache: "no-store" });
@@ -1354,10 +1367,15 @@ export class BtBleOtaController extends EventTarget {
               devices: Array.isArray(parsed.devices) ? parsed.devices : []
             };
           }
+        } else if (res && (res.status === 404 || res.status === 405 || res.status === 501)) {
+          hostScan.supported = false;
+          hostScan.error = "host_scan_not_deployed";
         }
       } catch (err) {
         hostScan.error = String(err?.message ?? err ?? "scan_fetch_failed");
       }
+    } else if (isStaticRemoteHttps) {
+      hostScan.error = "static_https_skip";
     }
 
     let authorizedDevices = [];

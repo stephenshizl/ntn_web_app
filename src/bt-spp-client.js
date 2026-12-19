@@ -9,6 +9,7 @@ import {
   extractPrefixedJson,
   normalizeAtCommand
 } from "./ctrl2-codec.js";
+import { detectBrowserPlatform } from "./serial-client.js";
 
 export const STANDARD_SPP_UUID = "00001101-0000-1000-8000-00805f9b34fb";
 export const SPP_HANDSHAKE_TIMEOUT_MS = 8000;
@@ -92,9 +93,17 @@ function makeHandshakeError(message, code, stage) {
 }
 
 export class BtSppClient extends EventTarget {
-  constructor({ serialApi, probeTimeoutMs = SPP_HANDSHAKE_TIMEOUT_MS, assertNoExternalConflict = null } = {}) {
+  constructor({
+    serialApi,
+    nav,
+    win,
+    probeTimeoutMs = SPP_HANDSHAKE_TIMEOUT_MS,
+    assertNoExternalConflict = null
+  } = {}) {
     super();
-    this.serialApi = serialApi ?? (typeof navigator !== "undefined" ? navigator.serial : null);
+    this.nav = nav !== undefined ? nav : (typeof navigator !== "undefined" ? navigator : null);
+    this.win = win !== undefined ? win : (typeof window !== "undefined" ? window : null);
+    this.serialApi = serialApi ?? (this.nav ? this.nav.serial : null);
     this.probeTimeoutMs = probeTimeoutMs;
     this.assertNoExternalConflict = assertNoExternalConflict;
     this.decoder = new Ctrl2Decoder();
@@ -116,9 +125,25 @@ export class BtSppClient extends EventTarget {
     this.portSummary = "";
     this.lastCleanupError = null;
     this._pendingCleanup = null;
+    this.guardCounters = {
+      preOpenBlocked: 0,
+      openAttempts: 0,
+      txBytes: 0
+    };
+  }
+
+  getPlatform() {
+    return detectBrowserPlatform(this.nav);
+  }
+
+  getGuardCounters() {
+    return { ...this.guardCounters };
   }
 
   isSupported() {
+    if (this.win && typeof this.win.isSecureContext === "boolean" && !this.win.isSecureContext) {
+      return false;
+    }
     return Boolean(this.serialApi && typeof this.serialApi.requestPort === "function");
   }
 
@@ -142,31 +167,41 @@ export class BtSppClient extends EventTarget {
 
   async validatePortBeforeOpen(port, { mode = "standard_spp", confirmUntypedPort } = {}) {
     if (!port || typeof port.open !== "function") {
+      this.guardCounters.preOpenBlocked += 1;
       throw new Error("未选择有效的蓝牙串口设备");
     }
     const info = typeof port.getInfo === "function" ? port.getInfo() : {};
     const classified = classifySerialPortInfo(info);
+    const platform = this.getPlatform();
     if (classified.kind === "wired_usb") {
+      this.guardCounters.preOpenBlocked += 1;
       throw new Error(
-        "检测到有线 USB 串口设备（含 USB VID/PID），已拦截蓝牙探测（0 字节发送）。有线串口请使用【有线串口配置台】，蓝牙连接请选择已配对蓝牙 SPP 或系统蓝牙【传出(Outgoing)】端口。"
+        "检测到有线 USB 串口设备（含 USB VID/PID），已拦截蓝牙探测（0 字节发送）。有线串口请使用【有线串口配置台】，蓝牙连接请选择已配对经典蓝牙 SPP 终端。"
       );
     }
     if (classified.kind === "bluetooth_non_spp") {
+      this.guardCounters.preOpenBlocked += 1;
       throw new Error(
         `所选蓝牙服务 (${classified.bluetoothServiceClassId}) 不是经典蓝牙 SPP 串口服务 (${STANDARD_SPP_UUID})，已拒绝打开（0 字节发送）。`
       );
     }
     if (classified.kind === "untyped_com") {
       if (mode === "standard_spp") {
+        this.guardCounters.preOpenBlocked += 1;
+        const winTail = platform === "windows" || platform === "unknown"
+          ? "若需使用 Windows 蓝牙虚拟传出 COM 口，请改用“兼容模式：系统蓝牙传出 COM 口”。"
+          : "请重新选择携带标准 SPP 服务标识的已配对蓝牙终端。";
         throw new Error(
-          "标准 SPP 入口收到未携带蓝牙 SPP 服务标识的端口，已在打开前拒绝（0 字节发送）。若需使用 Windows 蓝牙虚拟传出 COM 口，请改用“兼容模式：系统蓝牙传出 COM 口”。"
+          `标准 SPP 入口收到未携带蓝牙 SPP 服务标识的端口，已在打开前拒绝（0 字节发送）。${winTail}`
         );
       }
       if (typeof confirmUntypedPort !== "function") {
+        this.guardCounters.preOpenBlocked += 1;
         throw new Error("端口未包含蓝牙服务标识，缺少操作员传出蓝牙映射确认，已取消连接（0 字节发送）。");
       }
       const confirmed = await confirmUntypedPort(info);
       if (!confirmed) {
+        this.guardCounters.preOpenBlocked += 1;
         throw new Error("已取消连接未知类型的系统端口（0 字节发送）。");
       }
     }
@@ -174,8 +209,18 @@ export class BtSppClient extends EventTarget {
   }
 
   async connectStandardSpp() {
+    if (this.win && typeof this.win.isSecureContext === "boolean" && !this.win.isSecureContext) {
+      const err = new Error("当前页面处于非安全上下文，浏览器已禁用经典蓝牙 Web Serial 接口。请通过受信任 HTTPS 地址或本机 http://127.0.0.1 打开页面。");
+      err.name = "SecurityError";
+      throw err;
+    }
+    const platform = this.getPlatform();
     if (!this.isSupported()) {
-      throw new Error("当前浏览器不支持 Web Serial，请使用桌面版 Chrome 或 Edge (117+)。");
+      throw new Error(
+        platform === "android" || platform === "ios"
+          ? "当前移动端浏览器不支持经典蓝牙 Web Serial。请使用 Android 稳定版 Chrome (138+) 通过 HTTPS 访问，或改用 Android 原生 App。"
+          : "当前浏览器不支持 Web Serial，请使用稳定版桌面 Chrome 或 Edge (117+) 并通过本地安全源或 HTTPS 打开。"
+      );
     }
     this.assertNoExternalConflict?.("经典蓝牙 SPP 连接");
     this.selectingPort = true;
@@ -189,12 +234,34 @@ export class BtSppClient extends EventTarget {
       } catch (error) {
         if (error?.name === "TypeError") {
           throw new Error(
-            "当前浏览器版本不支持按标准蓝牙 SPP 服务枚举。请升级至 Chrome/Edge 117 以上，或显式使用“兼容模式：系统蓝牙传出 COM 口”。"
+            platform === "windows" || platform === "unknown"
+              ? "当前浏览器版本不支持按标准蓝牙 SPP 服务枚举。请升级至 Chrome/Edge 117 以上，或显式使用“兼容模式：系统蓝牙传出 COM 口”。"
+              : "当前浏览器版本不支持按标准蓝牙 SPP 服务枚举。请升级至最新稳定版 Chrome 后重试（Android 亦可改用原生 App）。"
+          );
+        }
+        if (error?.name === "SecurityError") {
+          throw new Error(
+            "浏览器或操作系统阻止了经典蓝牙串口访问权限。请检查网站权限及系统授予 Chrome 的蓝牙/附近设备权限后重试。"
           );
         }
         if (error?.name === "NotFoundError") {
+          if (platform === "android") {
+            throw new Error(
+              "未选择蓝牙端口，或当前手机无已配对的匹配终端。请先在 Android「系统设置 → 蓝牙」中配对目标终端（如 NTN-Terminal-<IMEI>），并确认已授予 Chrome「附近的设备」权限后重试；若仍不可用请转用 Android 原生 App。"
+            );
+          }
+          if (platform === "macos") {
+            throw new Error(
+              "未选择蓝牙端口，或当前系统无已配对的匹配终端。请先在 macOS「系统设置 → 蓝牙」中完成目标终端配对，并在「隐私与安全性 → 蓝牙」允许 Google Chrome 访问蓝牙后重试。"
+            );
+          }
+          if (platform === "linux") {
+            throw new Error(
+              "未选择蓝牙端口，或当前系统无已配对的匹配终端。请先在 Ubuntu/Linux 系统蓝牙 (BlueZ) 中配对并信任目标终端，且确认使用官方原生版 Chrome（非受限 Snap 沙箱）后重试。"
+            );
+          }
           throw new Error(
-            "未选择蓝牙端口。如果弹窗显示“找不到任何兼容设备”，请先在 Windows「设置 → 蓝牙和其他设备」中配对目标终端（未配对的经典蓝牙无法被浏览器搜索），配对后重试，或改用“兼容模式：系统蓝牙传出 COM 口” / Chrome / Edge。"
+            "未选择蓝牙端口，或当前系统无已配对的匹配终端。请先在系统蓝牙设置中完成目标终端配对（未配对的经典蓝牙无法被浏览器搜索），配对后重试；Windows 若已绑定虚拟串口亦可改用“兼容模式：系统蓝牙传出 COM 口”。"
           );
         }
         throw error;
@@ -314,6 +381,7 @@ export class BtSppClient extends EventTarget {
 
     try {
       const attemptOpen = async () => {
+        this.guardCounters.openAttempts += 1;
         const openPromise = port.open({
           baudRate: 115200,
           dataBits: 8,
@@ -457,14 +525,18 @@ export class BtSppClient extends EventTarget {
       const elapsedMs = Date.now() - startedAt;
       const rawMsg = String(error?.message ?? error ?? "");
       const rawName = String(error?.name ?? "Error");
+      const platform = this.getPlatform();
+      const isWindowsLike = platform === "windows" || platform === "unknown";
       const isPortOpenFailure = failedStage === "port_open" &&
         (rawName === "NetworkError" || rawName === "InvalidStateError" || /Failed to open serial port|already open/i.test(rawMsg));
       const detail = (error?.code === "HANDSHAKE_TIMEOUT" || /超时/.test(rawMsg))
-        ? `蓝牙 SPP 握手在 ${elapsedMs} ms 内超时，未收到有效 CTRL2 终态应答（停滞阶段：${stageLabel(failedStage)}）。请检查：① 电脑系统蓝牙是否已与终端配对；② 终端已上电且在有效距离内；③ 未误选 Windows 蓝牙“传入(Incoming)”端口或其他设备。`
+        ? `蓝牙 SPP 握手在 ${elapsedMs} ms 内超时，未收到有效 CTRL2 终态应答（停滞阶段：${stageLabel(failedStage)}）。请检查：① 系统蓝牙是否已与目标终端配对；② 终端已上电且在有效距离内、未被其他手机或标签页占用；${isWindowsLike ? "③ 未误选 Windows 蓝牙“传入(Incoming)”端口或其他设备。" : "③ 若刚修改过蓝牙名称，请在系统蓝牙中取消配对后重新配对。"}`
         : isPortOpenFailure
           ? (mode === "standard_spp"
-            ? `蓝牙标准 SPP 端口打开失败（可能因 Windows 已绑定虚拟 COM 口、SPP 被手机/其他标签页占用，或改名后配对缓存未刷新）。建议改用【兼容模式：系统蓝牙传出 COM 口】并选择设备对应的传出 COM 口；若刚修改蓝牙名称，请在 Windows 蓝牙设置中删除旧配对后重新配对。 [${rawName}: ${rawMsg}]`
-            : `蓝牙虚拟 COM 口打开失败（可能被其他程序/标签页占用、误选“传入(Incoming)”端口，或终端蓝牙未就绪）。请关闭占用程序，确认在 Windows「更多蓝牙选项 → COM 端口」中选择【传出(Outgoing)】端口后重试。 [${rawName}: ${rawMsg}]`)
+            ? (isWindowsLike
+              ? `蓝牙标准 SPP 端口在打开阶段失败（可能因终端未就绪/超出距离、SPP 已被其他手机或标签页占用、Windows 已绑定虚拟 COM 口，或改名后配对缓存未刷新）。可确认设备在线后重试，或改用【兼容模式：系统蓝牙传出 COM 口】；若刚修改蓝牙名称，请在系统蓝牙设置中删除旧配对后重新配对。 [${rawName}: ${rawMsg}]`
+              : `蓝牙标准 SPP 端口在打开阶段失败（可能因终端未上电或超出有效距离、SPP 已被其他设备/标签页占用、系统蓝牙权限受限，或改名后系统配对缓存未刷新）。请确认终端在线且未被其他设备连接，必要时在系统蓝牙中重新配对后再试（Android 若持续受阻可转用原生 App）。 [${rawName}: ${rawMsg}]`)
+            : `蓝牙虚拟 COM 口在打开阶段失败（可能被其他程序/标签页占用、误选“传入(Incoming)”端口，或终端蓝牙未就绪）。请关闭占用程序，确认在 Windows「更多蓝牙选项 → COM 端口」中选择【传出(Outgoing)】端口后重试。 [${rawName}: ${rawMsg}]`)
           : rawMsg;
       const wrapped = new Error(detail);
       wrapped.code = error?.code;
@@ -483,6 +555,7 @@ export class BtSppClient extends EventTarget {
     const writer = this.port.writable.getWriter();
     try {
       await writer.write(bytes);
+      this.guardCounters.txBytes += bytes?.byteLength ?? bytes?.length ?? 0;
       this.emit("frameTx", { bytes, ...meta });
     } finally {
       writer.releaseLock();

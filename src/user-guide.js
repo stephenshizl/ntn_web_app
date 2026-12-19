@@ -24,14 +24,14 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "1. 打开网页与浏览器要求",
         paragraphs: [
-          "运行本工程 start.bat 或 start.ps1，通过本地安全地址（如 http://127.0.0.1:8765 或实际提示端口）打开页面。推荐使用桌面版 Chrome 或 Edge（117 及以上版本）；部分第三方浏览器内核对 Web Serial 蓝牙过滤支持有限，如遇异常请改用 Edge 或 Chrome。",
+          "Windows 运行 start.bat / start.ps1；macOS 或 Ubuntu/Linux 运行 ./start.sh（默认绑定 http://127.0.0.1:18787，端口冲突时直接退出不会误开其他服务）。推荐稳定版桌面 Chrome / Edge；Android 请通过受信任 HTTPS 站点使用稳定版 Chrome (138+) 访问。",
           "页面顶部可在「有线串口配置台」与「蓝牙无线控制台」之间切换。有线串口与蓝牙无线操作互斥，执行无线蓝牙升级或蓝牙业务连接前，请先断开有线串口。"
         ]
       },
       {
         heading: "2. 有线串口连接与基础通信验证",
         paragraphs: [
-          "在「有线串口配置台」选择设备实际波特率（固定 8N1、无流控），点击「选择并连接串口」，在浏览器弹窗中选择 USB 转 RS232 对应的 COM 口。若端口被其他串口工具占用，请先关闭占用程序。",
+          "在「有线串口配置台」选择设备实际波特率（固定 8N1、无流控），点击「选择并连接串口」并选择 USB 转 RS232 端口（macOS 优先选 /dev/cu.*；Ubuntu 若无权限或被占用可运行只读脚本 ./diag-unix-serial.sh 核查 dialout 属组、ACL 与浏览器沙箱；Android 有线依赖系统 OTG 暴露情况）。缺少 USB VID/PID 标识的端口会弹出人工确认，确认前保持 0 字节发送。",
           "连接后先点击「固件版本」和「运行状态」，预期返回 MCU 信息及 OK。模式 0 下，在串口终端发送 ATI 或 AT（CRLF 行尾），预期返回 NTN 模组信息或 OK。网页中的「固件版本」查询的是 MCU 版本。"
         ]
       },
@@ -62,8 +62,8 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "6. PC 网页经典蓝牙业务连接（B2 · 经典蓝牙 SPP，需先在电脑配对）",
         paragraphs: [
-          "B2 走经典蓝牙 SPP 串口协议（CTRL2），受浏览器 Web Serial 机制限制，网页无法直接搜索未配对的经典蓝牙设备。首次使用前，必须先在 Windows「设置 → 蓝牙和其他设备 → 添加设备 → 蓝牙」中搜索并完成目标终端（如 NTN-Terminal-<IMEI>）的配对（同一台电脑配对成功后，后续无需重复配对）。",
-          "配对完成后回到网页 B2，点击「连接已配对蓝牙终端 (标准 SPP)」选择已配对设备。若弹窗显示“找不到任何兼容设备”或浏览器内核不支持标准 SPP 过滤，请点击「兼容模式：系统蓝牙传出 COM 口」：页面会自动拦截带 USB 标识的有线串口；对缺少类型标识的 COM 口，需操作员在 Windows「更多蓝牙选项 → COM 端口」确认其为目标终端的传出 (Outgoing) 端口，再由 CTRL2 只读握手识别。",
+          "B2 走经典蓝牙 SPP 串口协议（CTRL2），受浏览器 Web Serial 机制限制，网页无法直接搜索未配对的经典蓝牙设备。首次使用前，必须先在系统蓝牙设置中完成目标终端（如 NTN-Terminal-<IMEI>）的配对（Windows「设置 → 蓝牙和其他设备」；macOS「系统设置 → 蓝牙」并允许 Chrome 蓝牙权限；Ubuntu/Linux BlueZ 配对信任并使用官方原生 Chrome；Android Chrome 138+ 通过 HTTPS 访问并授予「附近的设备」权限）。",
+          "配对完成后回到网页 B2，点击「连接已配对蓝牙终端 (标准 SPP)」选择已配对设备。非 Windows 系统首版默认隐藏虚拟传出 COM 兼容按钮；Windows 若弹窗找不到兼容设备或标准 SPP 无法打开，可点击「兼容模式：系统蓝牙传出 COM 口」并确认其为目标终端的传出 (Outgoing) 端口。纯静态 HTTPS 站点自动跳过本机辅助扫描接口，不会把无扫描结果误判为设备离线。",
           "业务连接成功后，下方 B3–B8 面板支持查询 MCU 版本/运行状态/终端自检、蓝牙名称与身份管理、GNSS 定位与 UTC 授时、NTN 卫星入网与 SIM 状态查询、终端参数顺序写入与逐项回读核验，以及 MCU / NTN 双目标手工 AT 调试。"
         ]
       },
@@ -95,14 +95,14 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "1. Opening the Console & Browser Requirements",
         paragraphs: [
-          "Run start.bat or start.ps1 and open the local secure URL (such as http://127.0.0.1:8765 or the printed port) in desktop Chrome or Edge (version 117 or newer). Some third-party browsers have limited Web Serial Bluetooth filtering support; use desktop Edge or Chrome if anything behaves unexpectedly.",
+          "Run start.bat / start.ps1 on Windows, or ./start.sh on macOS / Ubuntu/Linux (binds http://127.0.0.1:18787 by default and exits cleanly on port conflict without opening another service). Use stable desktop Chrome or Edge; on Android, open a trusted HTTPS deployment in stable Chrome (138+).",
           "Use the top tabs to switch between the Wired Serial Console and the Bluetooth Wireless Console. Wired serial and Bluetooth operations are mutually exclusive—disconnect the wired serial port before running wireless Bluetooth updates or SPP business sessions."
         ]
       },
       {
         heading: "2. Wired Serial Connection & Basic Verification",
         paragraphs: [
-          "In the Wired Serial Console, select the terminal's actual baud rate (fixed 8N1, no flow control), click Select and connect, and pick the USB-to-RS232 COM port. Close any other serial monitor or terminal tool if the port is busy.",
+          "In the Wired Serial Console, select the terminal's actual baud rate (fixed 8N1, no flow control), click Select and connect, and pick the USB-to-RS232 port (on macOS prefer /dev/cu.*; on Ubuntu run read-only ./diag-unix-serial.sh to check dialout group, ACLs, and browser confinement; Android wired USB depends on OS OTG exposure). Untyped ports without USB VID/PID require explicit confirmation before opening (0 bytes sent beforehand).",
           "Click Firmware version and Runtime status first; expect MCU information and OK. In Mode 0, send ATI or AT with CRLF in the serial terminal to verify NTN module replies. The Firmware version button reads the MCU firmware version."
         ]
       },
@@ -133,8 +133,8 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "6. PC Web Classic Bluetooth Business Link (B2 · Classic SPP, Windows Pairing Required)",
         paragraphs: [
-          "B2 uses Classic Bluetooth SPP (CTRL2). Due to browser Web Serial security limits, web pages cannot scan for unpaired Classic Bluetooth devices. Before first use, open Windows Settings → Bluetooth & devices → Add device → Bluetooth, find the terminal (e.g., NTN-Terminal-<IMEI>), and complete pairing (once paired on this PC, you do not need to pair again).",
-          "Return to B2 and click Connect Paired Terminal (Standard SPP). If the dialog shows 'No compatible devices found' or your browser kernel lacks standard SPP filtering, click Compat Mode: OS Bluetooth Outgoing COM: ports with USB VID/PID are automatically blocked; for untyped COM ports, the operator confirms the terminal's Outgoing COM mapping in Windows More Bluetooth options → COM Ports, followed by read-only CTRL2 handshake verification.",
+          "B2 uses Classic Bluetooth SPP (CTRL2). Due to Web Serial security limits, browsers cannot scan for unpaired Classic Bluetooth devices. Pair the terminal (e.g., NTN-Terminal-<IMEI>) in OS Bluetooth settings first (Windows Bluetooth settings; macOS System Settings → Bluetooth + Chrome privacy permission; Ubuntu/Linux BlueZ with native official Chrome; Android Chrome 138+ over HTTPS with Nearby Devices permission).",
+          "Return to B2 and click Connect Paired Terminal (Standard SPP). Non-Windows platforms hide the Windows virtual outgoing COM fallback by default. On Windows, if Standard SPP cannot open or finds no device, use Compat Mode: OS Bluetooth Outgoing COM and verify the Outgoing mapping before the read-only CTRL2 handshake. Static HTTPS deployments automatically skip host helper scan APIs without treating missing host scan as device offline.",
           "Once connected, panels B3–B8 provide the same business capabilities as the mobile app: MCU version/status/self-test, Bluetooth name & identity, GNSS & UTC queries, NTN registration & SIM status, sequential parameter save with readback verification, and dual-target (MCU / NTN) manual AT debugging."
         ]
       },
@@ -166,7 +166,7 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "1. Ouverture de la console et navigateur requis",
         paragraphs: [
-          "Exécutez start.bat ou start.ps1 puis ouvrez l'adresse locale sécurisée (par ex. http://127.0.0.1:8765) dans Chrome ou Edge sur ordinateur (version 117 ou supérieure). Certains navigateurs tiers prennent mal en charge le filtrage Bluetooth Web Serial ; privilégiez Edge ou Chrome.",
+          "Exécutez start.bat / start.ps1 (Windows) ou ./start.sh (macOS / Ubuntu/Linux, port local 18787 par défaut avec arrêt propre en cas de conflit). Sur Android, utilisez Chrome stable (138+) via un site HTTPS de confiance.",
           "Les onglets en haut permettent de basculer entre la Console Série Filaire et la Console Bluetooth Sans Fil. Les opérations filaires et sans fil sont mutuellement exclusives : déconnectez le port série avant d'utiliser le Bluetooth."
         ]
       },
@@ -236,7 +236,7 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "1. Открытие консоли и требования к браузеру",
         paragraphs: [
-          "Запустите start.bat или start.ps1 и откройте локальный безопасный адрес (например, http://127.0.0.1:8765) в настольной версии Chrome или Edge (117+). Некоторые сторонние браузеры ограниченно поддерживают Bluetooth-фильтрацию Web Serial; при проблемах используйте Chrome или Edge.",
+          "Запустите start.bat / start.ps1 (Windows) или ./start.sh (macOS / Ubuntu/Linux, порт 18787 по умолчанию с выходом при конфликте). На Android используйте стабильный Chrome (138+) через доверенный HTTPS.",
           "Верхние вкладки переключают «Проводную консоль (RS232)» и «Беспроводную Bluetooth-консоль». Проводной и Bluetooth-режимы взаимоисключающие: перед работой по Bluetooth отключите проводной COM-порт."
         ]
       },
@@ -306,7 +306,7 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "1. Apertura de la consola y requisitos del navegador",
         paragraphs: [
-          "Ejecute start.bat o start.ps1 y abra la dirección local segura (p. ej. http://127.0.0.1:8765) en Chrome o Edge de escritorio (versión 117 o superior). Algunos navegadores de terceros tienen soporte limitado para el filtrado Bluetooth de Web Serial; use Chrome o Edge si observa problemas.",
+          "Ejecute start.bat / start.ps1 (Windows) o ./start.sh (macOS / Ubuntu/Linux, puerto 18787 por defecto con salida limpia si está ocupado). En Android, use Chrome estable (138+) mediante un sitio HTTPS de confianza.",
           "Las pestañas superiores permiten cambiar entre la Consola Serie por Cable y la Consola Bluetooth Inalámbrica. Ambas son mutuamente excluyentes: desconecte el puerto serie antes de usar Bluetooth."
         ]
       },
@@ -376,7 +376,7 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "1. فتح الصفحة ومتطلبات المتصفح",
         paragraphs: [
-          "شغّل الملف start.bat أو start.ps1 وافتح الرابط المحلي الآمن (مثل http://127.0.0.1:8765) باستخدام متصفح Chrome أو Edge لسطح المكتب (الإصدار 117 فأحدث). بعض المتصفحات الأخرى لا تدعم تصفية بلوتوث Web Serial بالكامل؛ يُنصح باستخدام Edge أو Chrome.",
+          "شغّل start.bat / start.ps1 على Windows أو ./start.sh على macOS وUbuntu/Linux (المنفذ المحلي 18787 افتراضياً مع إيقاف آمن عند التعارض). على Android استخدم Chrome المستقر (138+) عبر HTTPS موثوق.",
           "يمكن التبديل من الأعلى بين «وحدة المنفذ التسلسلي السلكي» و«وحدة التحكم اللاسلكي عبر البلوتوث». لا يمكن استخدام الاتصال السلكي والبلوتوث في الوقت نفسه؛ افصل المنفذ السلكي قبل استخدام البلوتوث."
         ]
       },

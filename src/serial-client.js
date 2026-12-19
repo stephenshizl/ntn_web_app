@@ -6,6 +6,85 @@ export const SERIAL_STATE = Object.freeze({
   CLEANUP_FAILED: "cleanup_failed"
 });
 
+export function detectBrowserPlatform(nav = typeof navigator !== "undefined" ? navigator : null) {
+  if (!nav || typeof nav !== "object") return "unknown";
+  const uaDataPlatform = String(nav.userAgentData?.platform ?? "");
+  const platformStr = String(nav.platform ?? "");
+  const ua = String(nav.userAgent ?? "");
+  const combined = `${uaDataPlatform} ${platformStr} ${ua}`;
+  if (!combined.trim()) return "unknown";
+  if (/android/i.test(combined)) return "android";
+  if (/iphone|ipad|ipod/i.test(combined)) return "ios";
+  if (/mac|darwin/i.test(combined)) return "macos";
+  if (/win/i.test(combined)) return "windows";
+  if (/linux|ubuntu|x11/i.test(combined)) return "linux";
+  return "other";
+}
+
+export function detectRuntimeCapabilities({ win, nav } = {}) {
+  const w = win !== undefined ? win : (typeof window !== "undefined" ? window : null);
+  const n = nav !== undefined ? nav : (typeof navigator !== "undefined" ? navigator : null);
+  const platform = detectBrowserPlatform(n);
+  const secureContext = w && typeof w.isSecureContext === "boolean" ? w.isSecureContext : true;
+  const origin = String(w?.location?.origin ?? "");
+  const protocol = String(w?.location?.protocol ?? "");
+  const hostname = String(w?.location?.hostname ?? "");
+  const isLoopback =
+    hostname === "127.0.0.1" ||
+    hostname === "localhost" ||
+    hostname === "::1" ||
+    hostname === "[::1]";
+  const isStaticRemoteHttps = protocol === "https:" && Boolean(hostname) && !isLoopback;
+
+  const hasSerial = Boolean(
+    n &&
+    "serial" in n &&
+    n.serial &&
+    (typeof n.serial.requestPort === "function" || typeof n.serial.getPorts === "function")
+  );
+  const hasBluetooth = Boolean(
+    n &&
+    "bluetooth" in n &&
+    n.bluetooth &&
+    typeof n.bluetooth.requestDevice === "function"
+  );
+  const hasUsb = Boolean(
+    n &&
+    "usb" in n &&
+    n.usb &&
+    typeof n.usb.requestDevice === "function"
+  );
+
+  const isNonWindows =
+    platform === "macos" ||
+    platform === "linux" ||
+    platform === "android" ||
+    platform === "ios";
+
+  return {
+    platform,
+    secureContext,
+    origin,
+    protocol,
+    hostname,
+    isLoopback,
+    isStaticRemoteHttps,
+    rawApis: {
+      serial: hasSerial,
+      bluetooth: hasBluetooth,
+      usb: hasUsb
+    },
+    apis: {
+      wiredSerial: secureContext && hasSerial,
+      btSpp: secureContext && hasSerial,
+      webBluetooth: secureContext && hasBluetooth,
+      webUsb: secureContext && hasUsb
+    },
+    wiredSerialNote: platform === "android" ? "android_otg_dependent" : "standard",
+    showWindowsCompatCom: !isNonWindows
+  };
+}
+
 const RECOVERABLE_LINE_ERRORS = new Set([
   "FramingError",
   "BreakError",
@@ -76,6 +155,12 @@ export class SerialClient extends EventTarget {
       breakErr: 0,
       overrun: 0
     };
+    this.guardCounters = {
+      preOpenBlocked: 0,
+      openAttempts: 0,
+      txBytes: 0
+    };
+    this.lastClassifiedPort = null;
     this._opChain = Promise.resolve();
   }
 
@@ -91,22 +176,104 @@ export class SerialClient extends EventTarget {
     return { ...this.linkCounters };
   }
 
-  static isSupported() { return typeof navigator !== "undefined" && "serial" in navigator; }
+  getGuardCounters() {
+    return { ...this.guardCounters };
+  }
+
+  static detectEnvironment(opts = {}) {
+    return detectRuntimeCapabilities(opts);
+  }
+
+  static isSupported(opts) {
+    if (opts && (opts.win !== undefined || opts.nav !== undefined)) {
+      return detectRuntimeCapabilities(opts).apis.wiredSerial;
+    }
+    if (typeof window !== "undefined" && window.isSecureContext === false) {
+      return false;
+    }
+    return typeof navigator !== "undefined" && "serial" in navigator;
+  }
+
+  static classifyPort(port) {
+    const info = typeof port?.getInfo === "function" ? (port.getInfo() ?? {}) : {};
+    if (info.bluetoothServiceClassId !== undefined && info.bluetoothServiceClassId !== null) {
+      return {
+        kind: "bluetooth",
+        bluetoothServiceClassId: String(info.bluetoothServiceClassId),
+        info
+      };
+    }
+    if (info.usbVendorId !== undefined || info.usbProductId !== undefined) {
+      return {
+        kind: "usb",
+        usbVendorId: info.usbVendorId,
+        usbProductId: info.usbProductId,
+        info
+      };
+    }
+    return {
+      kind: "untyped",
+      info
+    };
+  }
 
   static isBluetoothPort(port) {
-    const info = typeof port?.getInfo === "function" ? port.getInfo() : null;
-    return Boolean(info && info.bluetoothServiceClassId !== undefined && info.bluetoothServiceClassId !== null);
+    return SerialClient.classifyPort(port).kind === "bluetooth";
   }
 
   static isExplicitUsbPort(port) {
-    const info = typeof port?.getInfo === "function" ? port.getInfo() : null;
-    return Boolean(info && (info.usbVendorId !== undefined || info.usbProductId !== undefined));
+    return SerialClient.classifyPort(port).kind === "usb";
   }
 
   static assertNotBluetoothPort(port) {
     if (SerialClient.isBluetoothPort(port)) {
-      throw new Error("检测到经典蓝牙虚拟串口，有线配置台已拦截打开（0 字节发送）。蓝牙连接请切换至【蓝牙无线控制台】，有线连接请重新选择 USB 转 RS232 端口");
+      const err = makeSerialError(
+        new Error("检测到经典蓝牙虚拟串口，有线配置台已拦截打开（0 字节发送）。蓝牙连接请切换至【蓝牙无线控制台】，有线连接请重新选择 USB 转 RS232 端口"),
+        { stage: "classify" }
+      );
+      err.code = "BLUETOOTH_PORT_BLOCKED";
+      throw err;
     }
+  }
+
+  async validateWiredPortBeforeOpen(port, { confirmUntypedPort, entry = "choose" } = {}) {
+    if (!port || typeof port.open !== "function") {
+      this.guardCounters.preOpenBlocked += 1;
+      const err = makeSerialError(new Error("未获得有效的串口对象（0 字节发送）"), { stage: "classify" });
+      err.code = "INVALID_PORT";
+      throw err;
+    }
+    const classified = SerialClient.classifyPort(port);
+    this.lastClassifiedPort = classified;
+    if (classified.kind === "bluetooth") {
+      this.guardCounters.preOpenBlocked += 1;
+      SerialClient.assertNotBluetoothPort(port);
+    }
+    if (classified.kind === "usb") {
+      return classified;
+    }
+    if (typeof confirmUntypedPort !== "function") {
+      this.guardCounters.preOpenBlocked += 1;
+      const err = makeSerialError(
+        new Error("该端口缺少 USB VID/PID 硬件标识，未确认前拒绝自动作为有线串口打开（0 字节发送）；请使用选择并连接串口，明确选择目标端口并完成人工确认"),
+        { stage: "classify" }
+      );
+      err.code = "UNTYPED_PORT_UNCONFIRMED";
+      throw err;
+    }
+    const confirmed = Boolean(await confirmUntypedPort(classified.info, { entry, classified }));
+    if (!confirmed) {
+      this.guardCounters.preOpenBlocked += 1;
+      const err = makeSerialError(
+        new Error("已取消打开缺少 USB VID/PID 标识的未知类型端口（0 字节发送）；请明确选择目标端口"),
+        { stage: "classify" }
+      );
+      err.code = "UNTYPED_PORT_DECLINED";
+      throw err;
+    }
+    const confirmedResult = { ...classified, confirmedUntyped: true };
+    this.lastClassifiedPort = confirmedResult;
+    return confirmedResult;
   }
 
   hasLingeringResource() {
@@ -124,32 +291,66 @@ export class SerialClient extends EventTarget {
     return next;
   }
 
-  async chooseAndConnect(baudRate) {
-    if (!SerialClient.isSupported()) throw new Error("当前浏览器不支持Web Serial");
-    const port = await navigator.serial.requestPort();
-    SerialClient.assertNotBluetoothPort(port);
-    await this.open(port, baudRate);
+  _assertSerialCallable(baudRate) {
+    if (typeof window !== "undefined" && window.isSecureContext === false) {
+      const err = new Error("当前页面处于非安全上下文，浏览器已禁用串口接口。请改用受信任 HTTPS 或本机 http://127.0.0.1 地址打开");
+      err.name = "SecurityError";
+      throw makeSerialError(err, { stage: "env", baudRate: Number(baudRate) || 0 });
+    }
+    if (!SerialClient.isSupported()) {
+      throw makeSerialError(new Error("当前浏览器不支持Web Serial"), { stage: "env", baudRate: Number(baudRate) || 0 });
+    }
   }
 
-  async connectAuthorized(baudRate) {
-    if (!SerialClient.isSupported()) throw new Error("当前浏览器不支持Web Serial");
+  async chooseAndConnect(baudRate, { confirmUntypedPort } = {}) {
+    this._assertSerialCallable(baudRate);
+    let port;
+    try {
+      port = await navigator.serial.requestPort();
+    } catch (error) {
+      throw makeSerialError(error, { stage: "requestPort", baudRate: Number(baudRate) || 0 });
+    }
+    const classified = await this.validateWiredPortBeforeOpen(port, { confirmUntypedPort, entry: "choose" });
+    await this.open(port, baudRate, { classified });
+  }
+
+  async connectAuthorized(baudRate, { confirmUntypedPort } = {}) {
+    this._assertSerialCallable(baudRate);
     const ports = await navigator.serial.getPorts();
+    if (ports.length === 0) {
+      this.guardCounters.preOpenBlocked += 1;
+      throw makeSerialError(
+        new Error("尚未存在已授权串口记录；请使用选择并连接串口，明确选择目标端口"),
+        { stage: "authorize", baudRate: Number(baudRate) || 0 }
+      );
+    }
     if (ports.length === 1) {
-      SerialClient.assertNotBluetoothPort(ports[0]);
-      await this.open(ports[0], baudRate);
+      const classified = await this.validateWiredPortBeforeOpen(ports[0], { confirmUntypedPort, entry: "authorized" });
+      await this.open(ports[0], baudRate, { classified });
       return;
     }
     const nonBluetooth = ports.filter(port => !SerialClient.isBluetoothPort(port));
     if (nonBluetooth.length === 1 && SerialClient.isExplicitUsbPort(nonBluetooth[0])) {
-      await this.open(nonBluetooth[0], baudRate);
+      const classified = SerialClient.classifyPort(nonBluetooth[0]);
+      this.lastClassifiedPort = classified;
+      await this.open(nonBluetooth[0], baudRate, { classified });
       return;
     }
-    throw new Error("请使用选择并连接串口，明确选择目标端口");
+    this.guardCounters.preOpenBlocked += 1;
+    throw makeSerialError(
+      new Error("存在多个或未知类型的已授权端口，请使用选择并连接串口，明确选择目标端口"),
+      { stage: "authorize", baudRate: Number(baudRate) || 0 }
+    );
   }
 
-  async open(port, baudRate) {
-    SerialClient.assertNotBluetoothPort(port);
-    return this._enqueueOp(() => this._openInternal(port, baudRate));
+  async open(port, baudRate, { classified = null } = {}) {
+    try {
+      SerialClient.assertNotBluetoothPort(port);
+    } catch (err) {
+      this.guardCounters.preOpenBlocked += 1;
+      throw err;
+    }
+    return this._enqueueOp(() => this._openInternal(port, baudRate, { classified }));
   }
 
   async reopen(baudRate) {
@@ -169,8 +370,10 @@ export class SerialClient extends EventTarget {
     return this._enqueueOp(() => this._disconnectInternal(clearPort, { stage: "close", forceRetry: true }));
   }
 
-  async _openInternal(port, baudRate, { stage = "open" } = {}) {
+  async _openInternal(port, baudRate, { stage = "open", classified = null } = {}) {
     SerialClient.assertNotBluetoothPort(port);
+    const resolvedClass = classified ?? SerialClient.classifyPort(port);
+    this.lastClassifiedPort = resolvedClass;
     const targetBaud = Number(baudRate);
 
     if (this.activeSession) {
@@ -202,6 +405,7 @@ export class SerialClient extends EventTarget {
     });
 
     try {
+      this.guardCounters.openAttempts += 1;
       await withTimeout(
         port.open({
           baudRate: targetBaud,
@@ -270,7 +474,8 @@ export class SerialClient extends EventTarget {
       connected: true,
       baudRate: targetBaud,
       sessionId: session.id,
-      info
+      info,
+      classified: resolvedClass
     });
     session.readTask = this.readLoop(session);
     this.readTask = session.readTask;
@@ -486,6 +691,7 @@ export class SerialClient extends EventTarget {
     const writePromise = (async () => {
       let writeTimer = null;
       try {
+        const byteLen = bytes?.byteLength ?? bytes?.length ?? 0;
         const pendingWrite = Promise.resolve(writer.write(bytes));
         pendingWrite.catch(() => {});
         if (Number.isFinite(this.writeTimeoutMs) && this.writeTimeoutMs > 0) {
@@ -505,6 +711,7 @@ export class SerialClient extends EventTarget {
         } else {
           await pendingWrite;
         }
+        this.guardCounters.txBytes += byteLen;
         if (this.activeSession === session && !session.closing) {
           const now = Date.now();
           this.lastActivityAt = now;

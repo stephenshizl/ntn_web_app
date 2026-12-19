@@ -1396,6 +1396,238 @@ const DICTS = {
   ar: zhToAr
 };
 
+const W1_W2_I18N = {
+  "环境与连接阶段状态": {
+    en: "Environment & connection stage status",
+    fr: "État de l'environnement et de la connexion",
+    ru: "Статус среды и этапов подключения",
+    es: "Estado del entorno y etapas de conexión",
+    ar: "حالة البيئة ومراحل الاتصال"
+  },
+  "安全源": {
+    en: "Secure origin",
+    fr: "Origine sécurisée",
+    ru: "Безопасный источник",
+    es: "Origen seguro",
+    ar: "مصدر آمن"
+  },
+  "授权": {
+    en: "Grant",
+    fr: "Autorisation",
+    ru: "Разрешение",
+    es: "Permiso",
+    ar: "التفويض"
+  },
+  "端口类型": {
+    en: "Port type",
+    fr: "Type de port",
+    ru: "Тип порта",
+    es: "Tipo de puerto",
+    ar: "نوع المنفذ"
+  },
+  "打开状态": {
+    en: "Open state",
+    fr: "État d'ouverture",
+    ru: "Открытие",
+    es: "Apertura",
+    ar: "حالة الفتح"
+  },
+  "握手身份": {
+    en: "Handshake ID",
+    fr: "Identité",
+    ru: "Идентификация",
+    es: "Identidad",
+    ar: "الهوية"
+  },
+  "串口": {
+    en: "Serial",
+    fr: "Série",
+    ru: "Серийный",
+    es: "Serie",
+    ar: "تسلسلي"
+  },
+  "安全上下文已就绪": {
+    en: "Ready",
+    fr: "Prêt",
+    ru: "Готово",
+    es: "Listo",
+    ar: "جاهز"
+  },
+  "非安全上下文": {
+    en: "Insecure context",
+    fr: "Contexte non sécurisé",
+    ru: "Небезопасный контекст",
+    es: "Contexto inseguro",
+    ar: "سياق غير آمن"
+  },
+  "非安全源（需 HTTPS 或 127.0.0.1）": {
+    en: "Insecure (use HTTPS or 127.0.0.1)",
+    fr: "Non sécurisé (HTTPS ou 127.0.0.1 requis)",
+    ru: "Требуется HTTPS или 127.0.0.1",
+    es: "Inseguro (use HTTPS o 127.0.0.1)",
+    ar: "غير آمن (استخدم HTTPS أو 127.0.0.1)"
+  },
+  "未读取（可直接点击选择）": {
+    en: "Not read (chooser ready)",
+    fr: "Non lu (sélecteur prêt)",
+    ru: "Не прочитано (выбор доступен)",
+    es: "Sin leer (selector listo)",
+    ar: "غير مقروء (الاختيار متاح)"
+  },
+  "0 个已授权（仍可点击选择器授权）": {
+    en: "0 granted (chooser still available)",
+    fr: "0 autorisé (sélecteur disponible)",
+    ru: "0 разрешено (выбор доступен)",
+    es: "0 autorizados (selector disponible)",
+    ar: "0 مصرح (الاختيار متاح)"
+  },
+  "个已授权": {
+    en: "granted",
+    fr: "autorisé(s)",
+    ru: "разрешено",
+    es: "autorizado(s)",
+    ar: "مصرح"
+  },
+  "待选择端口": {
+    en: "Pending selection",
+    fr: "Sélection en attente",
+    ru: "Ожидание выбора",
+    es: "Pendiente",
+    ar: "بانتظار الاختيار"
+  },
+  "明确 USB": {
+    en: "Explicit USB",
+    fr: "USB explicite",
+    ru: "Явный USB",
+    es: "USB explícito",
+    ar: "USB صريح"
+  },
+  "无标识串口（已人工确认）": {
+    en: "Untyped port (operator confirmed)",
+    fr: "Port sans ID (confirmé)",
+    ru: "Порт без ID (подтверждён)",
+    es: "Puerto sin ID (confirmado)",
+    ar: "منفذ غير مصنف (مؤكد يدوياً)"
+  },
+  "已拦截蓝牙口（0 字节）": {
+    en: "BT port blocked (0 B)",
+    fr: "Port BT bloqué (0 o)",
+    ru: "BT-порт заблокирован (0 Б)",
+    es: "Puerto BT bloqueado (0 B)",
+    ar: "تم حظر منفذ BT (0 بايت)"
+  },
+  "已拒绝未知口（0 字节）": {
+    en: "Untyped port rejected (0 B)",
+    fr: "Port inconnu refusé (0 o)",
+    ru: "Неизвестный порт отклонён (0 Б)",
+    es: "Puerto desconocido rechazado (0 B)",
+    ar: "تم رفض المنفذ غير المصنف (0 بايت)"
+  },
+  "未打开": {
+    en: "Closed",
+    fr: "Fermé",
+    ru: "Закрыт",
+    es: "Cerrado",
+    ar: "مغلق"
+  },
+  "正在打开": {
+    en: "Opening",
+    fr: "Ouverture",
+    ru: "Открытие",
+    es: "Abriendo",
+    ar: "جارٍ الفتح"
+  },
+  "已打开": {
+    en: "Open",
+    fr: "Ouvert",
+    ru: "Открыт",
+    es: "Abierto",
+    ar: "مفتوح"
+  },
+  "打开失败": {
+    en: "Open failed",
+    fr: "Échec d'ouverture",
+    ru: "Ошибка открытия",
+    es: "Error al abrir",
+    ar: "فشل الفتح"
+  },
+  "待连接": {
+    en: "Disconnected",
+    fr: "Déconnecté",
+    ru: "Не подключено",
+    es: "Desconectado",
+    ar: "غير متصل"
+  },
+  "身份变更已重置（需重读）": {
+    en: "ID changed; reset (re-read required)",
+    fr: "ID modifié ; réinitialisé",
+    ru: "ID изменён; сброшено",
+    es: "ID cambiado; reiniciado",
+    ar: "تغيرت الهوية؛ أعد القراءة"
+  },
+  "身份变更·维护已失效": {
+    en: "ID changed · maint invalidated",
+    fr: "ID modifié · maint invalidée",
+    ru: "ID изменён · обслуж. сброшено",
+    es: "ID cambiado · mant. invalidado",
+    ar: "تغيرت الهوية · أُلغيت الصيانة"
+  },
+  "模式0": { en: "Mode 0", fr: "Mode 0", ru: "Режим 0", es: "Modo 0", ar: "الوضع 0" },
+  "模式1": { en: "Mode 1", fr: "Mode 1", ru: "Режим 1", es: "Modo 1", ar: "الوضع 1" },
+  "UID 待查询": { en: "UID unread", fr: "UID non lu", ru: "UID не считан", es: "UID sin leer", ar: "UID غير مقروء" },
+  "模式待查询": { en: "mode unread", fr: "mode non lu", ru: "режим не считан", es: "modo sin leer", ar: "الوضع غير مقروء" },
+  "模式未知（0 自动 AT）": {
+    en: "Mode unknown (0 auto AT)",
+    fr: "Mode inconnu (0 AT auto)",
+    ru: "Режим неизвестен (0 авто AT)",
+    es: "Modo desconocido (0 AT auto)",
+    ar: "وضع غير معروف (0 AT تلقائي)"
+  },
+  "已人工确认串口": {
+    en: "Confirmed untyped port",
+    fr: "Port sans ID confirmé",
+    ru: "Подтверждённый порт",
+    es: "Puerto confirmado",
+    ar: "منفذ مؤكد يدوياً"
+  },
+  "重要：Android 请使用稳定版 Chrome (138+) 通过 HTTPS 访问。先在 Android「系统设置 → 蓝牙」配对目标终端并授予 Chrome「附近的设备」权限，再点击「连接已配对蓝牙终端 (标准 SPP)」。若系统不支持或连接受阻，请转用 Android 原生 App。": {
+    en: "Important: On Android, open this page over HTTPS in stable Chrome (138+). Pair the terminal in Android Settings → Bluetooth, grant Nearby Devices permission to Chrome, then click Connect Paired Terminal (Standard SPP). If unsupported or blocked, use the native Android App.",
+    fr: "Important : sur Android, ouvrez cette page en HTTPS dans Chrome stable (138+). Appairez le terminal dans Paramètres → Bluetooth, autorisez Appareils à proximité pour Chrome, puis cliquez sur Connexion SPP standard. En cas d'échec, utilisez l'application Android native.",
+    ru: "Важно: на Android открывайте страницу по HTTPS в стабильном Chrome (138+). Выполните сопряжение в Настройках → Bluetooth, разрешите Chrome доступ к «Устройствам поблизости», затем нажмите «Подключить (стандартный SPP)». При недоступности используйте Android-приложение.",
+    es: "Importante: en Android, abra esta página por HTTPS en Chrome estable (138+). Empareje el terminal en Ajustes → Bluetooth, conceda a Chrome el permiso Dispositivos cercanos y pulse Conectar (SPP estándar). Si no está disponible, use la app Android nativa.",
+    ar: "مهم: على Android افتح الصفحة عبر HTTPS في Chrome المستقر (138+). قم بإقران الجهاز في الإعدادات ← البلوتوث وامنح Chrome إذن الأجهزة القريبة، ثم اضغط اتصال SPP القياسي. عند تعذر ذلك استخدم تطبيق Android الأصلي."
+  },
+  "重要：请先在 macOS「系统设置 → 蓝牙」配对目标终端，并在「隐私与安全性 → 蓝牙」允许 Google Chrome 访问蓝牙，再点击「连接已配对蓝牙终端 (标准 SPP)」。": {
+    en: "Important: On macOS, pair the terminal in System Settings → Bluetooth, allow Google Chrome under Privacy & Security → Bluetooth, then click Connect Paired Terminal (Standard SPP).",
+    fr: "Important : sur macOS, appairez le terminal dans Réglages Système → Bluetooth et autorisez Google Chrome dans Confidentialité et sécurité → Bluetooth avant de cliquer sur Connexion SPP standard.",
+    ru: "Важно: на macOS выполните сопряжение в Системных настройках → Bluetooth и разрешите Google Chrome доступ в Конфиденциальность и безопасность → Bluetooth перед подключением SPP.",
+    es: "Importante: en macOS, empareje el terminal en Ajustes del Sistema → Bluetooth y autorice Google Chrome en Privacidad y seguridad → Bluetooth antes de conectar por SPP estándar.",
+    ar: "مهم: على macOS قم بإقران الجهاز من إعدادات النظام ← البلوتوث واسمح لمتصفح Google Chrome بالوصول في الخصوصية والأمان ← البلوتوث قبل اتصال SPP القياسي."
+  },
+  "重要：请先在 Ubuntu/Linux 系统蓝牙 (BlueZ) 配对并信任目标终端，并使用官方原生版 Chrome（非受限 Snap 沙箱），再点击「连接已配对蓝牙终端 (标准 SPP)」。": {
+    en: "Important: On Ubuntu/Linux, pair and trust the terminal in system Bluetooth (BlueZ) and use native official Google Chrome (not a confined Snap sandbox), then click Connect Paired Terminal (Standard SPP).",
+    fr: "Important : sur Ubuntu/Linux, appairez et approuvez le terminal via BlueZ et utilisez Google Chrome officiel natif (pas un bac à sable Snap restreint), puis cliquez sur Connexion SPP standard.",
+    ru: "Важно: на Ubuntu/Linux выполните сопряжение и добавьте терминал в доверенные (BlueZ), используйте нативный официальный Chrome (не ограниченный Snap), затем нажмите подключение SPP.",
+    es: "Importante: en Ubuntu/Linux, empareje y confíe en el terminal en BlueZ y use Google Chrome oficial nativo (no un Snap restringido) antes de conectar por SPP estándar.",
+    ar: "مهم: على Ubuntu/Linux قم بإقران الجهاز والوثوق به عبر BlueZ واستخدم Chrome الرسمي الأصلي (وليس حزمة Snap المقيدة) قبل اتصال SPP القياسي."
+  },
+  "当前环境未启用本机辅助扫描服务（这不代表终端离线）。请直接点击上方【直接连接蓝牙设备】，通过浏览器选择器选取设备。": {
+    en: "Host-side scan helper is not enabled in this environment (this does not mean the terminal is offline). Click Direct Connect Bluetooth Device above to pick the device in the browser chooser.",
+    fr: "Le service de scan local n'est pas activé ici (cela ne signifie pas que le terminal est hors ligne). Utilisez le sélecteur direct Bluetooth ci-dessus.",
+    ru: "Локальная служба сканирования не активна (это не означает, что терминал оффлайн). Нажмите прямое подключение Bluetooth выше.",
+    es: "El servicio auxiliar de escaneo local no está activo (no significa que el terminal esté desconectado). Pulse Conexión directa Bluetooth arriba.",
+    ar: "خدمة الفحص المحلية غير مفعلة في هذه البيئة (لا يعني ذلك أن الجهاز غير متصل). اضغط الاتصال المباشر بالبلوتوث أعلاه."
+  }
+};
+
+for (const [zh, translations] of Object.entries(W1_W2_I18N)) {
+  for (const [langCode, val] of Object.entries(translations)) {
+    if (DICTS[langCode] && !DICTS[langCode][zh]) {
+      DICTS[langCode][zh] = val;
+    }
+  }
+}
+
 const CONNECTED_WORD = {
   zh: "已连接",
   en: "Connected",

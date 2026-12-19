@@ -155,8 +155,23 @@ test("双目标白名单打包裁剪与仓库外干净目录双启动路径 (Nod
 
     const customerRes = await packRelease("customer", { distRoot: tempDist });
     assert.ok(customerRes.files.includes("package.json"));
+    assert.ok(customerRes.files.includes("start.sh"));
+    assert.ok(customerRes.files.includes("diag-unix-serial.sh"));
     assert.ok(customerRes.files.includes("src/baud-probe.js"));
     assert.ok(!customerRes.files.includes("src/factory-test.js"));
+    for (const shName of ["start.sh", "diag-unix-serial.sh"]) {
+      const shContent = await readFile(join(customerRes.outDir, shName), "utf8");
+      assert.equal(shContent.includes("\r"), false, `${shName} 打包输出必须使用 LF 换行`);
+    }
+
+    const staticRes = await packRelease("customer-static", { distRoot: tempDist });
+    assert.ok(staticRes.files.includes("index.html"));
+    assert.ok(staticRes.files.includes("styles.css"));
+    assert.ok(staticRes.files.includes("src/app.js"));
+    assert.ok(staticRes.files.includes("src/build-profile.js"));
+    for (const excluded of ["serve.mjs", "start_server.py", "start.bat", "start.ps1", "start.sh", "diag-unix-serial.sh", "winrt-bt-scan.ps1", "package.json", "src/factory-test.js", "station-gate.mjs", "station_gate.py"]) {
+      assert.ok(!staticRes.files.includes(excluded), `静态 HTTPS 发布包禁止包含 ${excluded}`);
+    }
     await import(pathToFileURL(join(customerRes.outDir, "src", "baud-probe.js")).href);
     await import(pathToFileURL(join(factoryRes.outDir, "src", "baud-probe.js")).href);
     assert.ok(!customerRes.files.includes("src/factory-test.css"));

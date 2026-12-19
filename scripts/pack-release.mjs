@@ -1,6 +1,6 @@
 // Copyright (c) 2026, youyoutech.
 // SPDX-License-Identifier: Apache-2.0
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -12,7 +12,24 @@ const ROOT_RUNTIME_FILES = [
   "start_server.py",
   "start.bat",
   "start.ps1",
+  "start.sh",
+  "diag-unix-serial.sh",
   "winrt-bt-scan.ps1"
+];
+
+const STATIC_ROOT_FILES = [
+  "styles.css"
+];
+
+const STATIC_FORBIDDEN_RUNTIME_FILES = [
+  "serve.mjs",
+  "start_server.py",
+  "start.bat",
+  "start.ps1",
+  "start.sh",
+  "diag-unix-serial.sh",
+  "winrt-bt-scan.ps1",
+  "package.json"
 ];
 
 const SRC_COMMON_FILES = [
@@ -162,21 +179,34 @@ export async function verifyCustomerNoLeak(customerDir) {
 }
 
 export async function packRelease(target, options = {}) {
-  if (target !== "factory" && target !== "customer") {
-    throw new Error(`未知打包目标 "${target}"，仅支持 "factory" 或 "customer"`);
+  if (target !== "factory" && target !== "customer" && target !== "customer-static") {
+    throw new Error(`未知打包目标 "${target}"，仅支持 "factory"、"customer" 或 "customer-static"`);
   }
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const distRoot = options.distRoot ?? join(repoRoot, "dist");
   const isFactory = target === "factory";
-  const outDir = join(distRoot, isFactory ? "ntn-pc-factory" : "ntn-pc-customer");
+  const isStatic = target === "customer-static";
+  const outDirName = isFactory
+    ? "ntn-pc-factory"
+    : isStatic
+      ? "ntn-pc-customer-static"
+      : "ntn-pc-customer";
+  const outDir = join(distRoot, outDirName);
 
   await rm(outDir, { recursive: true, force: true });
   await mkdir(join(outDir, "src"), { recursive: true });
 
-  for (const rel of [...ROOT_RUNTIME_FILES, ...SRC_COMMON_FILES]) {
+  const rootFiles = isStatic ? STATIC_ROOT_FILES : ROOT_RUNTIME_FILES;
+  for (const rel of [...rootFiles, ...SRC_COMMON_FILES]) {
     const dest = join(outDir, rel);
     await mkdir(dirname(dest), { recursive: true });
-    await copyFile(join(repoRoot, rel), dest);
+    if (rel.endsWith(".sh")) {
+      const shText = (await readFile(join(repoRoot, rel), "utf8")).replace(/\r\n/g, "\n");
+      await writeFile(dest, shText, "utf8");
+      await chmod(dest, 0o755).catch(() => {});
+    } else {
+      await copyFile(join(repoRoot, rel), dest);
+    }
   }
 
   let html = await readFile(join(repoRoot, "index.html"), "utf8");
@@ -185,17 +215,19 @@ export async function packRelease(target, options = {}) {
   }
   await writeFile(join(outDir, "index.html"), html, "utf8");
 
-  const pkgRaw = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
-  const releasePkg = {
-    name: isFactory ? `${pkgRaw.name}-factory` : pkgRaw.name,
-    version: pkgRaw.version,
-    private: true,
-    type: "module",
-    scripts: {
-      start: "node serve.mjs"
-    }
-  };
-  await writeFile(join(outDir, "package.json"), `${JSON.stringify(releasePkg, null, 2)}\n`, "utf8");
+  if (!isStatic) {
+    const pkgRaw = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
+    const releasePkg = {
+      name: isFactory ? `${pkgRaw.name}-factory` : pkgRaw.name,
+      version: pkgRaw.version,
+      private: true,
+      type: "module",
+      scripts: {
+        start: "node serve.mjs"
+      }
+    };
+    await writeFile(join(outDir, "package.json"), `${JSON.stringify(releasePkg, null, 2)}\n`, "utf8");
+  }
 
   if (isFactory) {
     await copyFile(join(repoRoot, "src", "build-profile.js"), join(outDir, "src", "build-profile.js"));
@@ -219,6 +251,13 @@ export async function packRelease(target, options = {}) {
   let verifiedFiles;
   if (!isFactory) {
     verifiedFiles = await verifyCustomerNoLeak(outDir);
+    if (isStatic) {
+      for (const forbiddenRel of STATIC_FORBIDDEN_RUNTIME_FILES) {
+        if (verifiedFiles.includes(forbiddenRel)) {
+          throw new Error(`[Static Guard 阻断] HTTPS 静态发布包禁止包含本机服务或启动脚本: ${forbiddenRel}`);
+        }
+      }
+    }
   } else {
     const files = await listFilesRecursive(outDir);
     verifiedFiles = files.map(f => relative(outDir, f).replace(/\\/g, "/")).sort();
@@ -230,9 +269,9 @@ export async function packRelease(target, options = {}) {
 
 async function main() {
   const arg = (process.argv[2] ?? "").trim().toLowerCase();
-  const targets = arg === "all" ? ["factory", "customer"] : [arg];
-  if (!arg || !targets.every(t => t === "factory" || t === "customer")) {
-    process.stderr.write("用法: node scripts/pack-release.mjs <factory|customer|all>\n");
+  const targets = arg === "all" ? ["factory", "customer", "customer-static"] : [arg];
+  if (!arg || !targets.every(t => t === "factory" || t === "customer" || t === "customer-static")) {
+    process.stderr.write("用法: node scripts/pack-release.mjs <factory|customer|customer-static|all>\n");
     process.exit(1);
   }
   for (const target of targets) {

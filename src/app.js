@@ -59,7 +59,188 @@ let knownDeviceBaud = null;
 let wiredIdentitySessionId = 0;
 let lastConnectionNotice = { zh: "", rawSuffix: "", kind: "info" };
 let lastBadgeState = { text: "串口未连接", kind: "" };
+let authorizedPortCount = null;
+let stagePortTypeState = { kind: "none", label: "" };
+let stageOpenState = "closed";
+let stageIdentityInvalidated = false;
 const SUPPORTED_RS232_BAUDS = new Set(RS232_BAUD_RATES);
+
+function getRuntimeEnv() {
+  if (typeof SerialClient.detectEnvironment === "function") {
+    return SerialClient.detectEnvironment();
+  }
+  const winObj = typeof window !== "undefined" ? window : null;
+  const navObj = typeof navigator !== "undefined" ? navigator : null;
+  const secureContext = winObj && typeof winObj.isSecureContext === "boolean" ? winObj.isSecureContext : true;
+  const hasSerial = Boolean(SerialClient.isSupported());
+  const hasBluetooth = Boolean(navObj && "bluetooth" in navObj && navObj.bluetooth);
+  const hasUsb = Boolean(navObj && "usb" in navObj && navObj.usb);
+  return {
+    platform: "unknown",
+    secureContext,
+    origin: String(winObj?.location?.origin ?? ""),
+    apis: {
+      wiredSerial: secureContext && hasSerial,
+      btSpp: secureContext && hasSerial,
+      webBluetooth: secureContext && hasBluetooth,
+      webUsb: secureContext && hasUsb
+    },
+    showWindowsCompatCom: true
+  };
+}
+
+function renderEnvStageBar() {
+  const bar = byId("envStageBar");
+  if (!bar || typeof bar.replaceChildren !== "function") return;
+  const env = getRuntimeEnv();
+  const availWord = t("可用");
+  const unavailWord = t("不可用");
+
+  const s1Tone = env.secureContext ? "ok" : "error";
+  const s1Val = env.secureContext ? t("安全上下文已就绪") : t("非安全源（需 HTTPS 或 127.0.0.1）");
+
+  const apiSummary = [
+    `${t("串口")}:${env.apis.wiredSerial ? availWord : unavailWord}`,
+    `SPP:${env.apis.btSpp ? availWord : unavailWord}`,
+    `BLE:${env.apis.webBluetooth ? availWord : unavailWord}`,
+    `USB:${env.apis.webUsb ? availWord : unavailWord}`
+  ].join(" · ");
+  const s2Tone = env.apis.wiredSerial ? "ok" : (env.apis.webBluetooth || env.apis.webUsb ? "warn" : "error");
+
+  let s3Val = t("未读取（可直接点击选择）");
+  let s3Tone = "";
+  if (authorizedPortCount === 0) {
+    s3Val = t("0 个已授权（仍可点击选择器授权）");
+  } else if (Number.isInteger(authorizedPortCount) && authorizedPortCount > 0) {
+    s3Val = `${authorizedPortCount} ${t("个已授权")}`;
+    s3Tone = "ok";
+  }
+
+  let s4Val = t("待选择端口");
+  let s4Tone = "";
+  if (stagePortTypeState.kind === "usb") {
+    s4Val = `${t("明确 USB")} (${stagePortTypeState.label})`;
+    s4Tone = "ok";
+  } else if (stagePortTypeState.kind === "untyped_confirmed") {
+    s4Val = t("无标识串口（已人工确认）");
+    s4Tone = "warn";
+  } else if (stagePortTypeState.kind === "blocked_bt") {
+    s4Val = t("已拦截蓝牙口（0 字节）");
+    s4Tone = "error";
+  } else if (stagePortTypeState.kind === "blocked_untyped") {
+    s4Val = t("已拒绝未知口（0 字节）");
+    s4Tone = "warn";
+  }
+
+  let s5Val = t("未打开");
+  let s5Tone = "";
+  if (stageOpenState === "opening") {
+    s5Val = t("正在打开");
+    s5Tone = "warn";
+  } else if (stageOpenState === "open" && client.connected) {
+    s5Val = `${t("已打开")} (${client.baudRate} 8N1)`;
+    s5Tone = "ok";
+  } else if (stageOpenState === "open_failed") {
+    s5Val = t("打开失败");
+    s5Tone = "error";
+  } else if (stageOpenState === "cleanup_failed") {
+    s5Val = t("释放失败");
+    s5Tone = "error";
+  }
+
+  let s6Val = t("待连接");
+  let s6Tone = "";
+  if (client.connected) {
+    const uidShort = wiredBtContext.mcuUid ? `${wiredBtContext.mcuUid.slice(0, 8)}…` : "";
+    if (stageIdentityInvalidated) {
+      s6Val = t("身份变更已重置（需重读）");
+      s6Tone = "warn";
+    } else if (uidShort && (effectiveMode === 0 || effectiveMode === 1)) {
+      s6Val = `UID ${uidShort} · ${effectiveMode === 0 ? t("模式0") : t("模式1")}`;
+      s6Tone = "ok";
+    } else if (effectiveMode === 0 || effectiveMode === 1) {
+      s6Val = `${effectiveMode === 0 ? t("模式0") : t("模式1")} (${t("UID 待查询")})`;
+      s6Tone = "ok";
+    } else if (uidShort) {
+      s6Val = `UID ${uidShort} (${t("模式待查询")})`;
+      s6Tone = "warn";
+    } else {
+      s6Val = t("模式未知（0 自动 AT）");
+    }
+  }
+
+  const stages = [
+    ["1. " + t("安全源"), s1Val, s1Tone],
+    ["2. API", apiSummary, s2Tone],
+    ["3. " + t("授权"), s3Val, s3Tone],
+    ["4. " + t("端口类型"), s4Val, s4Tone],
+    ["5. " + t("打开状态"), s5Val, s5Tone],
+    ["6. " + t("握手身份"), s6Val, s6Tone]
+  ];
+  const nodes = stages.map(([label, val, tone]) => {
+    const item = document.createElement("span");
+    item.className = `env-stage-pill${tone ? ` ${tone}` : ""}`;
+    item.textContent = `${label}：${val}`;
+    return item;
+  });
+  bar.replaceChildren(...nodes);
+}
+
+async function refreshAuthorizedPortCount() {
+  if (!SerialClient.isSupported() || typeof navigator === "undefined" || typeof navigator.serial?.getPorts !== "function") {
+    renderEnvStageBar();
+    return;
+  }
+  try {
+    const ports = await navigator.serial.getPorts();
+    authorizedPortCount = Array.isArray(ports) ? ports.length : 0;
+  } catch {
+    authorizedPortCount = null;
+  }
+  renderEnvStageBar();
+}
+
+function confirmUntypedWiredPort(_info, { entry = "choose" } = {}) {
+  const winObj = typeof window !== "undefined" ? window : null;
+  if (typeof winObj?.confirm !== "function") return false;
+  const env = getRuntimeEnv();
+  const platformNote = env.platform === "macos"
+    ? t("macOS 提示：请确认在选择器中选用 /dev/cu.* 呼叫设备节点（勿选蓝牙传入或 tty.*）。")
+    : env.platform === "linux"
+      ? t("Ubuntu/Linux 提示：请确认所选节点为 USB 转 RS232 对应的 /dev/ttyUSB* 或 /dev/ttyACM*。")
+      : t("请确认所选端口确实为目标 NTN 终端的有线 RS232 串口，严禁选择经典蓝牙虚拟串口。");
+  const entryLabel = entry === "authorized" ? t("连接已授权串口") : t("选择并连接串口");
+  const promptText =
+    `【${t("未知类型串口人工确认")} · ${entryLabel}】\n\n` +
+    `${t("当前串口未提供 USB VID/PID 硬件标识，系统无法自动判定其为有线 USB 转 RS232 适配器。")}\n` +
+    `${platformNote}\n\n` +
+    `${t("确认以有线串口方式打开吗？（打开后保持 0 字节自动发送，需人工查询确认状态）")}`;
+  return Boolean(winObj.confirm(promptText));
+}
+
+function handleWiredIdentityChange(reasonLabel) {
+  effectiveMode = null;
+  pendingModemAfterMode = null;
+  stageIdentityInvalidated = true;
+  stopNetworkRefresh();
+  stopBtNamePoll();
+  clearPendingBaud();
+  resetQuery("检测到终端身份变更，请重新查询确认当前设备");
+  invalidateMaintenanceSession("身份变更·维护已失效", "warn");
+  Object.assign(wiredBtContext, {
+    appliedName: "",
+    desiredName: "",
+    btState: "",
+    mac: "",
+    mcuUid: "",
+    terminalSn: "",
+    modemSn: "",
+    imei: "",
+    updatedAt: ""
+  });
+  appendSystem(`检测到有线连接终端身份发生变化 (${reasonLabel})，已自动作废原工作模式与维护写权限，请重新读取版本与模式`);
+  renderEnvStageBar();
+}
 const wiredBtContext = {
   connected: false,
   sessionId: 0,
@@ -184,6 +365,7 @@ function rerenderWiredConnectionUiForLanguage() {
   if (disconnectBtn) {
     disconnectBtn.textContent = t(client.state === "cleanup_failed" ? "重试释放串口" : "断开");
   }
+  renderEnvStageBar();
 }
 
 function restoreConnectedMessage() {
@@ -229,17 +411,32 @@ function serialErrorParts(error, { stage, pcBaud, deviceBaud } = {}) {
   const message = String(error?.rawMessage ?? error?.message ?? error ?? "未知错误");
   const effStage = stage || error?.stage || "open";
   const rawSuffix = buildSerialDiagSuffix(error, { stage: effStage, pcBaud, deviceBaud });
+  const env = getRuntimeEnv();
+  if (error?.code === "BLUETOOTH_PORT_BLOCKED") {
+    stagePortTypeState = { kind: "blocked_bt", label: "" };
+    renderEnvStageBar();
+    return { zh: message, rawSuffix };
+  }
+  if (error?.code === "UNTYPED_PORT_DECLINED" || error?.code === "UNTYPED_PORT_UNCONFIRMED") {
+    stagePortTypeState = { kind: "blocked_untyped", label: "" };
+    renderEnvStageBar();
+    return { zh: message, rawSuffix };
+  }
   if (name === "NotFoundError") {
-    return {
-      zh: "未选择串口，或浏览器没有发现可选端口。请确认 USB 转 RS232 已在设备管理器中显示为 COM 口。",
-      rawSuffix
-    };
+    const zh = env.platform === "macos"
+      ? "未选择串口，或当前系统无匹配的有线串口设备。请检查 USB 转 RS232 线缆与驱动，并在选择器中优先选用 /dev/cu.* 节点。"
+      : env.platform === "linux"
+        ? "未选择串口，或当前系统无匹配的有线串口设备。请检查 /dev/ttyUSB* 或 /dev/ttyACM* 节点、当前用户 dialout 权限及非受限沙箱浏览器（可运行 ./diag-unix-serial.sh 只读排查）。"
+        : env.platform === "android"
+          ? "未选择串口，或当前 Android 设备未向浏览器暴露有线 USB 串口。手机端请切换至【蓝牙无线控制台】使用标准 SPP 连接已配对终端，或改用 Android 原生 App。"
+          : "未选择串口，或当前系统没有发现匹配的可选端口。请确认 USB 转 RS232 线缆已连接且驱动已正常识别。";
+    return { zh, rawSuffix };
   }
   if (name === "SecurityError") {
-    return {
-      zh: "浏览器阻止了串口权限。请用 Chrome/Edge 桌面版，并通过本地安全地址打开本页面。",
-      rawSuffix
-    };
+    const zh = !env.secureContext
+      ? "当前页面处于非安全上下文，浏览器已阻止串口权限。请通过受信任 HTTPS 地址或本机 http://127.0.0.1 打开本页面。"
+      : "浏览器或系统策略阻止了串口访问权限。请检查地址栏网站串口授权设置（Linux 请同时确认设备节点读写权限及非受限沙箱浏览器）。";
+    return { zh, rawSuffix };
   }
   if (name === "FramingError" || name === "BreakError" || name === "ParityError") {
     return {
@@ -285,7 +482,7 @@ function serialErrorParts(error, { stage, pcBaud, deviceBaud } = {}) {
   }
   if (name === "NetworkError" || /open serial port|无法打开/i.test(message)) {
     return {
-      zh: "串口无法打开，可能涉及端口占用、驱动异常或设备状态异常。请确认已释放且无其他程序/标签页占用后重试。",
+      zh: "串口在打开阶段失败（可能原因：端口被其他程序或后台服务如 ModemManager/brltty 占用、当前用户缺少设备节点读写权限、驱动异常或设备已断开）。请核查后重试。",
       rawSuffix
     };
   }
@@ -714,8 +911,16 @@ function updateStatusFromResponse(line) {
     byId("hardwareValue").textContent = version.hw ?? "—";
     byId("buildValue").textContent = version.build ?? "—";
     if (!btBaudCoordLock && wiredBtContext.connected && typeof version.uid === "string" && version.uid.trim()) {
-      wiredBtContext.mcuUid = version.uid.trim().toUpperCase();
+      const nextUid = normalizeUid24(version.uid) || version.uid.trim().toUpperCase();
+      const prevUid = normalizeUid24(wiredBtContext.mcuUid);
+      if (prevUid && nextUid && prevUid !== nextUid) {
+        handleWiredIdentityChange(`UID ${prevUid} -> ${nextUid}`);
+      } else {
+        stageIdentityInvalidated = false;
+      }
+      wiredBtContext.mcuUid = nextUid;
       pushWiredBtContext();
+      renderEnvStageBar();
     }
   }
   const gnss = extractJsonResponse(line, "+MCUGNSS");
@@ -731,7 +936,9 @@ function updateStatusFromResponse(line) {
   const mode = status.mode ?? status.work_mode;
   if (mode === 0 || mode === 1) {
     effectiveMode = mode;
+    stageIdentityInvalidated = false;
     if (mode !== 0) stopNetworkRefresh();
+    renderEnvStageBar();
   }
   byId("modeValue").textContent = mode === 0 ? t("模式0 · AT透传") : mode === 1 ? t("模式1 · RAW上行") : mode ?? "—";
   const registration = ["未注册", "已注册（本地）", "正在搜网", "注册被拒", "网络状态未知", "已注册（漫游）"];
@@ -799,14 +1006,27 @@ function processLine(rawLine) {
   const identity=extractJsonResponse(line,"+MCUBTIDENT");
   if (identity) {
     byId("btNameIdentity").textContent=`Terminal SN: ${identity.terminal_sn}\nModem SN: ${identity.modem_sn}\nIMEI: ${identity.imei}`;
+    const nextUid = identity.mcu_uid ? (normalizeUid24(identity.mcu_uid) || String(identity.mcu_uid).trim()) : "";
+    const prevUid = normalizeUid24(wiredBtContext.mcuUid);
+    const nextMac = identity.mac ? String(identity.mac).trim().toUpperCase() : "";
+    const prevMac = wiredBtContext.mac ? String(wiredBtContext.mac).trim().toUpperCase() : "";
+    if (!btBaudCoordLock && wiredBtContext.connected && (
+      (prevUid && nextUid && prevUid !== nextUid) ||
+      (prevMac && nextMac && prevMac !== nextMac)
+    )) {
+      handleWiredIdentityChange(prevUid && nextUid && prevUid !== nextUid ? `UID ${prevUid} -> ${nextUid}` : `MAC ${prevMac} -> ${nextMac}`);
+    } else if (nextUid || nextMac) {
+      stageIdentityInvalidated = false;
+    }
     wiredBtContext.sessionId = client.sessionId || wiredIdentitySessionId || (client.connected ? 1 : 0);
     wiredBtContext.terminalSn = String(identity.terminal_sn ?? "").trim();
     wiredBtContext.modemSn = String(identity.modem_sn ?? "").trim();
     wiredBtContext.imei = String(identity.imei ?? "").trim();
-    if (identity.mcu_uid) wiredBtContext.mcuUid = String(identity.mcu_uid).trim();
+    if (nextUid) wiredBtContext.mcuUid = nextUid;
     if (identity.mac) wiredBtContext.mac = String(identity.mac).trim();
     wiredBtContext.updatedAt = new Date().toISOString();
     pushWiredBtContext();
+    renderEnvStageBar();
   }
   const pending = extractJsonResponse(line, "+MCUPENDING");
   const applied = extractJsonResponse(line, "+MCUAPPLY");
@@ -836,7 +1056,9 @@ function processLine(rawLine) {
   const reportedMode = applied?.mode ?? mode?.effective;
   if (reportedMode === 0 || reportedMode === 1) {
     effectiveMode = reportedMode;
+    stageIdentityInvalidated = false;
     if (reportedMode !== 0) stopNetworkRefresh();
+    renderEnvStageBar();
   }
   if (applied?.mode === 0 || mode?.effective === 0) {
     invalidateMaintenanceSession("RAW/普通模式");
@@ -957,7 +1179,9 @@ client.addEventListener("state", event => {
   const lifecycle = state.state ?? (state.connected ? "connected" : "disconnected");
   setControls(Boolean(state.connected));
   if (lifecycle === "opening") {
+    stageOpenState = "opening";
     setBadge(byId("connectionBadge"), "正在打开串口", "warn");
+    renderEnvStageBar();
     return;
   }
   if (lifecycle === "closing") {
@@ -971,6 +1195,7 @@ client.addEventListener("state", event => {
     return;
   }
   if (lifecycle === "cleanup_failed" || state.cleanupFailed) {
+    stageOpenState = "cleanup_failed";
     resetWiredBtContext();
     setCommandInFlight(false);
     stopBtNamePoll();
@@ -981,14 +1206,20 @@ client.addEventListener("state", event => {
     const { zh, rawSuffix } = serialErrorParts(state.error ?? new Error("端口释放失败"), { stage: "close" });
     appendSystem(`串口释放失败：${rawSuffix}`);
     setConnectionMessage(zh, "error", rawSuffix);
+    renderEnvStageBar();
     return;
   }
   if (state.connected) {
+    stageOpenState = "open";
+    stageIdentityInvalidated = false;
     wiredIdentitySessionId = state.sessionId || (wiredIdentitySessionId + 1);
     const usb = state.info ?? {};
-    const identity = usb.usbVendorId
+    const identity = usb.usbVendorId !== undefined
       ? `VID:${usb.usbVendorId.toString(16).padStart(4, "0")} PID:${(usb.usbProductId ?? 0).toString(16).padStart(4, "0")}`.toUpperCase()
-      : "已授权串口";
+      : t("已人工确认串口");
+    stagePortTypeState = usb.usbVendorId !== undefined || state.classified?.kind === "usb"
+      ? { kind: "usb", label: identity }
+      : { kind: "untyped_confirmed", label: identity };
     setBadge(byId("connectionBadge"), `${state.baudRate} · 已连接`, "ok");
     byId("portInfo").textContent = identity;
     if (!baudSelfTestReopening) {
@@ -1017,7 +1248,9 @@ client.addEventListener("state", event => {
         updatedAt: ""
       });
       pushWiredBtContext();
+      void refreshAuthorizedPortCount();
     }
+    renderEnvStageBar();
   } else {
     if (baudSelfTestReopening && !state.unexpected) {
       setCommandInFlight(false);
@@ -1025,6 +1258,11 @@ client.addEventListener("state", event => {
       decoder.decode();
       return;
     }
+    stageOpenState = state.openFailed ? "open_failed" : "closed";
+    if (!state.openFailed) {
+      stagePortTypeState = { kind: "none", label: "" };
+    }
+    stageIdentityInvalidated = false;
     resetWiredBtContext();
     setCommandInFlight(false);
     stopBtNamePoll();
@@ -1040,6 +1278,7 @@ client.addEventListener("state", event => {
     readableLog.endReceive();
     invalidateMaintenanceSession("维护状态未知");
     setBadge(byId("connectionBadge"), "串口未连接");
+    renderEnvStageBar();
     if (btBaudCoordLock) {
       if (!otaReopening) otaInput?.close();
       return;
@@ -1451,15 +1690,35 @@ function init() {
       setUiLanguage(byId("userGuideLangSelect").value, { persist: true });
     }
   });
+  const env = getRuntimeEnv();
   const supported = SerialClient.isSupported();
-  if (supported) {
+  if (!env.secureContext) {
+    setBadge(byId("supportBadge"), "非安全上下文", "error");
+    setConnectionMessage("当前页面未运行在安全上下文，浏览器已禁用 Web Serial / Web Bluetooth。请改用受信任 HTTPS 地址或本机 http://127.0.0.1 打开页面。", "error");
+    byId("connectButton").disabled = true;
+  } else if (supported) {
     setBadge(byId("supportBadge"), "Web Serial可用", "ok");
-    setConnectionMessage("点击“选择并连接串口”。若列表为空，请检查 USB 转 RS232 驱动、COM 口和端口占用。", "info");
+    if (env.platform === "android") {
+      setConnectionMessage("Android Chrome 已支持经典蓝牙 RFCOMM/SPP：请切换至【蓝牙无线控制台】连接已配对终端；有线 USB 取决于系统 OTG 暴露情况。", "info");
+    } else if (env.platform === "macos") {
+      setConnectionMessage("点击“选择并连接串口”。macOS 请在端口列表中优先选择 /dev/cu.* 对应的 USB 转 RS232 设备。", "info");
+    } else if (env.platform === "linux") {
+      setConnectionMessage("点击“选择并连接串口”。Ubuntu/Linux 若未见端口或打开失败，可运行 ./diag-unix-serial.sh 检查 dialout 权限与浏览器沙箱。", "info");
+    } else {
+      setConnectionMessage("点击“选择并连接串口”。若列表为空，请检查 USB 转 RS232 驱动、系统串口识别和端口占用。", "info");
+    }
   } else {
     setBadge(byId("supportBadge"), "浏览器不支持Web Serial", "error");
-    setConnectionMessage("当前浏览器不支持 Web Serial。请使用 Chrome 或 Edge 桌面版，并从本地服务地址打开页面。", "error");
+    setConnectionMessage(
+      env.platform === "android" || env.platform === "ios"
+        ? "当前移动端浏览器不支持 Web Serial（Android 需稳定版 Chrome 138+ 且通过 HTTPS 访问；失败时请改用 Android 原生 App）。"
+        : "当前浏览器不支持 Web Serial。请使用稳定版桌面 Chrome 或 Edge，并通过本地回环 http://127.0.0.1 或 HTTPS 打开页面。",
+      "error"
+    );
     byId("connectButton").disabled = true;
   }
+  renderEnvStageBar();
+  void refreshAuthorizedPortCount();
   const savedBaud = localStorage.getItem("ntn.pc.baud");
   if (savedBaud && [...byId("baudSelect").options].some(option => option.value === savedBaud)) {
     byId("baudSelect").value = savedBaud;
@@ -1489,14 +1748,14 @@ function init() {
   byId("connectButton").addEventListener("click", () => runAction(async () => {
     guardNoBluetoothConflict("有线串口连接");
     const baud = Number(byId("baudSelect").value);
-    setConnectionMessage("正在请求浏览器串口权限，请在弹出的端口列表中选择 USB 转 RS232 对应的 COM 口。", "info");
-    await client.chooseAndConnect(baud);
+    setConnectionMessage("正在请求浏览器串口权限，请在弹出的端口列表中选择 USB 转 RS232 有线串口。", "info");
+    await client.chooseAndConnect(baud, { confirmUntypedPort: confirmUntypedWiredPort });
     localStorage.setItem("ntn.pc.baud", String(baud));
   }, { connection: true }));
   byId("connectAuthorizedButton").addEventListener("click", () => runAction(async () => {
     guardNoBluetoothConflict("有线已授权串口连接");
     const baud = Number(byId("baudSelect").value);
-    await client.connectAuthorized(baud);
+    await client.connectAuthorized(baud, { confirmUntypedPort: confirmUntypedWiredPort });
     localStorage.setItem("ntn.pc.baud", String(baud));
   }, { connection: true }));
   byId("disconnectButton").addEventListener("click", () => runAction(async () => {
@@ -1509,10 +1768,12 @@ function init() {
   byId("refreshPortsButton").addEventListener("click", () => runAction(async () => {
     if (!SerialClient.isSupported()) throw new Error("浏览器不支持Web Serial");
     const ports = await navigator.serial.getPorts();
+    authorizedPortCount = ports.length;
+    renderEnvStageBar();
     appendSystem(`浏览器已授权串口数量：${ports.length}`);
     setConnectionMessage(ports.length
       ? `浏览器已授权 ${ports.length} 个串口；点击“选择并连接串口”可重新选择。`
-      : "尚未授权串口。点击“选择并连接串口”后，在浏览器弹窗选择 USB 转 RS232 对应的 COM 口。", "info");
+      : "尚未存在已授权串口列表（getPorts 为空不会禁用选择器）。请直接点击“选择并连接串口”授权目标 USB 转 RS232 端口。", "info");
   }, { connection: true }));
   document.querySelectorAll("[data-at]").forEach(button => {
     button.addEventListener("click", () => runAction(async () => {
@@ -2031,7 +2292,20 @@ function init() {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   });
   navigator.serial?.addEventListener("disconnect", event => {
+    void refreshAuthorizedPortCount();
     if (event.port === client.port) void client.disconnect().catch(() => {});
+  });
+  navigator.serial?.addEventListener?.("connect", () => {
+    void refreshAuthorizedPortCount();
+  });
+  document.addEventListener?.("visibilitychange", () => {
+    if (!document.hidden && client.connected) {
+      isMaintenanceSessionUsable();
+      if (client.port && !client.port.readable && !client.port.writable && !baudSwitching && !otaReopening) {
+        void client.disconnect().catch(() => {});
+      }
+      renderEnvStageBar();
+    }
   });
   if (typeof onUiLanguageChange === "function") {
     onUiLanguageChange(() => rerenderWiredConnectionUiForLanguage());

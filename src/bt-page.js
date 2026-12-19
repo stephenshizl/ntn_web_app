@@ -20,6 +20,7 @@ import { RS232_BAUD_RATES } from "./protocol.js";
 import { BtSppClient, hasCtrl2LocalOk } from "./bt-spp-client.js";
 import { onUiLanguageChange, t } from "./i18n.js";
 import { BtBleOtaController, evaluateBleCandidateSelection, normalizeMac } from "./bt-ble-ota.js";
+import { detectRuntimeCapabilities } from "./serial-client.js";
 
 const BT_NAME_PATTERN = /^[A-Za-z0-9_-]{1,31}$/;
 const SETTINGS_READ_SEQ = ["AT+MCUMODE?", "AT+MCUHOST?", "AT+MCUPORT?", "AT+MCURS232?"];
@@ -204,7 +205,7 @@ export function buildBluetoothConsoleMarkup() {
           <span id="btSppBadge" class="bt-pill">业务蓝牙未连接</span>
         </div>
       </div>
-      <p class="hint"><strong>重要：</strong>浏览器无法直接搜索未配对的经典蓝牙。请先在 Windows「设置 → 蓝牙和其他设备」中完成目标终端（如 NTN-Terminal-&lt;IMEI&gt;）的<strong>配对</strong>，再点击下方按钮连接。若标准模式弹窗显示“找不到任何兼容设备”，请确认已在 Windows 完成配对，或改用【兼容模式：系统蓝牙传出 COM 口】/ Edge / Chrome 浏览器。</p>
+      <p id="btSppGuideHint" class="hint"><strong>重要：</strong>浏览器无法直接搜索未配对的经典蓝牙。请先在系统蓝牙设置中完成目标终端（如 NTN-Terminal-&lt;IMEI&gt;）的<strong>配对</strong>，再点击下方按钮连接。若弹窗显示“找不到任何兼容设备”，请确认已完成系统配对且浏览器拥有蓝牙权限。</p>
       <div class="toolbar">
         <button id="btSppConnectBtn" type="button" class="primary">连接已配对蓝牙终端 (标准 SPP)</button>
         <button id="btSppCompatBtn" type="button" class="ghost">兼容模式：系统蓝牙传出 COM 口</button>
@@ -387,6 +388,8 @@ export class BluetoothPageController {
   constructor({
     doc = typeof document !== "undefined" ? document : null,
     win = typeof window !== "undefined" ? window : null,
+    nav = typeof navigator !== "undefined" ? navigator : null,
+    fetchFn = null,
     sppClient,
     bleOta,
     isWiredBusy = () => false,
@@ -398,6 +401,9 @@ export class BluetoothPageController {
   } = {}) {
     this.doc = doc;
     this.win = win;
+    this.nav = nav;
+    this.fetchFn = fetchFn;
+    this.hostSppApiState = "unknown";
     this.isWiredBusy = isWiredBusy;
     this.wiredBaudCoordinator = wiredBaudCoordinator;
     this.queryWiredBtContext = queryWiredBtContext;
@@ -428,6 +434,8 @@ export class BluetoothPageController {
     this.scanningBle = false;
 
     this.spp = sppClient ?? new BtSppClient({
+      nav: this.nav,
+      win: this.win,
       assertNoExternalConflict: action => this.guardNoWiredConflict(action)
     });
     this.ble = bleOta ?? new BtBleOtaController({
@@ -483,6 +491,44 @@ export class BluetoothPageController {
     this.b8LocalState = { kind: "idle", raw: "", errorMessage: "" };
     this.b8NtnState = { kind: "idle", raw: "", result: null, errorMessage: "" };
     this.lastNtnReply = null;
+  }
+
+  getRuntimeEnv() {
+    return detectRuntimeCapabilities({ win: this.win, nav: this.nav });
+  }
+
+  shouldQueryHostHelperApi() {
+    const loc = this.win?.location ?? (typeof location !== "undefined" ? location : null);
+    const protocol = String(loc?.protocol ?? "");
+    if (!/^https?:$/.test(protocol)) return false;
+    const env = detectRuntimeCapabilities({ win: this.win ?? (loc ? { location: loc } : null), nav: this.nav });
+    if (env.isStaticRemoteHttps) return false;
+    if (this.hostSppApiState === "unavailable") return false;
+    return true;
+  }
+
+  updatePlatformSpecificSppUi() {
+    const env = this.getRuntimeEnv();
+    const compatBtn = this.byId("btSppCompatBtn");
+    if (compatBtn) {
+      compatBtn.hidden = !env.showWindowsCompatCom;
+    }
+    const hintEl = this.byId("btSppGuideHint");
+    if (hintEl) {
+      if (env.platform === "android") {
+        hintEl.textContent = t("重要：Android 请使用稳定版 Chrome (138+) 通过 HTTPS 访问。先在 Android「系统设置 → 蓝牙」配对目标终端并授予 Chrome「附近的设备」权限，再点击「连接已配对蓝牙终端 (标准 SPP)」。若系统不支持或连接受阻，请转用 Android 原生 App。");
+      } else if (env.platform === "macos") {
+        hintEl.textContent = t("重要：请先在 macOS「系统设置 → 蓝牙」配对目标终端，并在「隐私与安全性 → 蓝牙」允许 Google Chrome 访问蓝牙，再点击「连接已配对蓝牙终端 (标准 SPP)」。");
+      } else if (env.platform === "linux") {
+        hintEl.textContent = t("重要：请先在 Ubuntu/Linux 系统蓝牙 (BlueZ) 配对并信任目标终端，并使用官方原生版 Chrome（非受限 Snap 沙箱），再点击「连接已配对蓝牙终端 (标准 SPP)」。");
+      } else {
+        hintEl.textContent = t("重要：浏览器无法直接搜索未配对的经典蓝牙。请先在系统蓝牙设置中完成目标终端的配对，再点击下方按钮连接。Windows 若已绑定虚拟串口且标准 SPP 无法打开，可改用【兼容模式：系统蓝牙传出 COM 口】。");
+      }
+    }
+    if (!env.showWindowsCompatCom) {
+      const portHint = this.byId("btSppPortHint");
+      if (portHint) portHint.hidden = true;
+    }
   }
 
   isSppSessionValid(sessionToken, sessionEpoch) {
@@ -554,8 +600,21 @@ export class BluetoothPageController {
     this.bindViewTabs();
     this.bindBleEvents();
     this.bindSppEvents();
+    this.updatePlatformSpecificSppUi();
     this.renderBleDiscoveryPanel();
     this.syncControls();
+    if (!this.visibilityBound && typeof this.doc.addEventListener === "function") {
+      this.visibilityBound = true;
+      this.doc.addEventListener("visibilitychange", () => {
+        if (!this.doc?.hidden && this.spp.isConnected?.()) {
+          const port = this.spp.port;
+          if (port && !port.readable && !port.writable && !this.spp.handshaking) {
+            this.appendBtLog("页面从后台恢复，检测到经典蓝牙 SPP 端口已不可读写，正在重置会话并清除在途写入状态");
+            void this.spp.drainAndDisconnect("visibility_lost");
+          }
+        }
+      });
+    }
     if (!this.unsubLanguageChange) {
       this.unsubLanguageChange = onUiLanguageChange(() => this.reRenderLocalizedState());
     }
@@ -567,6 +626,7 @@ export class BluetoothPageController {
     if (originEl && this.win?.location?.origin) {
       originEl.textContent = t(`当前安全源: ${this.win.location.origin}（端口变更后需重新授权浏览器设备）`);
     }
+    this.updatePlatformSpecificSppUi();
     this.renderBleDiscoveryPanel();
     const connected = this.spp.isConnected();
     if (connected && this.lastRuntimeStat) {
@@ -599,17 +659,32 @@ export class BluetoothPageController {
   }
 
   async refreshHostSppPorts({ returnSummary = false } = {}) {
-    if (typeof fetch !== "function" || typeof location === "undefined" || !/^https?:/.test(String(location?.protocol ?? ""))) {
+    const hintEl = this.byId("btSppPortHint");
+    const env = this.getRuntimeEnv();
+    const doFetch = this.fetchFn ?? (typeof fetch === "function" ? fetch : null);
+    if (!env.showWindowsCompatCom || !doFetch || !this.shouldQueryHostHelperApi()) {
+      if (hintEl) hintEl.hidden = true;
       return "";
     }
     try {
-      const resp = await fetch("/api/bt/spp-ports", { cache: "no-store" });
-      if (!resp.ok) return "";
+      const resp = await doFetch("/api/bt/spp-ports", { cache: "no-store" });
+      if (!resp?.ok) {
+        if (resp?.status === 404 || resp?.status === 405 || resp?.status === 501) {
+          this.hostSppApiState = "unavailable";
+        }
+        if (hintEl) hintEl.hidden = true;
+        return "";
+      }
       const data = await resp.json();
+      if (data?.supported === false) {
+        this.hostSppApiState = "unavailable";
+        if (hintEl) hintEl.hidden = true;
+        return "";
+      }
+      this.hostSppApiState = "available";
       const ports = Array.isArray(data?.ports) ? data.ports : [];
       const outgoing = ports.filter(p => p?.direction === "outgoing" && p?.com);
       const incoming = ports.filter(p => p?.direction === "incoming" && p?.com);
-      const hintEl = this.byId("btSppPortHint");
       if (outgoing.length === 0) {
         if (hintEl) hintEl.hidden = true;
         return "";
@@ -625,6 +700,7 @@ export class BluetoothPageController {
       }
       return returnSummary ? summary : "";
     } catch {
+      if (hintEl) hintEl.hidden = true;
       return "";
     }
   }
@@ -907,7 +983,11 @@ export class BluetoothPageController {
         }
       }
 
-      const scanRes = await this.ble.scanNearbyBleDevices();
+      const scanRes = await this.ble.scanNearbyBleDevices({
+        fetchFn: this.fetchFn ?? (typeof fetch === "function" ? fetch : null),
+        win: this.win,
+        nav: this.nav
+      });
       const evalRes = evaluateBleCandidateSelection({
         wiredSerial: this.wiredSerialContext,
         candidates: scanRes.devices
@@ -918,13 +998,17 @@ export class BluetoothPageController {
       this.selectedCandidateKey = evalRes.canAutoSelect ? evalRes.matchedCandidate.candidateKey : "";
 
       this.appendBtLog(
-        `[BLE-SCAN] count=${evalRes.annotatedCandidates.length} reason=${evalRes.reason} wired=${this.getWiredBluetoothDisplayName() || "无"}`
+        `[BLE-SCAN] count=${evalRes.annotatedCandidates.length} hostSupported=${scanRes.hostSupported} reason=${evalRes.reason} wired=${this.getWiredBluetoothDisplayName() || "无"}`
       );
       this.renderBleDiscoveryPanel();
       this.syncControls();
 
       if (!scanRes.hostSupported && summaryEl) {
-        summaryEl.textContent += " 本机扫描服务不可用，可通过上方浏览器选择器手动选板。";
+        summaryEl.textContent = t(
+          evalRes.annotatedCandidates.length > 0
+            ? "当前环境未启用本机辅助扫描服务，以下仅列出浏览器已授权设备；如需选择其他设备，请点击上方【直接连接蓝牙设备】。"
+            : "当前环境未启用本机辅助扫描服务（这不代表终端离线）。请直接点击上方【直接连接蓝牙设备】，通过浏览器选择器选取设备。"
+        );
       }
       return evalRes;
     } finally {
@@ -1432,10 +1516,10 @@ export class BluetoothPageController {
       try {
         await this.spp.connectStandardSpp();
       } catch (err) {
-        if (err?.stage === "port_open") {
+        if (err?.stage === "port_open" && this.getRuntimeEnv().showWindowsCompatCom) {
           const hint = await this.refreshHostSppPorts({ returnSummary: true });
           if (hint) {
-            throw new Error(`蓝牙标准 SPP 打开失败（Windows 已将该设备绑定为虚拟串口）。请点击【兼容模式：系统蓝牙传出 COM 口】并直接选择：${hint}`);
+            throw new Error(`蓝牙标准 SPP 打开失败（可能因 Windows 已将该设备绑定为虚拟串口）。请点击【兼容模式：系统蓝牙传出 COM 口】并直接选择：${hint}`);
           }
         }
         throw err;
@@ -2893,8 +2977,13 @@ export class BluetoothPageController {
     setDisabled("btBleManifestInput", bleUpdating || this.confirmingAction || this.ble.phase === "awaiting_loader_gesture");
     setDisabled("btBleStartBtn", this.confirmingAction || !this.ble.canStartUpgrade());
 
+    const env = this.getRuntimeEnv();
     setDisabled("btSppConnectBtn", !this.spp.isSupported() || sppConn || sppHandshaking || bleSessionBusy);
-    setDisabled("btSppCompatBtn", !this.spp.isSupported() || sppConn || sppHandshaking || bleSessionBusy);
+    const compatBtn = this.byId("btSppCompatBtn");
+    if (compatBtn) {
+      compatBtn.hidden = !env.showWindowsCompatCom;
+    }
+    setDisabled("btSppCompatBtn", !env.showWindowsCompatCom || !this.spp.isSupported() || sppConn || sppHandshaking || bleSessionBusy);
     setDisabled("btSppCancelBtn", !sppHandshaking);
     setDisabled("btSppDisconnectBtn", !sppConn && !sppHandshaking);
 
