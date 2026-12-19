@@ -524,6 +524,8 @@ test("Employee 1 S3.2/S3.3/S3.4 regressions: exitLost/noiseExpiry, enterAckLost/
     let maintenanceConfirmed = false;
     let maintenanceLastActivityMs = 0;
     let effectiveMode = effectiveModeInit;
+    let visibilityReconfirmRequired = false;
+    let stageIdentityInvalidated = false;
     let pendingQuery = null;
     let baudSelfTestActive = false;
     const client = { connected: true };
@@ -533,6 +535,8 @@ test("Employee 1 S3.2/S3.3/S3.4 regressions: exitLost/noiseExpiry, enterAckLost/
     const Date = { now: () => now };
     const byId = () => ({});
     const setBadge = () => {};
+    const setControls = () => {};
+    const renderEnvStageBar = () => {};
     const setTimeout = fn => { timerFn = fn; return 1; };
     const clearTimeout = () => { timerFn = null; };
     const appendSystem = () => {};
@@ -563,14 +567,18 @@ test("Employee 1 S3.2/S3.3/S3.4 regressions: exitLost/noiseExpiry, enterAckLost/
       "scenario",
       "pendingMaintenanceTimer", "pendingMaintenance", "maintenanceResponseMatched",
       "maintenanceConfirmed", "maintenanceLastActivityMs", "effectiveMode",
+      "visibilityReconfirmRequired", "stageIdentityInvalidated",
       "pendingQuery", "baudSelfTestActive", "client", "MAINTENANCE_IDLE_MS",
-      "Date", "byId", "setBadge", "setTimeout", "clearTimeout", "appendSystem",
+      "Date", "byId", "setBadge", "setControls", "renderEnvStageBar",
+      "setTimeout", "clearTimeout", "appendSystem",
       "extractJsonResponse", "execLocalAt", "runLatestTimer", "advanceNow",
       body
     )(scenario, pendingMaintenanceTimer, pendingMaintenance, maintenanceResponseMatched,
       maintenanceConfirmed, maintenanceLastActivityMs, effectiveMode,
+      visibilityReconfirmRequired, stageIdentityInvalidated,
       pendingQuery, baudSelfTestActive, client, MAINTENANCE_IDLE_MS,
-      Date, byId, setBadge, setTimeout, clearTimeout, appendSystem,
+      Date, byId, setBadge, setControls, renderEnvStageBar,
+      setTimeout, clearTimeout, appendSystem,
       extractJsonResponse, execLocalAt, () => { if (timerFn) timerFn(); }, ms => { now += ms; });
   };
 
