@@ -344,8 +344,11 @@ export async function negotiateNtnSessionBaud(session, port, input, capability,
     await pause(40);
     await reopen(targetBaud);
     /* Two verified round-trips prove bidirectional link integrity and disarm MCU's 2.5s auto-revert. */
-    await session.status();
-    await session.status();
+    const s1 = await session.status();
+    const s2 = await session.status();
+    if (Number(s1?.error ?? -1) !== 0 || Number(s2?.error ?? -1) !== 0) {
+      throw new Error(`目标速率状态异常 (error=${s1?.error ?? "?"}/${s2?.error ?? "?"})`);
+    }
     log(`升级会话已临时提速至 ${targetBaud} bps`);
     return { session, boosted: true, originalBaud, activeBaud: targetBaud };
   } catch {

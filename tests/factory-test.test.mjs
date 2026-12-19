@@ -30,6 +30,11 @@ class MockSerialClient extends EventTarget {
     this.writes = [];
     this.silenceOk = true;
     this.responder = responder;
+    this.linkCounters = { rxBytes: 0, noiseBytes: 0, recoverableErrors: 0, framing: 0, parity: 0, breakErr: 0, overrun: 0 };
+  }
+
+  getLinkCounters() {
+    return { ...this.linkCounters };
   }
 
   async waitForSilence() {

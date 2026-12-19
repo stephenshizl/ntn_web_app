@@ -537,19 +537,44 @@ async function queryAt(command, onComplete, options = {}) {
 
 function execLocalAt(command, prefix, timeoutMs = 4000, options = {}) {
   return new Promise((resolve, reject) => {
+    const captureRaw = Boolean(baudSelfTestActive && typeof client?.addEventListener === "function");
+    const rawChunks = [];
+    const onRawRx = ev => {
+      if (ev?.detail instanceof Uint8Array && ev.detail.length > 0) {
+        rawChunks.push(ev.detail);
+      }
+    };
+    if (captureRaw) client.addEventListener("rx", onRawRx);
+    const cleanup = () => {
+      if (captureRaw) client.removeEventListener("rx", onRawRx);
+    };
     queryAt(
       command,
       (data, meta = {}) => {
+        cleanup();
+        let rawLines = meta.lines ?? [];
+        if (captureRaw && rawChunks.length > 0) {
+          let total = 0;
+          for (const c of rawChunks) total += c.length;
+          const merged = new Uint8Array(total);
+          let off = 0;
+          for (const c of rawChunks) { merged.set(c, off); off += c.length; }
+          rawLines = new TextDecoder("utf-8", { fatal: false }).decode(merged).split(/\r?\n/);
+        }
         resolve({
           ok: Boolean(meta.ok),
           data: data ?? null,
           errorCode: meta.errorCode ?? null,
           timeout: Boolean(meta.timeout),
-          lines: meta.lines ?? []
+          lines: meta.lines ?? [],
+          rawLines
         });
       },
       { prefix, timeoutMs, quiet: true, coordTxId: options.coordTxId ?? null }
-    ).catch(reject);
+    ).catch(err => {
+      cleanup();
+      reject(err);
+    });
   });
 }
 
@@ -1735,6 +1760,7 @@ function init() {
         throw new Error(`${targetBaud} bps 8 帧预检未通过，已阻止永久改速（未写入 Flash）：${errDetail}`);
       }
       verifyUidAgainstExpectedBt(pre.finalIdentity || base.baselineIdentity, expectedBtIdentity, baselineWiredUid);
+      ensureDiagSafeChannel();
       if (txCancel.cancelled) {
         throw new Error("自检已人工取消，已阻止永久改速（未写入 Flash）");
       }

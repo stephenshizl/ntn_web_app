@@ -150,12 +150,74 @@ function validNormalRestoreAck(data, expectedSid, expectedOrigEff) {
 /**
  * Execute Way-C RS232 baud-rate & link-data self-test across target baud rates.
  */
+const ALLOWED_AT_URCS = new Set(["RDY", "BOOT", "NORMAL POWER DOWN", "ENTER DEEPSLEEP", "EXIT DEEPSLEEP"]);
+
+/**
+ * Strictly inspect raw AT response lines during self-test/pre-check/factory checks.
+ * Rejects printable garbage (e.g. "XYZ"), stray prefixes/suffixes, duplicate OK/data,
+ * replacement chars, and control bytes.
+ */
+export function inspectStrictAtLines(lines, expectedCommand, expectedPrefix) {
+  if (!Array.isArray(lines)) {
+    return { clean: true, noiseBytes: 0, reason: "" };
+  }
+  const cmdUpper = String(expectedCommand ?? "").trim().toUpperCase();
+  const pfx = String(expectedPrefix ?? "").trim();
+  const pfxKey = pfx ? `${pfx}:` : "";
+  let prefixCount = 0;
+  let okCount = 0;
+  let noiseBytes = 0;
+  const reasons = [];
+
+  for (const raw of lines) {
+    const s = String(raw ?? "");
+    if (/[\uFFFD\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(s)) {
+      noiseBytes += Math.max(1, s.length);
+      reasons.push("含非法控制符或替换符");
+      continue;
+    }
+    const line = s.replace(/\r?\n$/, "").trim();
+    if (!line) continue;
+    if (cmdUpper && line.toUpperCase() === cmdUpper) continue;
+    if (ALLOWED_AT_URCS.has(line.toUpperCase())) continue;
+    if (line === "OK") {
+      okCount += 1;
+      if (okCount > 1) {
+        noiseBytes += line.length;
+        reasons.push("重复 OK 终止行");
+      }
+      continue;
+    }
+    if (pfxKey && line.startsWith(pfxKey)) {
+      prefixCount += 1;
+      if (prefixCount > 1) {
+        noiseBytes += line.length;
+        reasons.push(`重复 ${pfxKey} 应答行`);
+      }
+      continue;
+    }
+    noiseBytes += Math.max(1, line.length);
+    reasons.push(`意外帧外内容: ${line.slice(0, 24)}`);
+  }
+
+  return {
+    clean: noiseBytes === 0,
+    noiseBytes,
+    reason: reasons.length > 0 ? reasons[0] : ""
+  };
+}
+
+function isNonNegInt(v) {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0;
+}
+
 export async function runBaudSelfTestSweep({
   execAt,
   reopenBaud,
   disconnectPort = null,
   getLinkCounters = null,
   ensureSafeChannel = null,
+  allowLegacyAppOnly = false,
   runOrigEffective,
   baselineIdentity,
   baselineRs232 = null,
@@ -173,6 +235,16 @@ export async function runBaudSelfTestSweep({
       supported: false,
       allPassed: false,
       reason: "当前 MCU 固件不支持多波特率链路自检",
+      bands: []
+    };
+  }
+  if (!allowLegacyAppOnly && capability?.rx_error_counters !== true) {
+    return {
+      supported: true,
+      strictCountersSupported: false,
+      allPassed: false,
+      passedHighSpeed: [],
+      reason: "当前 MCU 固件缺少 rx_error_counters 错误统计能力，严格自检未验证",
       bands: []
     };
   }
@@ -272,11 +344,25 @@ export async function runBaudSelfTestSweep({
     let bandCancelled = Boolean(isCancelled());
     let bandError = "";
 
+    const checkStrictResponse = (res, cmd, pfx) => {
+      if (!res) return;
+      const reportedNoise = Number(res.unexpectedBytes ?? 0);
+      if (Number.isFinite(reportedNoise) && reportedNoise > 0) {
+        band.noiseBytes += reportedNoise;
+      }
+      const lineAudit = inspectStrictAtLines(res.rawLines ?? res.lines, cmd, pfx);
+      if (!lineAudit.clean) {
+        band.noiseBytes += lineAudit.noiseBytes;
+        throw new Error(`检测到帧外异常内容 (${lineAudit.reason})`);
+      }
+    };
+
     try {
       await checkSafe();
       if (band.baud === orig) {
         transactionInitiated = true;
-        const startRes = await execAt(`AT+MCUBAUDPROBE=START,${sid},${idleMs},${timing.totalMs}`, "+MCUBAUDPROBE", 3000);
+        const startCmd = `AT+MCUBAUDPROBE=START,${sid},${idleMs},${timing.totalMs}`;
+        const startRes = await execAt(startCmd, "+MCUBAUDPROBE", 3000);
         if (!startRes.ok || !validProbeAck(startRes.data, {
           expectedState: "ACTIVE",
           expectedSid: sid,
@@ -286,6 +372,7 @@ export async function runBaudSelfTestSweep({
         })) {
           throw new Error(startRes.errorCode === 6 ? "设备正忙，无法启动基线自检" : "基线自检启动应答无效或超时");
         }
+        checkStrictResponse(startRes, startCmd, "+MCUBAUDPROBE");
         enterAckVerified = true;
       } else {
         transactionInitiated = true;
@@ -364,10 +451,19 @@ export async function runBaudSelfTestSweep({
         const lenMatch = Number(d.len) === payload.length;
         const invValid = typeof d.inv === "string" && d.inv.length === payload.length * 2 && /^[0-9A-F]+$/i.test(d.inv);
         const crcMatch = d.ul_ok === true && String(d.rx_crc ?? "").toUpperCase() === expectedCrc;
-        const mcuRxErr = Number(d.rx_err ?? 0);
-        if (Number.isFinite(mcuRxErr) && mcuRxErr > 0) {
+        if (chk?.ok) {
+          checkStrictResponse(chk, `AT+MCULINKCHK=${sid},${seq},${expectedCrc},${payloadHex}`, "+MCULINKCHK");
+        }
+        if (!allowLegacyAppOnly) {
+          if (d.rx_diag_ok === false || !isNonNegInt(d.rx_err)) {
+            band.mcuRxErrors = Math.max(band.mcuRxErrors, 1);
+            throw new Error(`第 ${seq}/${timing.frames} 帧 MCU 错误计数缺失或非法 (rx_err=${String(d.rx_err)})`);
+          }
+        }
+        const mcuRxErr = isNonNegInt(d.rx_err) ? d.rx_err : 0;
+        if (mcuRxErr > 0) {
           band.mcuRxErrors = Math.max(band.mcuRxErrors, mcuRxErr);
-          throw new Error(`第 ${seq}/${timing.frames} 帧检测到 MCU 硬件接收错误 (rx_err=${mcuRxErr})`);
+          throw new Error(`第 ${seq}/${timing.frames} 帧检测到 MCU 硬件/DMA 接收错误 (rx_err=${mcuRxErr})`);
         }
         if (!crcMatch) {
           band.crcFail += 1;
@@ -505,19 +601,6 @@ export async function runBaudSelfTestSweep({
       }
     }
 
-    const countersAfterBand = typeof getLinkCounters === "function" ? getLinkCounters() : null;
-    if (countersAfterBand) {
-      const lineErrDelta = Math.max(0, Number(countersAfterBand.recoverableErrors ?? 0) - baseRecoverableErr);
-      const noiseDelta = Math.max(0, Number(countersAfterBand.noiseBytes ?? 0) - baseNoiseBytes);
-      band.lineErrors = lineErrDelta;
-      band.noiseBytes = noiseDelta;
-      if (!bandError && lineErrDelta > 0) {
-        bandError = `检测到串口线路错误 (${lineErrDelta} 次)`;
-      } else if (!bandError && noiseDelta > 0) {
-        bandError = `检测到帧外异常/乱码字节 (${noiseDelta} B)`;
-      }
-    }
-
     band.untriggeredFrames = Math.max(0, band.plannedFrames - band.sentFrames);
     if (band.sentFrames < band.plannedFrames && bandError) {
       band.stoppedEarly = true;
@@ -537,7 +620,16 @@ export async function runBaudSelfTestSweep({
           wrapped.isUnsafeChannel = true;
           throw wrapped;
         }
-        return execAt(cmd, prefix, ms);
+        const r = await execAt(cmd, prefix, ms);
+        if (r?.ok) {
+          const audit = inspectStrictAtLines(r.rawLines ?? r.lines, cmd, prefix);
+          if (!audit.clean) {
+            band.noiseBytes += audit.noiseBytes;
+            const why = `恢复核验检测到帧外异常 (${audit.reason})`;
+            bandError = bandError ? `${bandError}；${why}` : why;
+          }
+        }
+        return r;
       };
       try {
         const probeQ = await execSafeQuery("AT+MCUBAUDPROBE?", "+MCUBAUDPROBE", 2000);
@@ -548,12 +640,25 @@ export async function runBaudSelfTestSweep({
         const stateIdle = Boolean(probeQ.ok && probeQ.data?.state === "IDLE");
         const curMatch = Boolean(probeQ.ok && Number.isInteger(probeQ.data?.cur) && Number(probeQ.data.cur) === orig);
         const probeErrClean = Boolean(probeQ.ok && probeQ.data?.err === "NONE");
-        const mcuProbeRxErr = (probeQ.ok && Number.isFinite(Number(probeQ.data?.rx_err)) && Number.isFinite(Number(probeQ.data?.base_rx_err)))
-          ? Math.max(0, Number(probeQ.data.rx_err) - Number(probeQ.data.base_rx_err))
-          : 0;
-        if (mcuProbeRxErr > 0) {
-          band.mcuRxErrors = Math.max(band.mcuRxErrors, mcuProbeRxErr);
-          const whyErr = `MCU 硬件接收错误计数增加 (${mcuProbeRxErr})`;
+        let mcuDiagValid = true;
+        if (!allowLegacyAppOnly) {
+          const rxErr = probeQ.data?.rx_err;
+          const baseErr = probeQ.data?.base_rx_err;
+          if (!probeQ.ok || probeQ.data?.rx_diag_ok === false || !isNonNegInt(rxErr) || !isNonNegInt(baseErr) || rxErr < baseErr) {
+            mcuDiagValid = false;
+            band.mcuRxErrors = Math.max(band.mcuRxErrors, 1);
+            const whyDiag = `MCU 错误计数无效或倒退 (rx_err=${String(rxErr)}, base=${String(baseErr)})`;
+            bandError = bandError ? `${bandError}；${whyDiag}` : whyDiag;
+          } else if (rxErr > baseErr) {
+            const delta = rxErr - baseErr;
+            band.mcuRxErrors = Math.max(band.mcuRxErrors, delta);
+            const whyErr = `MCU 硬件/DMA 接收错误计数增加 (${delta})`;
+            bandError = bandError ? `${bandError}；${whyErr}` : whyErr;
+          }
+        } else if (probeQ.ok && isNonNegInt(probeQ.data?.rx_err) && isNonNegInt(probeQ.data?.base_rx_err) && probeQ.data.rx_err > probeQ.data.base_rx_err) {
+          const delta = probeQ.data.rx_err - probeQ.data.base_rx_err;
+          band.mcuRxErrors = Math.max(band.mcuRxErrors, delta);
+          const whyErr = `MCU 硬件/DMA 接收错误计数增加 (${delta})`;
           bandError = bandError ? `${bandError}；${whyErr}` : whyErr;
         }
         const baudRestored = Boolean(baudQ.ok && Number(baudQ.data?.effective_baud) === orig);
@@ -564,7 +669,7 @@ export async function runBaudSelfTestSweep({
           finalVerifiedIdentity = verQ.data;
         }
 
-        if (!verOk || !stateIdle || !curMatch || !probeErrClean || !baudRestored || !savedMatch || !persistMatch || !idOk) {
+        if (!verOk || !stateIdle || !curMatch || !probeErrClean || !mcuDiagValid || !baudRestored || !savedMatch || !persistMatch || !idOk) {
           const reasons = [];
           if (!idOk) reasons.push("设备身份缺失/不匹配/发生复位");
           if (!baudRestored || !curMatch) reasons.push(`当前速率未回落至 ${orig} bps`);
@@ -595,6 +700,23 @@ export async function runBaudSelfTestSweep({
           aborted = true;
           abortReason = msg;
         }
+      }
+    }
+
+    // Sample PC link counters AFTER the final 3 recovery/identity queries (fixes P0-02B).
+    const countersAfterBand = typeof getLinkCounters === "function" ? getLinkCounters() : null;
+    if (countersAfterBand) {
+      const lineErrDelta = Math.max(0, Number(countersAfterBand.recoverableErrors ?? 0) - baseRecoverableErr);
+      const noiseDelta = Math.max(0, Number(countersAfterBand.noiseBytes ?? 0) - baseNoiseBytes);
+      band.lineErrors = Math.max(band.lineErrors, lineErrDelta);
+      band.noiseBytes = Math.max(band.noiseBytes, noiseDelta);
+      if (lineErrDelta > 0) {
+        const whyLine = `检测到串口线路错误 (${lineErrDelta} 次)`;
+        if (!bandError) bandError = whyLine;
+      }
+      if (noiseDelta > 0) {
+        const whyNoise = `检测到帧外异常/乱码字节 (${noiseDelta} B)`;
+        if (!bandError) bandError = whyNoise;
       }
     }
 

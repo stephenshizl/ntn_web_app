@@ -337,6 +337,35 @@ test("negotiates supported session baud (256000/128000) and automatically falls 
   assert.equal(cap128.boosted, true);
   assert.equal(cap128.activeBaud, 128000);
   assert.deepEqual(cap128Env.reopens, [128000]);
+
+  // P1-01: STATUS returning error=5 (UPG_UART) at target baud must fall back instead of reporting boosted=true
+  const errReplies = [];
+  const errReopens = [];
+  let errBaud = 115200;
+  const errPort = {
+    get baudRate() { return errBaud; },
+    async write(bytes) {
+      if (bytes[0] === 65) return;
+      const frame = decodeNupgFrame(bytes);
+      const payload = new Uint8Array(16);
+      if (errBaud === 256000 && frame.type === 0x01) payload[3] = 5;
+      errReplies.push(...encodeNupgFrame({ ...frame, type: 0x80, payload }));
+    }
+  };
+  const errInput = {
+    byte: async () => errReplies.shift() ?? -1,
+    line: async (_t, match) => {
+      const line = "+MCUNTNUPG:READY,1";
+      if (match(line)) return line;
+      throw new Error("timeout");
+    }
+  };
+  const errOpen = await openNtnUpgradeSession(errPort, errInput, { pause: async () => {}, windowSize: 2 });
+  const errFb = await negotiateNtnSessionBaud(errOpen.session, errPort, errInput,
+    { wire: 4, max_baud: 256000, window: 2 }, { reopen: async b => { errBaud = b; errReopens.push(b); }, pause: async () => {} });
+  assert.equal(errFb.boosted, false);
+  assert.equal(errFb.activeBaud, 115200);
+  assert.deepEqual(errReopens, [256000, 115200]);
 });
 
 test("recovers from dropped pipelined request frame via confirmCommittedData without sequence deadlock", async () => {

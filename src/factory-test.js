@@ -1711,12 +1711,16 @@ export class FactoryTestEngine {
 
   async testRs232(item, guardSeq) {
     this.recordRoundEvidence("STEP", "[01] 开始 RS232 串口双向通信与硅片身份核验");
-    const linkBefore = typeof this.client?.getLinkCounters === "function" ? this.client.getLinkCounters() : null;
+    if (typeof this.client?.getLinkCounters !== "function") {
+      this.setSubcheck("rs232", "baud", "fail", "串口客户端缺少错误计数能力（严格诊断未验证）", guardSeq);
+      throw makeClassifiedError("串口客户端缺少 getLinkCounters() 错误计数能力，严格 RS232 产测未验证", RESULT_CATEGORY.STATION_NOT_READY);
+    }
+    const linkBefore = this.client.getLinkCounters();
     const ver1 = await this.runner.exec("AT+MCUVER?", { expectPrefix: "+MCUVER", timeoutMs: 1500 });
     const rs232 = await this.runner.exec("AT+MCURS232?", { expectPrefix: "+MCURS232", timeoutMs: 1500 });
     const snRes = await this.runner.exec("AT+MCUSN?", { expectPrefix: "+MCUSN", timeoutMs: 1500 });
     const ver2 = await this.runner.exec("AT+MCUVER?", { expectPrefix: "+MCUVER", timeoutMs: 1500 });
-    const linkAfter = typeof this.client?.getLinkCounters === "function" ? this.client.getLinkCounters() : null;
+    const linkAfter = this.client.getLinkCounters();
 
     if (guardSeq !== this.roundSeq) return;
     if (!ver1.ok || !ver1.json || !rs232.ok || !rs232.json || !snRes.ok || !snRes.json || !ver2.ok || !ver2.json) {
@@ -1724,19 +1728,47 @@ export class FactoryTestEngine {
       throw makeClassifiedError("RS232 连续 4 帧校验未通过，请检查线缆或串口接触", RESULT_CATEGORY.DUT_TEST_FAIL);
     }
 
-    const lineErrDelta = linkBefore && linkAfter
-      ? Math.max(0, Number(linkAfter.recoverableErrors ?? 0) - Number(linkBefore.recoverableErrors ?? 0))
-      : 0;
-    const noiseCounterDelta = linkBefore && linkAfter
-      ? Math.max(0, Number(linkAfter.noiseBytes ?? 0) - Number(linkBefore.noiseBytes ?? 0))
-      : 0;
-    const rawLineNoise = [ver1, rs232, snRes, ver2].some(r =>
-      Array.isArray(r.lines) && r.lines.some(l => /[\uFFFD\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(String(l)))
-    );
-    if (lineErrDelta > 0 || noiseCounterDelta > 0 || rawLineNoise) {
-      this.setSubcheck("rs232", "baud", "fail", `检测到线路异常 (err=${lineErrDelta}, noise=${noiseCounterDelta})`, guardSeq);
+    const lineErrDelta = Math.max(0, Number(linkAfter.recoverableErrors ?? 0) - Number(linkBefore.recoverableErrors ?? 0));
+    const noiseCounterDelta = Math.max(0, Number(linkAfter.noiseBytes ?? 0) - Number(linkBefore.noiseBytes ?? 0));
+    const ALLOWED_URCS = new Set(["RDY", "BOOT", "NORMAL POWER DOWN", "ENTER DEEPSLEEP", "EXIT DEEPSLEEP"]);
+    const checks = [
+      { cmd: "AT+MCUVER?", pfx: "+MCUVER:", lines: ver1.lines },
+      { cmd: "AT+MCURS232?", pfx: "+MCURS232:", lines: rs232.lines },
+      { cmd: "AT+MCUSN?", pfx: "+MCUSN:", lines: snRes.lines },
+      { cmd: "AT+MCUVER?", pfx: "+MCUVER:", lines: ver2.lines }
+    ];
+    let rawLineAnomaly = "";
+    for (const c of checks) {
+      if (!Array.isArray(c.lines)) continue;
+      let okCnt = 0;
+      let pfxCnt = 0;
+      for (const raw of c.lines) {
+        const s = String(raw ?? "");
+        if (/[\uFFFD\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(s)) {
+          rawLineAnomaly = "控制符或替换符";
+          break;
+        }
+        const t = s.trim();
+        if (!t || t.toUpperCase() === c.cmd || ALLOWED_URCS.has(t.toUpperCase())) continue;
+        if (t === "OK") {
+          okCnt += 1;
+          if (okCnt > 1) { rawLineAnomaly = "重复 OK"; break; }
+          continue;
+        }
+        if (t.startsWith(c.pfx)) {
+          pfxCnt += 1;
+          if (pfxCnt > 1) { rawLineAnomaly = `重复 ${c.pfx}`; break; }
+          continue;
+        }
+        rawLineAnomaly = `意外帧外内容:${t.slice(0, 20)}`;
+        break;
+      }
+      if (rawLineAnomaly) break;
+    }
+    if (lineErrDelta > 0 || noiseCounterDelta > 0 || rawLineAnomaly) {
+      this.setSubcheck("rs232", "baud", "fail", `检测到线路异常 (err=${lineErrDelta}, noise=${noiseCounterDelta}${rawLineAnomaly ? `, ${rawLineAnomaly}` : ""})`, guardSeq);
       throw makeClassifiedError(
-        `RS232 检测到帧错误或帧外乱码字节 (lineErr=${lineErrDelta}, noiseBytes=${noiseCounterDelta}, rawNoise=${rawLineNoise})`,
+        `RS232 检测到帧错误或帧外异常内容 (lineErr=${lineErrDelta}, noiseBytes=${noiseCounterDelta}, raw=${rawLineAnomaly || "none"})`,
         RESULT_CATEGORY.DUT_TEST_FAIL
       );
     }

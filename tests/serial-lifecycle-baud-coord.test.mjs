@@ -910,7 +910,7 @@ test("Step1 high-speed bauds: BT writeRs232Baud supports 128000/256000 after 8-f
     setTimeout(() => {
       if (!port.isOpen) return;
       if (txt === "AT+MCUCAP?") {
-        port.injectRx(new TextEncoder().encode('\r\n+MCUCAP:{"baud_probe":1}\r\nOK\r\n'));
+        port.injectRx(new TextEncoder().encode('\r\n+MCUCAP:{"baud_probe":1,"rx_error_counters":true}\r\nOK\r\n'));
       } else if (txt === "AT+MCUMODE?") {
         port.injectRx(new TextEncoder().encode('\r\n+MCUMODE:{"saved":0,"effective":0,"persisted":true}\r\nOK\r\n'));
       } else if (txt === "AT+MCUVER?") {
@@ -927,12 +927,12 @@ test("Step1 high-speed bauds: BT writeRs232Baud supports 128000/256000 after 8-f
         const [sid, seqStr, , hex] = txt.slice("AT+MCULINKCHK=".length).split(",");
         const decoded = new Uint8Array(hex.length / 2);
         for (let i = 0; i < decoded.length; i += 1) decoded[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-        port.injectRx(new TextEncoder().encode(`\r\n+MCULINKCHK:{"sid":"${sid}","seq":${seqStr},"len":${decoded.length},"ul_ok":true,"rx_crc":"${crc32IsoHdlc(decoded)}","inv":"${invertHex(decoded)}"}\r\nOK\r\n`));
+        port.injectRx(new TextEncoder().encode(`\r\n+MCULINKCHK:{"sid":"${sid}","seq":${seqStr},"len":${decoded.length},"ul_ok":true,"rx_crc":"${crc32IsoHdlc(decoded)}","rx_err":0,"rx_diag_ok":true,"inv":"${invertHex(decoded)}"}\r\nOK\r\n`));
       } else if (txt.startsWith("AT+MCUBAUDPROBE=RESTORE,")) {
         probeState = "IDLE";
         port.injectRx(new TextEncoder().encode(`\r\n+MCUBAUDPROBE:{"ver":1,"state":"IDLE","sid":"${activeSid}","baud":${savedBaud}}\r\nOK\r\n`));
       } else if (txt === "AT+MCUBAUDPROBE?") {
-        port.injectRx(new TextEncoder().encode(`\r\n+MCUBAUDPROBE:{"ver":1,"state":"${probeState}","orig_eff":${savedBaud},"orig_saved":${savedBaud},"cur":${app.client.baudRate},"err":"NONE"}\r\nOK\r\n`));
+        port.injectRx(new TextEncoder().encode(`\r\n+MCUBAUDPROBE:{"ver":1,"state":"${probeState}","orig_eff":${savedBaud},"orig_saved":${savedBaud},"cur":${app.client.baudRate},"rx_err":0,"base_rx_err":0,"rx_diag_ok":true,"err":"NONE"}\r\nOK\r\n`));
       }
     }, 0);
   };

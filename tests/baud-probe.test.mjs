@@ -58,7 +58,7 @@ test("Way-C sweeps all 7 bauds starting & returning to runOrigEffective with ind
     runOrigEffective: 19200,
     baselineIdentity: { uid: "00112233445566778899AABB", boot_id: "BOOT-1", fw: "1.0.25" },
     baselineRs232: { effective_baud: 19200, saved_baud: 19200, persisted: true },
-    capability: { baud_probe: 1 },
+    capability: { baud_probe: 1, rx_error_counters: true },
     delay: async () => {},
     sidGenerator: idx => `AA00000${idx + 1}`,
     reopenBaud: async b => { reopens.push(b); },
@@ -82,7 +82,7 @@ test("Way-C sweeps all 7 bauds starting & returning to runOrigEffective with ind
         for (let i = 0; i < bytes.length; i += 1) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
         return {
           ok: true,
-          data: { sid, seq: Number(seqStr), len: bytes.length, ul_ok: true, rx_crc: crc32IsoHdlc(bytes), inv: invertHex(bytes) }
+          data: { sid, seq: Number(seqStr), len: bytes.length, ul_ok: true, rx_crc: crc32IsoHdlc(bytes), rx_err: 0, rx_diag_ok: true, inv: invertHex(bytes) }
         };
       }
       if (cmd.startsWith("AT+MCUBAUDPROBE=RESTORE,")) {
@@ -92,7 +92,7 @@ test("Way-C sweeps all 7 bauds starting & returning to runOrigEffective with ind
         return { ok: true, data: { ver: 1, state: "IDLE", sid, baud: 19200 } };
       }
       if (cmd === "AT+MCUBAUDPROBE?") {
-        return { ok: true, data: { ver: 1, state: probeState, orig_eff: 19200, orig_saved: 19200, cur: deviceBaud, err: "NONE" } };
+        return { ok: true, data: { ver: 1, state: probeState, orig_eff: 19200, orig_saved: 19200, cur: deviceBaud, rx_err: 0, base_rx_err: 0, rx_diag_ok: true, err: "NONE" } };
       }
       if (cmd === "AT+MCURS232?") {
         return { ok: true, data: { effective_baud: deviceBaud, saved_baud: 19200, persisted: true } };
@@ -136,7 +136,7 @@ test("Way-C baseline failure aborts remaining 6 bands as untested; legacy MCU do
     runOrigEffective: 19200,
     baselineIdentity: { uid: "00112233445566778899AABB", boot_id: "B1", fw: "1.0.25" },
     baselineRs232: { effective_baud: 19200, saved_baud: 19200, persisted: true },
-    capability: { baud_probe: 1 },
+    capability: { baud_probe: 1, rx_error_counters: true },
     delay: async () => {},
     reopenBaud: async () => {},
     execAt: async cmd => {
@@ -215,7 +215,7 @@ test("app.js Panel 04 pre-save guard blocks unverified 256000 when pre-check fai
           } else if (capMode === "empty") {
             this.emit("rx", new TextEncoder().encode("\r\n+MCUCAP:{}\r\nOK\r\n"));
           } else {
-            this.emit("rx", new TextEncoder().encode('\r\n+MCUCAP:{"baud_probe":1}\r\nOK\r\n'));
+            this.emit("rx", new TextEncoder().encode('\r\n+MCUCAP:{"baud_probe":1,"rx_error_counters":true}\r\nOK\r\n'));
           }
         } else if (cmd === "AT+MCUMODE?") {
           this.emit("rx", new TextEncoder().encode(`\r\n+MCUMODE:{"effective":${modeVal},"saved":${modeVal}}\r\nOK\r\n`));
@@ -249,14 +249,14 @@ test("app.js Panel 04 pre-save guard blocks unverified 256000 when pre-check fai
           if (linkFail256 || (failOnFrame > 0 && Number(seq) === failOnFrame)) {
             this.emit("rx", new TextEncoder().encode(`\r\n+MCULINKCHK:{"sid":"${sid}","seq":${seq},"ul_ok":false}\r\nOK\r\n`));
           } else {
-            this.emit("rx", new TextEncoder().encode(`\r\n+MCULINKCHK:{"sid":"${sid}","seq":${seq},"len":${bytesDec.length},"ul_ok":true,"rx_crc":"${crc32IsoHdlc(bytesDec)}","inv":"${invertHex(bytesDec)}"}\r\nOK\r\n`));
+            this.emit("rx", new TextEncoder().encode(`\r\n+MCULINKCHK:{"sid":"${sid}","seq":${seq},"len":${bytesDec.length},"ul_ok":true,"rx_crc":"${crc32IsoHdlc(bytesDec)}","rx_err":0,"rx_diag_ok":true,"inv":"${invertHex(bytesDec)}"}\r\nOK\r\n`));
           }
         } else if (cmd.startsWith("AT+MCUBAUDPROBE=RESTORE,")) {
           const sid = cmd.split(",")[1];
           probeState = "IDLE";
           this.emit("rx", new TextEncoder().encode(`\r\n+MCUBAUDPROBE:{"ver":1,"state":"IDLE","sid":"${sid}","baud":${savedBaud}}\r\nOK\r\n`));
         } else if (cmd === "AT+MCUBAUDPROBE?") {
-          this.emit("rx", new TextEncoder().encode(`\r\n+MCUBAUDPROBE:{"ver":1,"state":"${probeState}","orig_eff":${savedBaud},"orig_saved":${savedBaud},"cur":${this.baudRate},"err":"NONE"}\r\nOK\r\n`));
+          this.emit("rx", new TextEncoder().encode(`\r\n+MCUBAUDPROBE:{"ver":1,"state":"${probeState}","orig_eff":${savedBaud},"orig_saved":${savedBaud},"cur":${this.baudRate},"rx_err":0,"base_rx_err":0,"rx_diag_ok":true,"err":"NONE"}\r\nOK\r\n`));
         }
       }, 0);
     }
@@ -438,7 +438,7 @@ test("P0-04/P0-05/P1 regressions: missingIdentity, wrongAck, wrongLen, restoreLo
       runOrigEffective: 19200,
       baselineIdentity: baseId,
       baselineRs232: { effective_baud: 19200, saved_baud: 19200, persisted: true },
-      capability: { baud_probe: 1 },
+      capability: { baud_probe: 1, rx_error_counters: true },
       targetBauds: wrongAck || restoreLost ? [19200] : [19200, 115200],
       frameCountForBaud: () => 2,
       idleMs: 10,
@@ -465,19 +465,19 @@ test("P0-04/P0-05/P1 regressions: missingIdentity, wrongAck, wrongLen, restoreLo
           const bytes = new Uint8Array(hex.length / 2);
           for (let i = 0; i < bytes.length; i += 1) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
           if (badFrame && currentTarget === 115200 && Number(seqStr) === 2) {
-            return { ok: true, data: { sid, seq: 2, len: bytes.length, ul_ok: false } };
+            return { ok: true, data: { sid, seq: 2, len: bytes.length, ul_ok: false, rx_err: 0, rx_diag_ok: true } };
           }
           if (wrongLen) {
-            return { ok: true, data: { sid, seq: Number(seqStr), len: 0, ul_ok: true, rx_crc: crc32IsoHdlc(bytes), inv: invertHex(bytes) } };
+            return { ok: true, data: { sid, seq: Number(seqStr), len: 0, ul_ok: true, rx_crc: crc32IsoHdlc(bytes), rx_err: 0, rx_diag_ok: true, inv: invertHex(bytes) } };
           }
-          return { ok: true, data: { sid, seq: Number(seqStr), len: bytes.length, ul_ok: true, rx_crc: crc32IsoHdlc(bytes), inv: invertHex(bytes) } };
+          return { ok: true, data: { sid, seq: Number(seqStr), len: bytes.length, ul_ok: true, rx_crc: crc32IsoHdlc(bytes), rx_err: 0, rx_diag_ok: true, inv: invertHex(bytes) } };
         }
         if (cmd.startsWith("AT+MCUBAUDPROBE=RESTORE,")) {
           const sid = cmd.split(",")[1];
           if (restoreLost || (badFrame && currentTarget === 115200)) return { ok: false, timeout: true, data: null };
           return { ok: true, data: { ver: 1, state: "IDLE", sid, baud: 19200 } };
         }
-        if (cmd === "AT+MCUBAUDPROBE?") return { ok: true, data: { ver: 1, state: "IDLE", orig_eff: 19200, orig_saved: 19200, cur: 19200, err: probeErr } };
+        if (cmd === "AT+MCUBAUDPROBE?") return { ok: true, data: { ver: 1, state: "IDLE", orig_eff: 19200, orig_saved: 19200, cur: 19200, rx_err: 0, base_rx_err: 0, rx_diag_ok: true, err: probeErr } };
         if (cmd === "AT+MCURS232?") return { ok: true, data: { effective_baud: 19200, saved_baud: savedChanged ? 115200 : 19200, persisted: true } };
         if (cmd === "AT+MCUVER?") return { ok: true, data: baseId };
         return { ok: false, data: null };
@@ -615,7 +615,7 @@ test("Employee 1 S3.2/S3.3/S3.4 regressions: exitLost/noiseExpiry, enterAckLost/
           if (fault === "onebit" && Number(q) === 1) {
             inv = (Number.parseInt(inv[0], 16) ^ 1).toString(16).toUpperCase() + inv.slice(1);
           }
-          return { ok: fault !== "linkError", errorCode: fault === "linkError" ? 6 : null, data: { sid: s, seq: Number(q), ul_ok: true, len: 128, rx_crc: crc, inv } };
+          return { ok: fault !== "linkError", errorCode: fault === "linkError" ? 6 : null, data: { sid: s, seq: Number(q), ul_ok: true, len: 128, rx_crc: crc, rx_err: 0, rx_diag_ok: true, inv } };
         }
         trace.push(c.split("=")[1]?.split(",")[0] ?? c);
         if (fault === "expireBetweenReads" && c === "AT+MCUBAUDPROBE?") safe = false;
@@ -623,7 +623,7 @@ test("Employee 1 S3.2/S3.3/S3.4 regressions: exitLost/noiseExpiry, enterAckLost/
         if (c === "AT+MCUVER?") return { ok: true, data: id };
         if (c === "AT+MCURS232?") return { ok: true, data: { saved_baud: 115200, effective_baud: current, persisted: true } };
         if (c === "AT+MCUBAUDPROBE?") {
-          return { ok: true, data: { ver: fault === "wrongProbeQuery" ? 2 : 1, state: "IDLE", sid: "00000000", cur: fault === "wrongProbeQuery" ? 9600 : current, err: "NONE" } };
+          return { ok: true, data: { ver: fault === "wrongProbeQuery" ? 2 : 1, state: "IDLE", sid: "00000000", cur: fault === "wrongProbeQuery" ? 9600 : current, rx_err: 0, base_rx_err: 0, rx_diag_ok: true, err: "NONE" } };
         }
         const [op, s, t] = c.split("=")[1].split(",");
         sid = s;
@@ -640,7 +640,7 @@ test("Employee 1 S3.2/S3.3/S3.4 regressions: exitLost/noiseExpiry, enterAckLost/
       baselineIdentity: id,
       baselineRs232: baseRs232,
       runOrigEffective: 115200,
-      capability: { baud_probe: 1 },
+      capability: { baud_probe: 1, rx_error_counters: true },
       delay: async ms => trace.push(`delay:${ms}`),
       idleMs: 2500,
       sidGenerator: i => `1234500${i}`,
@@ -942,7 +942,7 @@ test("SerialClient writeTimeoutMs aborts stalled writer, releases lock, and allo
 test("self-test fails on out-of-frame noise bytes, recoverable line errors, and MCU rx_err delta", async () => {
   const baseVer = { uid: "35473931FF125045FFFF6014", boot_id: 1, fw: "V3.0.0" };
   const baseRs232 = { effective_baud: 115200, saved_baud: 115200, persisted: true };
-  const cap = { baud_probe: 1, link_chk: 1 };
+  const cap = { baud_probe: 1, link_chk: 1, rx_error_counters: true };
 
   const makeMockExec = ({ mcuRxErr = 0, injectHook = null } = {}) => {
     let activeSid = "";
@@ -1026,4 +1026,124 @@ test("self-test fails on out-of-frame noise bytes, recoverable line errors, and 
   assert.equal(mcuErrRes.allPassed, false);
   assert.equal(mcuErrRes.bands[0].status, "fail");
   assert.equal(mcuErrRes.bands[0].mcuRxErrors, 1);
+});
+
+test("P0-02A/B/C regressions: printable garbage, final recovery noise, missing capability, negative/regressed rx_err", async () => {
+  const baseVer = { uid: "35473931FF125045FFFF6014", boot_id: 1, fw: "V3.0.0" };
+  const baseRs232 = { effective_baud: 256000, saved_baud: 256000, persisted: true };
+
+  // P0-02C: missing rx_error_counters capability must NOT pass strict sweep
+  const noCapRes = await runBaudSelfTestSweep({
+    execAt: async () => ({ ok: true, data: {} }),
+    reopenBaud: async () => {},
+    runOrigEffective: 256000,
+    baselineIdentity: baseVer,
+    baselineRs232: baseRs232,
+    capability: { baud_probe: 1, link_chk: 1 },
+    targetBauds: [256000],
+    frameCountForBaud: () => 2,
+    delay: async () => {}
+  });
+  assert.equal(noCapRes.allPassed, false);
+  assert.equal(noCapRes.passedHighSpeed.length, 0);
+
+  const makeExec = ({ extraLine = "", finalNoiseFn = null, rxErrVal = 0, baseErrVal = 0 } = {}) => {
+    let activeSid = "";
+    let state = "IDLE";
+    return async cmd => {
+      if (cmd.startsWith("AT+MCUBAUDPROBE=START,")) {
+        activeSid = cmd.split(",")[1];
+        state = "ACTIVE";
+        return { ok: true, data: { ver: 1, state: "ACTIVE", sid: activeSid, orig_eff: 256000, orig_saved: 256000, target: 256000 } };
+      }
+      if (cmd.startsWith("AT+MCULINKCHK=")) {
+        const parts = cmd.slice("AT+MCULINKCHK=".length).split(",");
+        const seq = Number(parts[1]);
+        const crc = parts[2];
+        const payload = buildLinkCheckPayload(seq, 128);
+        const lines = extraLine ? [extraLine, `+MCULINKCHK:{"sid":"${activeSid}","seq":${seq}}`, "OK"] : [];
+        return { ok: true, lines, data: { sid: activeSid, seq, len: 128, ul_ok: true, rx_crc: crc, rx_err: rxErrVal, rx_diag_ok: true, inv: invertHex(payload) } };
+      }
+      if (cmd.startsWith("AT+MCUBAUDPROBE=RESTORE,")) {
+        state = "IDLE";
+        return { ok: true, data: { ver: 1, state: "IDLE", sid: activeSid, baud: 256000 } };
+      }
+      if (cmd === "AT+MCUBAUDPROBE?") {
+        return { ok: true, data: { ver: 1, state, sid: activeSid, cur: 256000, err: "NONE", base_rx_err: baseErrVal, rx_err: rxErrVal, rx_diag_ok: true } };
+      }
+      if (cmd === "AT+MCURS232?") return { ok: true, data: { ...baseRs232 } };
+      if (cmd === "AT+MCUVER?") {
+        if (finalNoiseFn) finalNoiseFn();
+        return { ok: true, data: { ...baseVer } };
+      }
+      return { ok: false };
+    };
+  };
+
+  // P0-02A: printable ASCII garbage ("XYZ") must FAIL
+  const printableRes = await runBaudSelfTestSweep({
+    execAt: makeExec({ extraLine: "XYZ" }),
+    reopenBaud: async () => {},
+    getLinkCounters: () => ({ recoverableErrors: 0, noiseBytes: 0 }),
+    runOrigEffective: 256000,
+    baselineIdentity: baseVer,
+    baselineRs232: baseRs232,
+    capability: { baud_probe: 1, link_chk: 1, rx_error_counters: true },
+    targetBauds: [256000],
+    frameCountForBaud: () => 2,
+    delay: async () => {}
+  });
+  assert.equal(printableRes.allPassed, false);
+  assert.equal(printableRes.bands[0].status, "fail");
+  assert.ok(printableRes.bands[0].noiseBytes >= 3);
+
+  // P0-02B: noise injected during final AT+MCUVER? must FAIL
+  const finalCtr = { recoverableErrors: 0, noiseBytes: 0 };
+  const finalRes = await runBaudSelfTestSweep({
+    execAt: makeExec({ finalNoiseFn: () => { finalCtr.noiseBytes += 3; } }),
+    reopenBaud: async () => {},
+    getLinkCounters: () => ({ ...finalCtr }),
+    runOrigEffective: 256000,
+    baselineIdentity: baseVer,
+    baselineRs232: baseRs232,
+    capability: { baud_probe: 1, link_chk: 1, rx_error_counters: true },
+    targetBauds: [256000],
+    frameCountForBaud: () => 2,
+    delay: async () => {}
+  });
+  assert.equal(finalRes.allPassed, false);
+  assert.equal(finalRes.bands[0].status, "fail");
+  assert.equal(finalRes.bands[0].noiseBytes, 3);
+
+  // P0-02C: negative rx_err must FAIL
+  const negRes = await runBaudSelfTestSweep({
+    execAt: makeExec({ rxErrVal: -1 }),
+    reopenBaud: async () => {},
+    getLinkCounters: () => ({ recoverableErrors: 0, noiseBytes: 0 }),
+    runOrigEffective: 256000,
+    baselineIdentity: baseVer,
+    baselineRs232: baseRs232,
+    capability: { baud_probe: 1, link_chk: 1, rx_error_counters: true },
+    targetBauds: [256000],
+    frameCountForBaud: () => 2,
+    delay: async () => {}
+  });
+  assert.equal(negRes.allPassed, false);
+  assert.equal(negRes.bands[0].status, "fail");
+
+  // P0-02C: regressed rx_err < base_rx_err must FAIL
+  const regRes = await runBaudSelfTestSweep({
+    execAt: makeExec({ rxErrVal: 0, baseErrVal: 5 }),
+    reopenBaud: async () => {},
+    getLinkCounters: () => ({ recoverableErrors: 0, noiseBytes: 0 }),
+    runOrigEffective: 256000,
+    baselineIdentity: baseVer,
+    baselineRs232: baseRs232,
+    capability: { baud_probe: 1, link_chk: 1, rx_error_counters: true },
+    targetBauds: [256000],
+    frameCountForBaud: () => 2,
+    delay: async () => {}
+  });
+  assert.equal(regRes.allPassed, false);
+  assert.equal(regRes.bands[0].status, "fail");
 });
