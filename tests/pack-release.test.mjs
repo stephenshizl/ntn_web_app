@@ -15,13 +15,20 @@ import { provisionStationAuth } from "../scripts/provision-station-auth.mjs";
 function localHttpFetch(url, options = {}) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
+    const bodyBuf = options.body !== undefined
+      ? (Buffer.isBuffer(options.body) ? options.body : Buffer.from(String(options.body), "utf8"))
+      : null;
+    const headers = { ...(options.headers || {}) };
+    if (bodyBuf !== null && !Object.keys(headers).some(k => k.toLowerCase() === "content-length")) {
+      headers["Content-Length"] = String(bodyBuf.byteLength);
+    }
     const req = http.request(
       {
         hostname: parsed.hostname,
         port: parsed.port,
         path: `${parsed.pathname}${parsed.search}`,
         method: options.method || "GET",
-        headers: options.headers || {}
+        headers
       },
       res => {
         const chunks = [];
@@ -43,7 +50,7 @@ function localHttpFetch(url, options = {}) {
       }
     );
     req.on("error", reject);
-    if (options.body) req.write(options.body);
+    if (bodyBuf !== null) req.write(bodyBuf);
     req.end();
   });
 }
