@@ -656,11 +656,23 @@ export async function runBaudSelfTestSweep({
             band.mcuRxErrors = Math.max(band.mcuRxErrors, 1);
             const whyDiag = `MCU 错误计数缺失、无效或倒退 (rx_diag_ok=${String(probeQ.data?.rx_diag_ok)}, rx_err=${String(rxErr)}, base=${String(baseErr)})`;
             bandError = bandError ? `${bandError}；${whyDiag}` : whyDiag;
-          } else if (rxErr > baseErr || (hasDmaFields && (dmaOvf > 0 || dmaErr > 0))) {
-            const delta = Math.max(rxErr - baseErr, hasDmaFields ? (dmaOvf + dmaErr) : 0);
-            band.mcuRxErrors = Math.max(band.mcuRxErrors, delta);
-            const whyErr = `MCU 硬件/DMA 接收错误计数增加 (${delta})`;
-            bandError = bandError ? `${bandError}；${whyErr}` : whyErr;
+          } else {
+            /* dma_ovf, dma_err and rx_epoch are cumulative lifetime counters on MCU.
+             * Preserve them for diagnostics and judge this transaction strictly by delta. */
+            band.mcuHistDiag = {
+              rx_ore: isNonNegInt(probeQ.data?.rx_ore) ? probeQ.data.rx_ore : null,
+              dma_ovf: hasDmaFields ? dmaOvf : null,
+              dma_err: hasDmaFields ? dmaErr : null,
+              rx_epoch: hasEpoch ? rxEpoch : null,
+              rx_err: rxErr,
+              base_rx_err: baseErr
+            };
+            const delta = rxErr - baseErr;
+            if (delta > 0) {
+              band.mcuRxErrors = Math.max(band.mcuRxErrors, delta);
+              const whyErr = `MCU 硬件/DMA 接收错误计数增加 (${delta})`;
+              bandError = bandError ? `${bandError}；${whyErr}` : whyErr;
+            }
           }
         } else if (probeQ.ok && isNonNegInt(probeQ.data?.rx_err) && isNonNegInt(probeQ.data?.base_rx_err) && probeQ.data.rx_err > probeQ.data.base_rx_err) {
           const delta = probeQ.data.rx_err - probeQ.data.base_rx_err;

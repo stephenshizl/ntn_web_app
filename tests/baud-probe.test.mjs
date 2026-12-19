@@ -939,6 +939,80 @@ test("SerialClient writeTimeoutMs aborts stalled writer, releases lock, and allo
   await client.disconnect();
 });
 
+test("P0-03 历史累计 dma_ovf/rx_ore/rx_err 不得误判为本轮新增，仅按本轮增量失败", async () => {
+  const baseVer = { uid: "35473931FF125045FFFF6014", boot_id: 2, fw: "V3.0.0" };
+  const baseRs232 = { effective_baud: 256000, saved_baud: 256000, persisted: true };
+  const cap = { baud_probe: 1, link_chk: 1, rx_error_counters: true };
+
+  const runCase = async ({ rxOre = 0, dmaOvf = 0, dmaErr = 0, rxEpoch = 0, baseRxErr = 0, rxErr = 0, linkChkRxErr = 0, rxDiagOk = true }) => {
+    let activeSid = "";
+    let state = "IDLE";
+    const execAt = async cmd => {
+      if (cmd.startsWith("AT+MCUBAUDPROBE=START,")) {
+        activeSid = cmd.split(",")[1];
+        state = "ACTIVE";
+        return { ok: true, data: { ver: 1, state: "ACTIVE", sid: activeSid, orig_eff: 256000, orig_saved: 256000, target: 256000 } };
+      }
+      if (cmd.startsWith("AT+MCULINKCHK=")) {
+        const parts = cmd.slice("AT+MCULINKCHK=".length).split(",");
+        const seq = Number(parts[1]);
+        const crc = parts[2];
+        const payload = buildLinkCheckPayload(seq, 128);
+        return { ok: true, data: { sid: activeSid, seq, len: 128, ul_ok: true, rx_crc: crc, rx_err: linkChkRxErr, dma_ovf: dmaOvf, rx_diag_ok: rxDiagOk, inv: invertHex(payload) } };
+      }
+      if (cmd.startsWith("AT+MCUBAUDPROBE=RESTORE,")) {
+        state = "IDLE";
+        return { ok: true, data: { ver: 1, state: "IDLE", sid: activeSid, baud: 256000 } };
+      }
+      if (cmd === "AT+MCUBAUDPROBE?") {
+        return { ok: true, data: { ver: 1, state, sid: activeSid, cur: 256000, err: "NONE", rx_fe: 0, rx_pe: 0, rx_ore: rxOre, dma_ovf: dmaOvf, dma_err: dmaErr, rx_epoch: rxEpoch, base_rx_err: baseRxErr, rx_err: rxErr, rx_diag_ok: rxDiagOk } };
+      }
+      if (cmd === "AT+MCURS232?") return { ok: true, data: { ...baseRs232 } };
+      if (cmd === "AT+MCUVER?") return { ok: true, data: { ...baseVer } };
+      return { ok: false };
+    };
+    return await runBaudSelfTestSweep({
+      execAt,
+      reopenBaud: async () => {},
+      getLinkCounters: () => ({ recoverableErrors: 0, noiseBytes: 0 }),
+      runOrigEffective: 256000,
+      baselineIdentity: baseVer,
+      baselineRs232: baseRs232,
+      capability: cap,
+      targetBauds: [256000],
+      frameCountForBaud: () => 2,
+      delay: async () => {}
+    });
+  };
+
+  // Row 1: All zeros -> PASS
+  const r0 = await runCase({});
+  assert.equal(r0.allPassed, true);
+  assert.equal(r0.bands[0].mcuRxErrors, 0);
+
+  // Row 2: Historical dma_ovf=61, rx_ore=1, rx_err=62, base_rx_err=62 (delta=0) -> PASS, history preserved
+  const rHist = await runCase({ rxOre: 1, dmaOvf: 61, rxEpoch: 61, baseRxErr: 62, rxErr: 62, linkChkRxErr: 0 });
+  assert.equal(rHist.allPassed, true);
+  assert.equal(rHist.bands[0].status, "pass");
+  assert.equal(rHist.bands[0].mcuRxErrors, 0);
+  assert.equal(rHist.bands[0].mcuHistDiag.dma_ovf, 61);
+  assert.equal(rHist.bands[0].mcuHistDiag.rx_ore, 1);
+
+  // Row 3: Historical base=62, one new overflow rx_err=63 -> FAIL with delta=1 (NOT 62!)
+  const rNew = await runCase({ rxOre: 1, dmaOvf: 62, rxEpoch: 62, baseRxErr: 62, rxErr: 63, linkChkRxErr: 1 });
+  assert.equal(rNew.allPassed, false);
+  assert.equal(rNew.bands[0].status, "fail");
+  assert.equal(rNew.bands[0].mcuRxErrors, 1);
+
+  // Missing rx_diag_ok -> FAIL
+  const rMissing = await runCase({ rxOre: 1, dmaOvf: 61, rxEpoch: 61, baseRxErr: 62, rxErr: 62, rxDiagOk: null });
+  assert.equal(rMissing.allPassed, false);
+
+  // Regressed rx_err < base_rx_err -> FAIL
+  const rRegress = await runCase({ rxOre: 1, dmaOvf: 61, rxEpoch: 61, baseRxErr: 62, rxErr: 61 });
+  assert.equal(rRegress.allPassed, false);
+});
+
 test("self-test fails on out-of-frame noise bytes, recoverable line errors, and MCU rx_err delta", async () => {
   const baseVer = { uid: "35473931FF125045FFFF6014", boot_id: 1, fw: "V3.0.0" };
   const baseRs232 = { effective_baud: 115200, saved_baud: 115200, persisted: true };
