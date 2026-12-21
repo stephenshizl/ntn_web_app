@@ -43,6 +43,7 @@ import {
   BLE_RCSP_SERVICE,
   BleSerialWriteQueue,
   BtBleOtaController,
+  HostWinRtBleDevice,
   buildBleRequestFilters,
   buildBleRequestFiltersForCandidate,
   deriveAc6323aLoaderBleMac,
@@ -2890,6 +2891,138 @@ test("[D6] BluetoothPageController A1 real MCU stats, A2 abnormal ACK, A3 switch
 
   await spp.drainAndDisconnect("done");
 });
+
+test("[PC BLE 免弹窗自动直连] 本机 WinRT BLE 桥接按串口 MAC/唯一扫描设备自动直连、多设备防串板与 9cb8d3d 内置目录识别", async () => {
+  // 1. Builtin catalog recognizes ac6323a_9cb8d3d_update.ufw without needing an extra .json manifest
+  const v2Meta = resolveFirmwareReleaseMetadata("b7bc3c960c09d3fe0ed0c32ad657996e9474467dc11316262accb6f785c798c9");
+  assert.equal(v2Meta.approved, true);
+  assert.equal(v2Meta.metadataBound, true);
+  assert.equal(v2Meta.expectedVersion, "1.3.0.3");
+  assert.equal(v2Meta.expectedVersionCode, 0x1303);
+
+  // 2. Classic-only candidate (hasBleAdv=false, no advertisedName) falls back to broad BLE filters instead of strict name
+  const broadFallback = buildBleRequestFiltersForCandidate({
+    name: "NTN-Terminal-862130042600001",
+    advertisedName: "",
+    hasBleAdv: false
+  });
+  assert.ok(broadFallback.filters.length > 1, "无 BLE 广播名时不得退化为仅按单一 name 精确过滤");
+
+  // 3. HostWinRtBleDevice + BtBleOtaController + BluetoothPageController auto-connects wired MAC with ZERO requestDevice() chooser calls
+  let chooserCalls = 0;
+  const bridgeCalls = [];
+  let scanDevices = [
+    { name: "NTN-Terminal-862130042600001", bleName: "NTN-Terminal-862130042600001", classicName: "NTN-Terminal-862130042600001", mac: "A0:AE:AE:27:66:F0", rssi: -75, hasBleAdv: true }
+  ];
+  const mockFetch = async (url, opts = {}) => {
+    const u = String(url);
+    bridgeCalls.push(u);
+    if (u.includes("/api/bt/ble/status")) {
+      return { ok: true, json: async () => ({ supported: true, platform: "win32" }) };
+    }
+    if (u.includes("/api/bt/scan")) {
+      return { ok: true, json: async () => ({ supported: true, platform: "win32", durationMs: 900, devices: scanDevices }) };
+    }
+    if (u.includes("/api/bt/ble/connect")) {
+      const body = JSON.parse(opts.body);
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          sessionId: `sid-${body.mac}`,
+          mac: body.mac,
+          name: "NTN-Terminal-862130042600001",
+          writeWithoutResponse: true,
+          write: false
+        })
+      };
+    }
+    if (u.includes("/api/bt/ble/disconnect")) {
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    if (u.includes("/api/bt/ble/poll")) {
+      return { ok: true, json: async () => ({ ok: true, events: [] }) };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  const ota = new BtBleOtaController({
+    hostBleBridge: true,
+    fetchFn: mockFetch,
+    win: { location: { protocol: "http:", hostname: "127.0.0.1", origin: "http://127.0.0.1:8765" } }
+  });
+  ota.bluetoothApi = {
+    requestDevice: async () => {
+      chooserCalls += 1;
+      throw new Error("User cancelled the requestDevice() chooser.");
+    }
+  };
+  ota.otaWrapper.onRcspInitSuccess = () => {};
+  let connectedHostDevs = [];
+  ota.performGattAuthAndInit = async (bleDev, deviceId, deviceName) => {
+    assert.equal(bleDev instanceof HostWinRtBleDevice, true);
+    await bleDev.gatt.connect();
+    connectedHostDevs.push(bleDev.mac);
+    return {
+      deviceId,
+      deviceName,
+      versionName: "1.3.0.3",
+      rawVersionName: "V_1.3.0.3",
+      versionCode: 0x1303,
+      versionKnown: true,
+      displayVersion: "1.3.0.3",
+      edrAddr: bleDev.mac,
+      bleAddr: bleDev.mac,
+      rawEdrAddr: bleDev.mac,
+      rawBleAddr: bleDev.mac,
+      vid: 0,
+      pid: 0,
+      isMandatoryUpgrade: false
+    };
+  };
+
+  const { doc, makeEl } = makeMockDom();
+  const page = new BluetoothPageController({
+    doc,
+    win: { location: { protocol: "http:", hostname: "127.0.0.1", origin: "http://127.0.0.1:8765" } },
+    fetchFn: mockFetch,
+    bleOta: ota
+  }).mount();
+
+  // Case A: Wired serial connected with MAC -> clicking btBleConnectBtn connects directly by wired MAC with 0 scan & 0 browser chooser!
+  page.setWiredSerialContext({
+    connected: true,
+    portLabel: "COM8",
+    baudRate: 256000,
+    appliedName: "NTN-Terminal-862130042600001",
+    mac: "A0:AE:AE:27:66:F0"
+  });
+  await makeEl("btBleConnectBtn").handlers.click();
+  assert.equal(chooserCalls, 0, "本机 WinRT 桥接可用时不得调用浏览器 requestDevice 选择弹窗");
+  assert.deepEqual(connectedHostDevs, ["A0:AE:AE:27:66:F0"]);
+  assert.equal(ota.protocolReady, true);
+  assert.equal(page.confirmedTargetSelection.mode, "auto_wired_host_ble");
+  await ota.disconnectGatt("manual");
+
+  // Case B: Wired serial NOT connected, 1 nearby NTN BLE device -> clicking btBleConnectBtn auto-scans & auto-connects sole device!
+  connectedHostDevs = [];
+  page.setWiredSerialContext({ connected: false });
+  await makeEl("btBleConnectBtn").handlers.click();
+  assert.equal(chooserCalls, 0);
+  assert.deepEqual(connectedHostDevs, ["A0:AE:AE:27:66:F0"]);
+  await ota.disconnectGatt("manual");
+
+  // Case C: Wired serial NOT connected, MULTIPLE nearby NTN BLE devices -> refuses blind auto-connect and prompts selection in webpage list!
+  connectedHostDevs = [];
+  scanDevices = [
+    { name: "NTN-Terminal-001", bleName: "NTN-Terminal-001", mac: "A0:AE:AE:27:66:F0", rssi: -70, hasBleAdv: true },
+    { name: "NTN-Terminal-002", bleName: "NTN-Terminal-002", mac: "A0:AE:AE:27:66:F9", rssi: -72, hasBleAdv: true }
+  ];
+  await makeEl("btBleConnectBtn").handlers.click();
+  assert.equal(connectedHostDevs.length, 0, "多台设备且无串口匹配时不得盲连");
+  assert.match(makeEl("btBleStatus").textContent, /2 台 NTN 蓝牙设备/);
+});
+
 
 
 

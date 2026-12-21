@@ -568,6 +568,8 @@ export class BluetoothPageController {
       assertNoExternalConflict: action => this.guardNoWiredConflict(action)
     });
     this.ble = bleOta ?? new BtBleOtaController({
+      win: this.win,
+      fetchFn: this.fetchFn,
       assertNoExternalConflict: action => this.guardNoWiredConflict(action),
       beforeBleSession: async () => {
         if (this.mcuOtaBusy || this.ntnOtaBusy) {
@@ -586,6 +588,9 @@ export class BluetoothPageController {
         }
       }
     });
+    if (this.ble && !("autoVerifyConfirmAmbiguousReadback" in this.ble && this.ble.autoVerifyConfirmAmbiguousReadback)) {
+      this.ble.autoVerifyConfirmAmbiguousReadback = this.buildPostRebootReadbackConfirmer();
+    }
 
     this.visible = false;
     this.externalExclusive = false;
@@ -766,6 +771,12 @@ export class BluetoothPageController {
     this.updatePlatformSpecificSppUi();
     this.renderBleDiscoveryPanel();
     this.syncControls();
+    if (typeof this.ble?.probeHostBleBridge === "function") {
+      void this.ble.probeHostBleBridge().then(() => {
+        this.renderBleDiscoveryPanel();
+        this.syncControls();
+      });
+    }
     if (!this.visibilityBound && typeof this.doc.addEventListener === "function") {
       this.visibilityBound = true;
       this.doc.addEventListener("visibilitychange", () => {
@@ -1127,12 +1138,13 @@ export class BluetoothPageController {
             : cand.classicName ? "名称来自 Windows 蓝牙"
             : cand.advertisedName ? "名称来自 BLE 广播"
             : verifiedName ? "名称来自已认证的浏览器设备" : "";
+          const canHostDirect = Boolean(this.ble?.hostBleSupported && cand.mac);
           const details = [
             cand.mac ? `MAC: ${cand.mac}` : "MAC: 浏览器未暴露",
-            cand.rssi !== null && cand.rssi !== undefined ? `信号: ${cand.rssi} dBm` : "",
+            cand.rssi !== null && cand.rssi !== undefined && cand.rssi > -127 ? `信号: ${cand.rssi} dBm` : "",
             cand.hasBleAdv ? "本次收到 BLE 广播" : "本次未收到 BLE 广播",
             nameSource,
-            authenticated ? "当前已认证连接" : (cand.browserAuthorized ? "浏览器已有授权" : "需要浏览器确认")
+            authenticated ? "当前已认证连接" : (canHostDirect ? "本机 BLE 自动直连（免弹窗）" : (cand.browserAuthorized ? "浏览器已有授权" : "需要浏览器确认"))
           ].filter(Boolean).join(" · ");
           const roleText = cand.isWiredMatch
             ? `★ 电脑连接设备的蓝牙（${wiredName || cand.mac}）`
@@ -1197,7 +1209,14 @@ export class BluetoothPageController {
       this.bleSelectionEval = evalRes;
       this.bleScanCandidates = evalRes.annotatedCandidates;
 
-      this.selectedCandidateKey = evalRes.canAutoSelect ? evalRes.matchedCandidate.candidateKey : "";
+      this.selectedCandidateKey = evalRes.canAutoSelect
+        ? evalRes.matchedCandidate.candidateKey
+        : (this.ble?.hostBleSupported &&
+           evalRes.matchedCandidates?.length === 1 &&
+           evalRes.otherCandidates?.length === 0 &&
+           evalRes.matchedCandidates[0]?.mac
+          ? evalRes.matchedCandidates[0].candidateKey
+          : "");
 
       this.appendBtLog(
         `[BLE-SCAN] count=${evalRes.annotatedCandidates.length} hostSupported=${scanRes.hostSupported} reason=${evalRes.reason} wired=${this.getWiredBluetoothDisplayName() || "无"}`
@@ -1461,23 +1480,7 @@ export class BluetoothPageController {
     });
 
     this.byId("btBleConnectBtn")?.addEventListener("click", () => this.runUiAction(async () => {
-      this.guardNoWiredConflict("蓝牙芯片连接");
-      this.confirmedTargetSelection = null;
-      const isPostVerify = this.ble.phase === "awaiting_post_reboot_verify" && Boolean(this.ble.activeRound?.sdkCompleted);
-      const info = await this.ble.selectAndConnect({
-        forPostRebootVerify: isPostVerify,
-        confirmAmbiguousReadback: isPostVerify ? this.buildPostRebootReadbackConfirmer() : undefined
-      });
-      if (info) {
-        this.confirmedTargetSelection = Object.freeze({
-          mode: "operator_browser_chooser",
-          deviceId: info.deviceId,
-          name: info.deviceName,
-          mac: info.edrAddr || info.bleAddr || "",
-          wiredDisplayName: this.getWiredBluetoothDisplayName(),
-          confirmedAt: new Date().toISOString()
-        });
-      }
+      await this.autoConnectBleTarget();
     }, "btBleStatus"));
 
     this.byId("btBleScanBtn")?.addEventListener("click", () => this.runUiAction(async () => {
@@ -1546,7 +1549,12 @@ export class BluetoothPageController {
 
     this.byId("btBleStartBtn")?.addEventListener("click", () => this.runUiAction(async () => {
       this.guardNoWiredConflict("蓝牙固件升级");
-      if (!this.ble.canStartUpgrade()) return;
+      if (!this.ble.canStartUpgrade()) {
+        if (this.canAutoConnectBeforeBleUpgrade()) {
+          await this.autoConnectBleTarget();
+        }
+        if (!this.ble.canStartUpgrade()) return;
+      }
       const dev = this.ble.deviceInfo;
       const fw = this.ble.firmware;
       const confirmedSha256 = fw.sha256;
@@ -4372,6 +4380,109 @@ export class BluetoothPageController {
     }
   }
 
+  canAutoConnectBeforeBleUpgrade() {
+    return Boolean(
+      this.ble?.hostBleSupported &&
+      this.ble?.firmware &&
+      typeof this.ble.isImporting === "function" &&
+      !this.ble.isImporting() &&
+      !this.ble.startingUpgrade &&
+      !this.ble.updating &&
+      this.ble.phase !== "awaiting_loader_gesture"
+    );
+  }
+
+  async autoConnectBleTarget() {
+    this.guardNoWiredConflict("蓝牙芯片连接");
+    const statusEl = this.byId("btBleStatus");
+    if (statusEl) {
+      statusEl.textContent = "正在自动识别并连接目标蓝牙芯片 (BLE 0xAE00)…";
+    }
+    if (typeof this.ble?.probeHostBleBridge === "function" && !this.ble.hostBleProbed) {
+      await this.ble.probeHostBleBridge();
+    }
+    const isPostVerify = this.ble.phase === "awaiting_post_reboot_verify" && Boolean(this.ble.activeRound?.sdkCompleted);
+
+    if (!isPostVerify && this.ble?.hostBleSupported) {
+      if (
+        this.selectedCandidateKey &&
+        this.bleScanCandidates.length === 1 &&
+        this.bleScanCandidates[0].candidateKey === this.selectedCandidateKey &&
+        this.wiredSerialContext?.connected &&
+        this.bleScanCandidates[0].isWiredMatch
+      ) {
+        return await this.connectSelectedCandidate(this.selectedCandidateKey);
+      }
+      if (this.wiredSerialContext?.connected && !this.wiredSerialContext?.mac && typeof this.queryWiredBtContext === "function") {
+        try {
+          await this.queryWiredBtContext();
+        } catch (err) {
+          this.appendBtLog(`串口蓝牙身份预读未完成：${err?.message ?? err}`);
+        }
+      }
+      if (this.wiredSerialContext?.connected && this.wiredSerialContext?.mac) {
+        const wiredMac = normalizeMac(this.wiredSerialContext.mac);
+        const wiredName = this.getWiredBluetoothDisplayName() || wiredMac;
+        this.confirmedTargetSelection = null;
+        const info = await this.ble.selectAndConnect({
+          candidate: {
+            candidateKey: wiredMac,
+            name: wiredName,
+            classicName: wiredName,
+            mac: wiredMac,
+            isWiredMatch: true
+          }
+        });
+        if (info) {
+          this.confirmedTargetSelection = Object.freeze({
+            mode: "auto_wired_host_ble",
+            deviceId: info.deviceId,
+            name: info.deviceName || wiredName,
+            classicName: wiredName,
+            mac: wiredMac,
+            isWiredMatch: true,
+            isOtherNtnDevice: false,
+            wiredDisplayName: wiredName,
+            confirmedAt: new Date().toISOString()
+          });
+          this.appendBtLog(`已通过本机 BLE 自动直连当前串口设备的蓝牙：${wiredName} (${wiredMac})`);
+        }
+        return info;
+      }
+
+      if (!this.wiredSerialContext?.connected && this.selectedCandidateKey) {
+        this.selectedCandidateKey = "";
+      }
+      const evalRes = await this.scanAndMatchNearbyBle();
+      const withMac = (evalRes?.annotatedCandidates ?? []).filter(c => c.mac);
+      if (withMac.length === 1) {
+        this.selectCandidateKey(withMac[0].candidateKey);
+        return await this.connectSelectedCandidate(withMac[0].candidateKey);
+      }
+      if (withMac.length > 1) {
+        throw new Error(`附近发现 ${withMac.length} 台 NTN 蓝牙设备，请在上方列表中勾选目标设备后点击【连接上方勾选的设备】。`);
+      }
+      throw new Error("本次未扫描到附近的 NTN 蓝牙广播，请确认终端已上电且蓝牙未被其他手机连接占用。");
+    }
+
+    this.confirmedTargetSelection = null;
+    const info = await this.ble.selectAndConnect({
+      forPostRebootVerify: isPostVerify,
+      confirmAmbiguousReadback: isPostVerify ? this.buildPostRebootReadbackConfirmer() : undefined
+    });
+    if (info) {
+      this.confirmedTargetSelection = Object.freeze({
+        mode: "operator_browser_chooser",
+        deviceId: info.deviceId,
+        name: info.deviceName,
+        mac: info.edrAddr || info.bleAddr || "",
+        wiredDisplayName: this.getWiredBluetoothDisplayName(),
+        confirmedAt: new Date().toISOString()
+      });
+    }
+    return info;
+  }
+
   syncControls() {
     const sppConn = this.spp.isConnected();
     const sppHandshaking = this.spp.handshaking;
@@ -4401,7 +4512,10 @@ export class BluetoothPageController {
     );
     setDisabled("btBleFileInput", bleUpdating || this.confirmingAction || this.ble.phase === "awaiting_loader_gesture" || anyOtaBusy);
     setDisabled("btBleManifestInput", bleUpdating || this.confirmingAction || this.ble.phase === "awaiting_loader_gesture" || anyOtaBusy);
-    setDisabled("btBleStartBtn", this.confirmingAction || anyOtaBusy || !this.ble.canStartUpgrade());
+    setDisabled(
+      "btBleStartBtn",
+      this.confirmingAction || anyOtaBusy || (!this.ble.canStartUpgrade() && !this.canAutoConnectBeforeBleUpgrade())
+    );
 
     const env = this.getRuntimeEnv();
     setDisabled("btSppConnectBtn", !this.spp.isSupported() || sppConn || sppHandshaking || bleSessionBusy);

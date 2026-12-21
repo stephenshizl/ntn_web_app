@@ -47,6 +47,13 @@ export const APPROVED_UFW_CATALOG = Object.freeze({
     expectedVersionCode: 0x1302,
     compatibility: "ctrl2_business_only_pre_ae10",
     label: "AC6323A 蓝牙 OTA 实测包 v1.3.0.2 (ba7bc38，兼容业务 CTRL2，早于工位 AE10 扩展)"
+  }),
+  "b7bc3c960c09d3fe0ed0c32ad657996e9474467dc11316262accb6f785c798c9": Object.freeze({
+    product: "NTN-AC6323A",
+    expectedVersion: "1.3.0.3",
+    expectedVersionCode: 0x1303,
+    compatibility: "ctrl2_v2_bridge_ota_and_raw_data",
+    label: "AC6323A V2 桥接与无线升级标准固件 v1.3.0.3 (9cb8d3d，支持 CTRL2 V2 会话同步、蓝牙数传与 MCU/NTN 无线升级)"
   })
 });
 
@@ -71,6 +78,9 @@ export function buildBleRequestFilters() {
 }
 
 export function buildBleRequestFiltersForCandidate(candidate = null) {
+  if (candidate?.hasBleAdv === false && !String(candidate?.advertisedName ?? "").trim()) {
+    return buildBleRequestFilters();
+  }
   const name = String(candidate?.advertisedName ?? candidate?.name ?? "").trim();
   if (name) {
     return {
@@ -972,15 +982,314 @@ export class BleSerialWriteQueue {
   }
 }
 
-export class BtBleOtaController extends EventTarget {
+function bytesToHexLower(bytes) {
+  const view = bytes instanceof Uint8Array
+    ? bytes
+    : (ArrayBuffer.isView(bytes)
+      ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      : new Uint8Array(bytes));
+  let out = "";
+  for (let i = 0; i < view.byteLength; i += 1) {
+    out += view[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+function hexToUint8Array(hex) {
+  const clean = String(hex ?? "").trim();
+  if (!clean || (clean.length & 1) !== 0) return new Uint8Array(0);
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.byteLength; i += 1) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16) || 0;
+  }
+  return out;
+}
+
+export class HostWinRtBleDevice {
   constructor({
-    bluetoothApi,
-    beforeBleSession,
-    assertNoExternalConflict = null,
-    handshakeTimeoutMs = BLE_HANDSHAKE_TIMEOUT_MS
+    mac,
+    name = "",
+    baseUrl = "",
+    fetchFn = typeof fetch === "function" ? fetch.bind(globalThis) : null,
+    EventSourceCtor = typeof EventSource === "function" ? EventSource : null
   } = {}) {
+    const normMac = normalizeMac(mac);
+    if (!normMac) {
+      throw new Error(`无效的目标蓝牙 MAC 地址: ${mac ?? ""}`);
+    }
+    this.mac = normMac;
+    this.id = `host-winrt:${normMac}`;
+    this.name = String(name || `NTN-${normMac.replace(/:/g, "")}`).trim();
+    this.isHostBridge = true;
+    this._baseUrl = String(baseUrl || "").replace(/\/+$/, "");
+    this._fetchFn = fetchFn;
+    this._EventSourceCtor = EventSourceCtor;
+    this._disconnectListeners = new Set();
+    this._notifyListeners = new Set();
+    this._sessionId = "";
+    this._eventSource = null;
+    this._pollTimer = null;
+    this._pollInFlight = false;
+    this._writeProps = { write: false, writeWithoutResponse: true };
+    this._notifyValue = null;
+
+    const self = this;
+    this.gatt = {
+      connected: false,
+      device: self,
+      async connect() {
+        if (typeof self._fetchFn !== "function") {
+          throw new Error("当前环境缺少 fetch 接口，无法调用本机 BLE 直连服务");
+        }
+        self._stopStreams();
+        const res = await self._fetchFn(`${self._baseUrl}/api/bt/ble/connect`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mac: self.mac }),
+          cache: "no-store"
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok || !data?.sessionId) {
+          throw new Error(String(data?.error || `本机 BLE 直连 ${self.mac} 失败`));
+        }
+        self._sessionId = String(data.sessionId);
+        if (data.name) {
+          self.name = String(data.name).trim() || self.name;
+        }
+        self._writeProps = {
+          write: Boolean(data.write),
+          writeWithoutResponse: data.writeWithoutResponse !== false
+        };
+        this.connected = true;
+        self._startStreams();
+        return this;
+      },
+      disconnect() {
+        const sid = self._sessionId;
+        self._sessionId = "";
+        this.connected = false;
+        self._stopStreams();
+        if (sid && typeof self._fetchFn === "function") {
+          return self._fetchFn(`${self._baseUrl}/api/bt/ble/disconnect`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sessionId: sid }),
+            cache: "no-store"
+          }).catch(() => {});
+        }
+        return Promise.resolve();
+      },
+      async getPrimaryService(serviceUuid) {
+        if (!this.connected || !self._sessionId) {
+          throw new Error("BLE GATT 未连接");
+        }
+        if (String(serviceUuid).toLowerCase() !== BLE_RCSP_SERVICE) {
+          throw new Error(`不支持的 BLE 服务 UUID: ${serviceUuid}`);
+        }
+        return {
+          uuid: BLE_RCSP_SERVICE,
+          async getCharacteristic(charUuid) {
+            const lower = String(charUuid).toLowerCase();
+            if (lower === BLE_RCSP_WRITE) {
+              return {
+                uuid: BLE_RCSP_WRITE,
+                properties: { ...self._writeProps },
+                writeValueWithoutResponse: slice => self._writeCharacteristic(slice, true),
+                writeValueWithResponse: slice => self._writeCharacteristic(slice, false),
+                writeValue: slice => self._writeCharacteristic(slice, self._writeProps.writeWithoutResponse)
+              };
+            }
+            if (lower === BLE_RCSP_NOTIFY) {
+              return {
+                uuid: BLE_RCSP_NOTIFY,
+                properties: { notify: true },
+                get value() {
+                  return self._notifyValue;
+                },
+                addEventListener(type, fn) {
+                  if (type === "characteristicvaluechanged" && typeof fn === "function") {
+                    self._notifyListeners.add(fn);
+                  }
+                },
+                removeEventListener(type, fn) {
+                  if (type === "characteristicvaluechanged") {
+                    self._notifyListeners.delete(fn);
+                  }
+                },
+                async startNotifications() {
+                  return this;
+                }
+              };
+            }
+            throw new Error(`不支持的 BLE 特征 UUID: ${charUuid}`);
+          }
+        };
+      }
+    };
+  }
+
+  addEventListener(type, fn) {
+    if (type === "gattserverdisconnected" && typeof fn === "function") {
+      this._disconnectListeners.add(fn);
+    }
+  }
+
+  removeEventListener(type, fn) {
+    if (type === "gattserverdisconnected") {
+      this._disconnectListeners.delete(fn);
+    }
+  }
+
+  _consumeBridgeEvent(ev) {
+    if (!ev || (ev.sessionId && ev.sessionId !== this._sessionId)) return;
+    if (ev.event === "notify" && ev.hex) {
+      const bytes = hexToUint8Array(ev.hex);
+      if (bytes.byteLength === 0) return;
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      this._notifyValue = dv;
+      for (const listener of [...this._notifyListeners]) {
+        try {
+          listener({ target: { value: dv } });
+        } catch {
+          // Ignore individual listener error.
+        }
+      }
+    } else if (ev.event === "disconnected") {
+      if (!this.gatt.connected && !this._sessionId) return;
+      this._sessionId = "";
+      this.gatt.connected = false;
+      this._stopStreams();
+      for (const listener of [...this._disconnectListeners]) {
+        try {
+          listener({ target: this });
+        } catch {
+          // Ignore individual listener error.
+        }
+      }
+    }
+  }
+
+  _startStreams() {
+    const sid = this._sessionId;
+    if (!sid) return;
+    if (typeof this._EventSourceCtor === "function") {
+      try {
+        const es = new this._EventSourceCtor(
+          `${this._baseUrl}/api/bt/ble/events?sessionId=${encodeURIComponent(sid)}`
+        );
+        es.onmessage = msg => {
+          if (this._sessionId !== sid) return;
+          try {
+            this._consumeBridgeEvent(JSON.parse(msg.data));
+          } catch {
+            // Ignore malformed SSE line.
+          }
+        };
+        es.onerror = () => {
+          if (this._eventSource === es) {
+            try { es.close(); } catch { /* ignore */ }
+            this._eventSource = null;
+          }
+          if (this._sessionId === sid && !this._pollTimer) {
+            this._startPollLoop(sid);
+          }
+        };
+        this._eventSource = es;
+        return;
+      } catch {
+        this._eventSource = null;
+      }
+    }
+    this._startPollLoop(sid);
+  }
+
+  _startPollLoop(sid) {
+    if (this._pollTimer) clearInterval(this._pollTimer);
+    this._pollTimer = setInterval(() => {
+      if (this._sessionId !== sid || !this.gatt.connected || this._pollInFlight) return;
+      this._pollInFlight = true;
+      void this._fetchFn(`${this._baseUrl}/api/bt/ble/poll?sessionId=${encodeURIComponent(sid)}`, {
+        cache: "no-store"
+      })
+        .then(r => (r?.ok ? r.json() : null))
+        .then(data => {
+          if (this._sessionId !== sid || !Array.isArray(data?.events)) return;
+          for (const ev of data.events) {
+            this._consumeBridgeEvent(ev);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          this._pollInFlight = false;
+        });
+    }, 35);
+    this._pollTimer.unref?.();
+  }
+
+  _stopStreams() {
+    if (this._eventSource) {
+      try { this._eventSource.close(); } catch { /* ignore */ }
+      this._eventSource = null;
+    }
+    if (this._pollTimer) {
+      clearInterval(this._pollTimer);
+      this._pollTimer = null;
+    }
+    this._pollInFlight = false;
+  }
+
+  async _writeCharacteristic(slice, withoutResponse = true) {
+    const sid = this._sessionId;
+    if (!this.gatt.connected || !sid) {
+      throw new Error("BLE GATT 会话已断开");
+    }
+    const hex = bytesToHexLower(slice);
+    const res = await this._fetchFn(`${this._baseUrl}/api/bt/ble/write`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: sid, hex, withoutResponse: Boolean(withoutResponse) }),
+      cache: "no-store"
+    });
+    const data = await res.json();
+    if (Array.isArray(data?.events)) {
+      for (const ev of data.events) {
+        this._consumeBridgeEvent(ev);
+      }
+    }
+    if (!res.ok || !data?.ok) {
+      throw new Error(String(data?.error || "本机 BLE GATT 写入失败"));
+    }
+  }
+}
+
+export class BtBleOtaController extends EventTarget {
+  constructor(options = {}) {
+    const {
+      bluetoothApi,
+      hostBleBridge,
+      hostBleBaseUrl = "",
+      fetchFn,
+      win,
+      beforeBleSession,
+      assertNoExternalConflict = null,
+      handshakeTimeoutMs = BLE_HANDSHAKE_TIMEOUT_MS
+    } = options;
     super();
-    this.bluetoothApi = bluetoothApi ?? (typeof navigator !== "undefined" ? navigator.bluetooth : null);
+    const hasExplicitBluetoothApi = Object.prototype.hasOwnProperty.call(options, "bluetoothApi");
+    this.bluetoothApi = hasExplicitBluetoothApi
+      ? bluetoothApi
+      : (typeof navigator !== "undefined" ? navigator.bluetooth : null);
+    this.fetchFn = fetchFn ?? (typeof fetch === "function" ? fetch.bind(globalThis) : null);
+    this.win = win ?? (typeof window !== "undefined" ? window : null);
+    this.hostBleBaseUrl = String(hostBleBaseUrl || "").replace(/\/+$/, "");
+    this.hostBleMode = hostBleBridge === true
+      ? "enabled"
+      : (hostBleBridge === false || hasExplicitBluetoothApi ? "disabled" : "auto");
+    this.hostBleSupported = hostBleBridge === true;
+    this.hostBleProbed = hostBleBridge === true || this.hostBleMode === "disabled";
+    this.activeConnectionUsesHostBridge = false;
+    this.autoRelayConfirmAmbiguousLoader = null;
+    this.autoVerifyConfirmAmbiguousReadback = null;
     this.beforeBleSession = beforeBleSession;
     this.assertNoExternalConflict = assertNoExternalConflict;
     this.handshakeTimeoutMs = handshakeTimeoutMs;
@@ -1054,7 +1363,49 @@ export class BtBleOtaController extends EventTarget {
     };
   }
 
+  isLocalLoopbackOrigin() {
+    if (this.hostBleBaseUrl) return true;
+    const loc = this.win?.location ?? (typeof location !== "undefined" ? location : null);
+    const protocol = String(loc?.protocol ?? "");
+    const hostname = String(loc?.hostname ?? "");
+    if (protocol !== "http:" && protocol !== "https:") return false;
+    return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]";
+  }
+
+  async probeHostBleBridge() {
+    if (this.hostBleMode === "disabled") {
+      this.hostBleSupported = false;
+      this.hostBleProbed = true;
+      return false;
+    }
+    if (this.hostBleMode === "enabled" && this.hostBleProbed && this.hostBleSupported) {
+      return true;
+    }
+    if (typeof this.fetchFn !== "function" || (this.hostBleMode === "auto" && !this.isLocalLoopbackOrigin())) {
+      this.hostBleSupported = false;
+      this.hostBleProbed = true;
+      return false;
+    }
+    try {
+      const res = await this.fetchFn(`${this.hostBleBaseUrl}/api/bt/ble/status`, { cache: "no-store" });
+      if (res?.ok) {
+        const parsed = await res.json();
+        this.hostBleSupported = Boolean(parsed?.supported);
+      } else {
+        this.hostBleSupported = false;
+      }
+    } catch {
+      this.hostBleSupported = false;
+    }
+    this.hostBleProbed = true;
+    return this.hostBleSupported;
+  }
+
   isSupported() {
+    if (this.hostBleSupported) return true;
+    if (this.hostBleMode === "auto" && !this.hostBleProbed && this.isLocalLoopbackOrigin()) {
+      return true;
+    }
     return Boolean(this.bluetoothApi && typeof this.bluetoothApi.requestDevice === "function");
   }
 
@@ -1338,15 +1689,16 @@ export class BtBleOtaController extends EventTarget {
   }
 
   async scanNearbyBleDevices({
-    fetchFn = typeof fetch === "function" ? fetch : null,
-    durationMs = 2000,
-    win = typeof window !== "undefined" ? window : null
+    fetchFn = this.fetchFn ?? (typeof fetch === "function" ? fetch : null),
+    durationMs = 3200,
+    win = this.win ?? (typeof window !== "undefined" ? window : null)
   } = {}) {
     let hostScan = { supported: false, platform: "", error: "", durationMs: 0, devices: [] };
     const loc = win?.location ?? (typeof location !== "undefined" ? location : null);
     const protocol = String(loc?.protocol ?? "");
     const hostname = String(loc?.hostname ?? "");
     const isLoopback =
+      Boolean(this.hostBleBaseUrl) ||
       hostname === "127.0.0.1" ||
       hostname === "localhost" ||
       hostname === "::1" ||
@@ -1354,8 +1706,8 @@ export class BtBleOtaController extends EventTarget {
     const isStaticRemoteHttps = protocol === "https:" && Boolean(hostname) && !isLoopback;
     if (typeof fetchFn === "function" && !isStaticRemoteHttps) {
       try {
-        const ms = Math.max(800, Math.min(4500, Number(durationMs) || 2000));
-        const res = await fetchFn(`/api/bt/scan?ms=${ms}`, { cache: "no-store" });
+        const ms = Math.max(800, Math.min(4800, Number(durationMs) || 3200));
+        const res = await fetchFn(`${this.hostBleBaseUrl}/api/bt/scan?ms=${ms}`, { cache: "no-store" });
         if (res?.ok) {
           const parsed = await res.json();
           if (parsed && typeof parsed === "object") {
@@ -1388,23 +1740,28 @@ export class BtBleOtaController extends EventTarget {
       }
     }
 
-    const candidates = hostScan.devices.map((dev, idx) => ({
-      candidateKey: normalizeMac(dev.mac) || `host:${String(dev.name || "").trim()}:${idx}`,
-      name: String(dev.name || dev.classicName || "未广播名称").trim(),
-      advertisedName: String(dev.name ?? "").trim(),
-      classicName: String(dev.classicName || "").trim(),
-      mac: normalizeMac(dev.mac),
-      addressType: String(dev.addressType || ""),
-      rssi: Number.isFinite(Number(dev.rssi)) ? Number(dev.rssi) : null,
-      hasBleAdv: Boolean(dev.hasBleAdv),
-      hasClassic: Boolean(dev.hasClassic),
-      paired: Boolean(dev.paired),
-      uuids: Array.isArray(dev.uuids) ? dev.uuids : [],
-      manufacturerIds: Array.isArray(dev.manufacturerIds) ? dev.manufacturerIds : [],
-      source: "host_ble_scan",
-      browserAuthorized: false,
-      bleDevice: null
-    }));
+    const candidates = hostScan.devices.map((dev, idx) => {
+      const bleAdvName = dev.bleName !== undefined
+        ? String(dev.bleName ?? "").trim()
+        : (dev.hasBleAdv === false ? "" : String(dev.name ?? "").trim());
+      return {
+        candidateKey: normalizeMac(dev.mac) || `host:${String(dev.name || "").trim()}:${idx}`,
+        name: String(dev.name || dev.classicName || "未广播名称").trim(),
+        advertisedName: bleAdvName,
+        classicName: String(dev.classicName || "").trim(),
+        mac: normalizeMac(dev.mac),
+        addressType: String(dev.addressType || ""),
+        rssi: Number.isFinite(Number(dev.rssi)) ? Number(dev.rssi) : null,
+        hasBleAdv: Boolean(dev.hasBleAdv),
+        hasClassic: Boolean(dev.hasClassic),
+        paired: Boolean(dev.paired),
+        uuids: Array.isArray(dev.uuids) ? dev.uuids : [],
+        manufacturerIds: Array.isArray(dev.manufacturerIds) ? dev.manufacturerIds : [],
+        source: "host_ble_scan",
+        browserAuthorized: false,
+        bleDevice: null
+      };
+    });
 
     if (this.activeDevice && this.protocolReady && this.authVerified && this.gattServer?.connected &&
         !authorizedDevices.some(dev => dev?.id === this.activeDeviceId)) {
@@ -1484,13 +1841,92 @@ export class BtBleOtaController extends EventTarget {
     return [info.edrAddr, info.bleAddr].includes(address) ? info : null;
   }
 
+  async _resolveHostBridgeDevices({
+    candidate = null,
+    targetMac = "",
+    forLoaderRelay = false,
+    forPostRebootVerify = false
+  } = {}) {
+    const pushUniqueMac = (arr, rawMac, rawName = "") => {
+      const m = normalizeMac(rawMac);
+      if (!m || arr.some(item => item.mac === m)) return;
+      arr.push({ mac: m, name: String(rawName || "").trim(), expectedMac: "" });
+    };
+
+    const explicitMac = normalizeMac(targetMac || candidate?.mac);
+    if (explicitMac && !forLoaderRelay && !forPostRebootVerify) {
+      return [{
+        mac: explicitMac,
+        name: String(candidate?.name || candidate?.classicName || "").trim(),
+        expectedMac: explicitMac
+      }];
+    }
+
+    if (forLoaderRelay) {
+      const list = [];
+      const base = this.activeRound?.baseline ?? this.targetBaseline;
+      pushUniqueMac(list, this.pendingReconnectInfo?.deviceBleMac, "JL-OTA-Loader");
+      pushUniqueMac(list, deriveAc6323aLoaderBleMac(base?.bleAddr || base?.edrAddr), "JL-OTA-Loader");
+      pushUniqueMac(list, base?.bleAddr, base?.initialDeviceName);
+      pushUniqueMac(list, base?.edrAddr, base?.initialDeviceName);
+      pushUniqueMac(list, explicitMac, candidate?.name);
+      const scan = await this.scanNearbyBleDevices({ durationMs: 2200 });
+      for (const dev of scan.devices) {
+        if (dev.hasBleAdv && dev.mac) {
+          pushUniqueMac(list, dev.mac, dev.name);
+        }
+      }
+      if (list.length === 0) {
+        throw new Error("未发现升级引导器 (Loader) BLE 广播，请确认终端保持供电后重试。");
+      }
+      return list;
+    }
+
+    if (forPostRebootVerify) {
+      const list = [];
+      const base = this.activeRound?.baseline ?? this.targetBaseline;
+      pushUniqueMac(list, base?.bleAddr, base?.initialDeviceName);
+      pushUniqueMac(list, base?.edrAddr, base?.initialDeviceName);
+      pushUniqueMac(list, explicitMac, candidate?.name);
+      if (list.length === 0) {
+        const scan = await this.scanNearbyBleDevices({ durationMs: 2800 });
+        const live = scan.devices.filter(d => d.mac && d.hasBleAdv);
+        if (live.length === 1) {
+          pushUniqueMac(list, live[0].mac, live[0].name);
+        }
+      }
+      if (list.length === 0) {
+        throw new Error("尚未发现在线重启后的目标蓝牙广播，请等待 2–3 秒后重试。");
+      }
+      return list;
+    }
+
+    const scan = await this.scanNearbyBleDevices({ durationMs: 3000 });
+    const withMac = scan.devices.filter(d => d.mac);
+    if (withMac.length === 1) {
+      return [{
+        mac: withMac[0].mac,
+        name: withMac[0].name,
+        expectedMac: withMac[0].mac
+      }];
+    }
+    if (withMac.length > 1) {
+      throw new Error(`检测到附近有 ${withMac.length} 台 NTN 蓝牙设备，请在扫描列表中勾选目标设备后再连接。`);
+    }
+    throw new Error("本次未扫描到附近的 NTN 蓝牙广播，请确认终端已上电且蓝牙未被其他设备占用。");
+  }
+
   async selectAndConnect({
     forLoaderRelay = false,
     forPostRebootVerify = false,
     candidate = null,
+    targetMac = "",
     confirmAmbiguousLoader,
     confirmAmbiguousReadback
   } = {}) {
+    if (!this.hostBleProbed && this.hostBleMode !== "disabled") {
+      await this.probeHostBleBridge();
+    }
     if (!this.isSupported()) {
       throw new Error("当前浏览器不支持 Web Bluetooth，请使用桌面版 Chrome 或 Edge 并通过本地安全地址访问。");
     }
@@ -1505,12 +1941,13 @@ export class BtBleOtaController extends EventTarget {
     }
     this.assertNoExternalConflict?.("蓝牙 BLE 操作");
 
+    const checkMac = normalizeMac(targetMac || candidate?.mac);
     if (!forLoaderRelay && !forPostRebootVerify) {
-      const info = this.getAuthenticatedCandidate(candidate?.mac);
+      const info = this.getAuthenticatedCandidate(checkMac);
       if (info) {
         this.recordEvidence("ble_candidate_current_connection_confirmed", {
           deviceName: info.deviceName,
-          mac: normalizeMac(candidate.mac),
+          mac: checkMac,
           versionName: info.versionName
         });
         return info;
@@ -1524,15 +1961,60 @@ export class BtBleOtaController extends EventTarget {
         await this.beforeBleSession();
       }
       this.assertNoExternalConflict?.("蓝牙 BLE 设备选择");
+
       if (candidate?.bleDevice?.gatt) {
         bleDevice = candidate.bleDevice;
+      } else if (this.hostBleSupported) {
+        const targets = await this._resolveHostBridgeDevices({
+          candidate,
+          targetMac,
+          forLoaderRelay,
+          forPostRebootVerify
+        });
+        let lastHostErr = null;
+        for (const item of targets) {
+          const hostDev = new HostWinRtBleDevice({
+            mac: item.mac,
+            name: item.name,
+            baseUrl: this.hostBleBaseUrl,
+            fetchFn: this.fetchFn
+          });
+          try {
+            this.assertNoExternalConflict?.("蓝牙 BLE 连接");
+            return await this.connectBleDevice(hostDev, {
+              expectedCandidateMac: item.expectedMac,
+              forLoaderRelay,
+              forPostRebootVerify,
+              confirmAmbiguousLoader,
+              confirmAmbiguousReadback
+            });
+          } catch (hostErr) {
+            lastHostErr = hostErr;
+            if (targets.length === 1) throw hostErr;
+          }
+        }
+        throw lastHostErr ?? new Error("本机 BLE 直连未找到可用目标设备");
       } else {
         const filters = candidate ? buildBleRequestFiltersForCandidate(candidate) : buildBleRequestFilters();
-        bleDevice = await this.bluetoothApi.requestDevice(filters);
+        const chooserStartedAt = Date.now();
+        try {
+          bleDevice = await this.bluetoothApi.requestDevice(filters);
+        } catch (chooserErr) {
+          const rawMsg = String(chooserErr?.message ?? chooserErr ?? "");
+          if (/User cancelled the requestDevice\(\) chooser/i.test(rawMsg)) {
+            if (Date.now() - chooserStartedAt < 200) {
+              throw new Error(
+                "当前内嵌浏览器不支持弹出 Web Bluetooth 选择窗口（已自动取消 requestDevice）。请用独立桌面 Chrome / Edge 打开 http://127.0.0.1:8765，或使用本机 Windows 服务直连。"
+              );
+            }
+            throw new Error("已取消蓝牙设备选择（未连接 BLE 芯片）。");
+          }
+          throw chooserErr;
+        }
       }
       this.assertNoExternalConflict?.("蓝牙 BLE 连接");
       return await this.connectBleDevice(bleDevice, {
-        expectedCandidateMac: normalizeMac(candidate?.mac),
+        expectedCandidateMac: normalizeMac(targetMac || candidate?.mac),
         forLoaderRelay,
         forPostRebootVerify,
         confirmAmbiguousLoader,
@@ -1577,6 +2059,7 @@ export class BtBleOtaController extends EventTarget {
     const token = ++this.connectionToken;
     const deviceId = String(bleDevice.id || `ble-${token}`);
     const deviceName = String(bleDevice.name || "Unnamed-BLE");
+    this.activeConnectionUsesHostBridge = Boolean(bleDevice.isHostBridge);
     this.connectingBle = true;
     this.activeDevice = bleDevice;
     this.activeDeviceId = deviceId;
@@ -2190,6 +2673,7 @@ export class BtBleOtaController extends EventTarget {
       const round = {
         roundId,
         sdkToken: 0,
+        usesHostBridge: Boolean(this.activeConnectionUsesHostBridge && this.hostBleSupported),
         baseline,
         lockedFirmware,
         sdkCompleted: false,
@@ -2244,6 +2728,7 @@ export class BtBleOtaController extends EventTarget {
         throw new Error("启动前蓝牙 BLE 连接已断开，请重新连接");
       }
 
+      this.autoRelayConfirmAmbiguousLoader = confirmAmbiguousLoader ?? null;
       this.activeRound = round;
       this.targetBaseline = baseline;
       this.updating = true;
@@ -2316,11 +2801,20 @@ export class BtBleOtaController extends EventTarget {
       this.recordEvidence("awaiting_loader_reconnect", this.pendingReconnectInfo);
       void this.disconnectGatt("enter_loader", { keepUpgradeSession: true, preserveRound: true }).then(() => {
         if (!isCurrentRound()) return;
-        this.setPhase(
-          "awaiting_loader_gesture",
-          "阶段 1 引导器已写入并切换至恢复态！请点击【阶段 2：选择升级引导器 (Loader) 继续写入】，在浏览器弹窗中选择目标恢复引导设备继续。",
-          { progress: 0, stageType: "awaiting_loader" }
-        );
+        if (round.usesHostBridge && this.hostBleSupported) {
+          this.setPhase(
+            "awaiting_loader_gesture",
+            "阶段 1 引导器已写入并切换至恢复态，正在通过本机 BLE 自动重连升级引导器 (Loader) 继续阶段 2…",
+            { progress: 0, stageType: "awaiting_loader" }
+          );
+          void this._autoReconnectLoaderViaHostBridge(round);
+        } else {
+          this.setPhase(
+            "awaiting_loader_gesture",
+            "阶段 1 引导器已写入并切换至恢复态！请点击【阶段 2：选择升级引导器 (Loader) 继续写入】，在浏览器弹窗中选择目标恢复引导设备继续。",
+            { progress: 0, stageType: "awaiting_loader" }
+          );
+        }
       });
     };
     cb.onStopOTA = () => {
@@ -2339,11 +2833,20 @@ export class BtBleOtaController extends EventTarget {
       this.recordEvidence("firmware_transfer_completed_rebooting", stats);
       void this.disconnectGatt("ota_reboot", { keepUpgradeSession: false, preserveRound: true }).then(() => {
         if (this.activeRound?.roundId !== round.roundId) return;
-        this.setPhase(
-          "awaiting_post_reboot_verify",
-          "固件刷写完成并已向蓝牙芯片发送重启命令！请等待约 2–3 秒后点击【升级后重连核验新版本】，读取正常态版本号完成最终验收。",
-          { progress: 100, stats }
-        );
+        if (round.usesHostBridge && this.hostBleSupported) {
+          this.setPhase(
+            "awaiting_post_reboot_verify",
+            "固件刷写完成并已向蓝牙芯片发送重启命令！正在等待芯片重启并自动重连核验新版本…",
+            { progress: 100, stats }
+          );
+          void this._autoVerifyAfterRebootViaHostBridge(round);
+        } else {
+          this.setPhase(
+            "awaiting_post_reboot_verify",
+            "固件刷写完成并已向蓝牙芯片发送重启命令！请等待约 2–3 秒后点击【升级后重连核验新版本】，读取正常态版本号完成最终验收。",
+            { progress: 100, stats }
+          );
+        }
       });
     };
     cb.onCancelOTA = () => {
@@ -2365,6 +2868,50 @@ export class BtBleOtaController extends EventTarget {
     };
 
     this.otaWrapper.startOTA(otaDev, config, cb);
+  }
+
+  async _autoReconnectLoaderViaHostBridge(round) {
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    await wait(1400);
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      if (this.activeRound?.roundId !== round.roundId || this.phase !== "awaiting_loader_gesture") {
+        return;
+      }
+      if (!this.selectingDevice && !this.connectingBle) {
+        try {
+          await this.selectAndConnect({
+            forLoaderRelay: true,
+            confirmAmbiguousLoader: this.autoRelayConfirmAmbiguousLoader ?? undefined
+          });
+          return;
+        } catch {
+          // Wait and retry while chip transitions into Loader advertising.
+        }
+      }
+      await wait(1500);
+    }
+  }
+
+  async _autoVerifyAfterRebootViaHostBridge(round) {
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    await wait(2400);
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      if (this.activeRound?.roundId !== round.roundId || this.phase !== "awaiting_post_reboot_verify") {
+        return;
+      }
+      if (!this.selectingDevice && !this.connectingBle) {
+        try {
+          await this.selectAndConnect({
+            forPostRebootVerify: true,
+            confirmAmbiguousReadback: this.autoVerifyConfirmAmbiguousReadback ?? undefined
+          });
+          return;
+        } catch {
+          // Wait and retry while AC6323A finishes rebooting into normal app mode.
+        }
+      }
+      await wait(1800);
+    }
   }
 
   async verifyAndResumeLoaderRelay(loaderDeviceId, loaderName, info, confirmAmbiguousLoader) {
@@ -2798,7 +3345,7 @@ export class BtBleOtaController extends EventTarget {
       }
     }
     if (this.gattServer?.connected) {
-      try { this.gattServer.disconnect(); } catch { /* ignore */ }
+      try { await this.gattServer.disconnect(); } catch { /* ignore */ }
     }
     this.gattServer = null;
     this.writeChar = null;
