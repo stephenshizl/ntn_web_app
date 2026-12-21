@@ -451,18 +451,25 @@ export function encodeRawDataInput(input, format = "text") {
   return bytes;
 }
 
-export function decodeCtrl2RawAck(payload) {
+export function decodeCtrl2RawAck(payload, expectedLen = null) {
   if (!(payload instanceof Uint8Array) || payload.length !== 4) {
     throw new Error(`CTRL2 RAW_DATA_ACK 负载长度无效（期望 4 字节，收到 ${payload?.length ?? 0} 字节）`);
   }
   const status = payload[0];
   const error = payload[1];
   const acceptedLen = (payload[2] << 8) | payload[3];
+  const hasExpectedLen = Number.isInteger(expectedLen) && expectedLen > 0;
+  const isCleanOk = status === 0 && error === 0 && (!hasExpectedLen || acceptedLen === expectedLen);
+  const isCleanReject = status !== 0 && error !== 0 && acceptedLen === 0;
+  const abnormal = !isCleanOk && !isCleanReject;
   return {
-    ok: status === 0 && error === 0,
+    ok: isCleanOk,
+    abnormal,
+    unknownResult: abnormal,
     status,
     error,
-    acceptedLen
+    acceptedLen,
+    ...(hasExpectedLen ? { expectedLen } : {})
   };
 }
 
@@ -487,18 +494,36 @@ export function parseMcuDataSrc(jsonOrObj) {
   if (effective !== "RS232" && effective !== "SPP") {
     throw new Error("MCUDATASRC 响应缺少有效的 effective 来源字段");
   }
+  const readInt = (key, fallback = 0) => (
+    Object.prototype.hasOwnProperty.call(data, key) && Number.isInteger(data[key]) && data[key] >= 0
+      ? data[key]
+      : fallback
+  );
+  const btEnqueued = readInt("bt_enqueued", 0);
+  const btRejSrc = readInt("bt_rej_src", 0);
+  const btRejBusy = readInt("bt_rej_busy", 0);
+  const btRejFull = readInt("bt_rej_full", 0);
+  const btRejectedTotal = btRejSrc + btRejBusy + btRejFull;
+  const rs232Ignored = readInt("rs232_ignored", 0);
+  const queueDepth = Object.prototype.hasOwnProperty.call(data, "queue_depth") && Number.isInteger(data.queue_depth) && data.queue_depth >= 0
+    ? data.queue_depth
+    : null;
+  const queueLimit = readInt("queue_limit", 31);
+
   return {
     effective,
-    srcEpoch: Number.isInteger(data.src_epoch) ? data.src_epoch : 0,
+    srcEpoch: readInt("src_epoch", 0),
     busy: Boolean(data.busy),
     bridgeSync: Boolean(data.bridge_sync),
     btTxReady: Boolean(data.bt_tx_ready),
-    queueDepth: Number.isInteger(data.queue_depth) ? data.queue_depth : 0,
-    queueLimit: Number.isInteger(data.queue_limit) ? data.queue_limit : 31,
-    btRxOk: Number.isInteger(data.bt_rx_ok) ? data.bt_rx_ok : 0,
-    btRxReject: Number.isInteger(data.bt_rx_reject) ? data.bt_rx_reject : 0,
-    switchOk: Number.isInteger(data.switch_ok) ? data.switch_ok : 0,
-    switchReject: Number.isInteger(data.switch_reject) ? data.switch_reject : 0
+    queueDepth,
+    queueLimit,
+    rs232Ignored,
+    btEnqueued,
+    btRejSrc,
+    btRejBusy,
+    btRejFull,
+    btRejectedTotal
   };
 }
 

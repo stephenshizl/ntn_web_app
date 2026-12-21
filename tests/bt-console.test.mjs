@@ -2566,9 +2566,9 @@ test("[D6] CTRL2 0x09/0x0A raw data codec, payload boundary validation, 4B ACK a
   assert.equal(encodeRawDataInput("AA ".repeat(256), "hex").length, 256);
   assert.throws(() => encodeRawDataInput("AA ".repeat(257), "hex"), /超过 256/);
 
-  // 0x09 / 0x0A frame roundtrip
+  // 0x09 / 0x0A frame roundtrip + A2 expectedLen strict validation (4/4 OK, 4/0 & 4/3 abnormal unknown, reject 0 OK)
   const reqFrame = encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_REQ, 0x0042, hexBytes);
-  const ackPayloadOk = Uint8Array.of(0x00, 0x00, 0x01, 0x00); // status=0, err=0, accepted=256
+  const ackPayloadOk = Uint8Array.of(0x00, 0x00, 0x00, 0x04); // status=0, err=0, accepted=4
   const ackFrameOk = encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_ACK, 0x0042, ackPayloadOk);
   const dec = new Ctrl2Decoder();
   const decoded = [...dec.feed(reqFrame), ...dec.feed(ackFrameOk)];
@@ -2576,33 +2576,58 @@ test("[D6] CTRL2 0x09/0x0A raw data codec, payload boundary validation, 4B ACK a
   assert.equal(decoded[0].type, CTRL2_TYPE.RAW_DATA_REQ);
   assert.equal(decoded[0].requestId, 0x0042);
   assert.equal(bytesToHex(decoded[0].payload), "01 02 0A FF");
-  const ackOk = decodeCtrl2RawAck(decoded[1].payload);
-  assert.deepEqual(ackOk, { ok: true, status: 0, error: 0, acceptedLen: 256 });
+  const ackOk = decodeCtrl2RawAck(decoded[1].payload, 4);
+  assert.deepEqual(ackOk, { ok: true, abnormal: false, unknownResult: false, status: 0, error: 0, acceptedLen: 4, expectedLen: 4 });
 
-  const ackFull = decodeCtrl2RawAck(Uint8Array.of(0x01, 0x07, 0x00, 0x00));
-  assert.deepEqual(ackFull, { ok: false, status: 1, error: 7, acceptedLen: 0 });
+  const ackZeroAccepted = decodeCtrl2RawAck(Uint8Array.of(0x00, 0x00, 0x00, 0x00), 4);
+  assert.equal(ackZeroAccepted.ok, false);
+  assert.equal(ackZeroAccepted.abnormal, true);
+  assert.equal(ackZeroAccepted.unknownResult, true);
+
+  const ackShortAccepted = decodeCtrl2RawAck(Uint8Array.of(0x00, 0x00, 0x00, 0x03), 4);
+  assert.equal(ackShortAccepted.ok, false);
+  assert.equal(ackShortAccepted.abnormal, true);
+  assert.equal(ackShortAccepted.unknownResult, true);
+
+  const ackRejectBadLen = decodeCtrl2RawAck(Uint8Array.of(0x01, 0x07, 0x00, 0x04), 4);
+  assert.equal(ackRejectBadLen.ok, false);
+  assert.equal(ackRejectBadLen.abnormal, true);
+  assert.equal(ackRejectBadLen.unknownResult, true);
+
+  const ackFull = decodeCtrl2RawAck(Uint8Array.of(0x01, 0x07, 0x00, 0x00), 4);
+  assert.deepEqual(ackFull, { ok: false, abnormal: false, unknownResult: false, status: 1, error: 7, acceptedLen: 0, expectedLen: 4 });
   assert.match(formatRawDataAckError(7), /31/);
   assert.match(formatRawDataAckError(10), /桥接/);
-  assert.throws(() => decodeCtrl2RawAck(Uint8Array.of(0x00, 0x00, 0x00)), /4 字节/);
+  assert.throws(() => decodeCtrl2RawAck(Uint8Array.of(0x00, 0x00, 0x00), 4), /4 字节/);
 
+  // A1: exact real MCU AT+MCUDATASRC? fields (mcu_local_cmd.c:2660-2664)
   const ds = parseMcuDataSrc({
     effective: "SPP",
     src_epoch: 3,
     busy: false,
     bridge_sync: true,
     bt_tx_ready: true,
-    queue_depth: 5,
-    queue_limit: 31,
-    bt_rx_ok: 12,
-    bt_rx_reject: 1
+    rs232_ignored: 102,
+    bt_enqueued: 15,
+    bt_rej_src: 2,
+    bt_rej_busy: 3,
+    bt_rej_full: 1,
+    queue_limit: 31
   });
   assert.equal(ds.effective, "SPP");
   assert.equal(ds.btTxReady, true);
+  assert.equal(ds.queueDepth, null);
   assert.equal(ds.queueLimit, 31);
+  assert.equal(ds.btEnqueued, 15);
+  assert.equal(ds.btRejSrc, 2);
+  assert.equal(ds.btRejBusy, 3);
+  assert.equal(ds.btRejFull, 1);
+  assert.equal(ds.btRejectedTotal, 6);
+  assert.equal(ds.rs232Ignored, 102);
   assert.throws(() => parseMcuDataSrc({ effective: "USB" }), /effective/);
 });
 
-test("[D6] BtSppClient.sendRawData enforces single in-flight, 4B ACK matching, late ACK drop, and timeout=unknown with ZERO auto-resend", async () => {
+test("[D6] BtSppClient.sendRawData enforces single in-flight, 4B ACK length check (A2), late ACK drop, and timeout=unknown with ZERO auto-resend", async () => {
   let rawMode = "ok";
   let rawReqCount = 0;
   const port = makeFakeSerialPort({
@@ -2632,6 +2657,10 @@ test("[D6] BtSppClient.sendRawData enforces single in-flight, 4B ACK matching, l
               req.requestId,
               Uint8Array.of(0, 0, (len >>> 8) & 0xff, len & 0xff)
             ));
+          } else if (rawMode === "abnormal_0") {
+            reply(encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_ACK, req.requestId, Uint8Array.of(0, 0, 0, 0)));
+          } else if (rawMode === "abnormal_3") {
+            reply(encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_ACK, req.requestId, Uint8Array.of(0, 0, 0, 3)));
           } else if (rawMode === "reject_full") {
             reply(encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_ACK, req.requestId, Uint8Array.of(1, 7, 0, 0)));
           } else if (rawMode === "hang") {
@@ -2647,19 +2676,36 @@ test("[D6] BtSppClient.sendRawData enforces single in-flight, 4B ACK matching, l
   spp.addEventListener("lateFrame", ev => lateReasons.push(ev.detail.reason));
   await spp.connectStandardSpp();
 
-  // 1. Success ACK + wrong-id late ACK ignored
-  const okAck = await spp.sendRawData(Uint8Array.of(0x11, 0x22, 0x33));
+  // 1. Success ACK (4/4) + wrong-id late ACK ignored
+  const okAck = await spp.sendRawData(Uint8Array.of(0x11, 0x22, 0x33, 0x44));
   assert.equal(okAck.ok, true);
-  assert.equal(okAck.acceptedLen, 3);
+  assert.equal(okAck.acceptedLen, 4);
+  assert.equal(okAck.unknownResult, false);
   assert.deepEqual(lateReasons, ["unmatched_raw_ack"]);
 
-  // 2. Device queue-full error=7 ACK
+  // 2. A2: Abnormal 4/0 and 4/3 ACKs MUST NOT be ok and MUST mark unknownResult=true with 0 resend
+  const beforeAbn = rawReqCount;
+  rawMode = "abnormal_0";
+  const abn0 = await spp.sendRawData(Uint8Array.of(0x01, 0x02, 0x03, 0x04));
+  assert.equal(abn0.ok, false);
+  assert.equal(abn0.unknownResult, true);
+  assert.equal(abn0.acceptedLen, 0);
+
+  rawMode = "abnormal_3";
+  const abn3 = await spp.sendRawData(Uint8Array.of(0x01, 0x02, 0x03, 0x04));
+  assert.equal(abn3.ok, false);
+  assert.equal(abn3.unknownResult, true);
+  assert.equal(abn3.acceptedLen, 3);
+  assert.equal(rawReqCount, beforeAbn + 2, "异常回执不得自动重发");
+
+  // 3. Device queue-full error=7 ACK (0 accepted)
   rawMode = "reject_full";
   const errAck = await spp.sendRawData(Uint8Array.of(0x44));
   assert.equal(errAck.ok, false);
+  assert.equal(errAck.unknownResult, false);
   assert.equal(errAck.error, 7);
 
-  // 3. Timeout => RAW_DATA_TIMEOUT_UNKNOWN + single in-flight lock + ZERO auto-resend
+  // 4. Timeout => RAW_DATA_TIMEOUT_UNKNOWN + single in-flight lock + ZERO auto-resend
   rawMode = "hang";
   const beforeCount = rawReqCount;
   const inflight = spp.sendRawData(Uint8Array.of(0x55, 0x66), { timeoutMs: 60 });
@@ -2667,19 +2713,21 @@ test("[D6] BtSppClient.sendRawData enforces single in-flight, 4B ACK matching, l
   await assert.rejects(inflight, err => err.code === "RAW_DATA_TIMEOUT_UNKNOWN" && err.unknownResult === true);
   assert.equal(rawReqCount, beforeCount + 1, "超时后必须零自动重发，且在途期间禁止第二包写入");
 
-  // 4. Disconnect aborts in-flight raw send cleanly
+  // 5. Disconnect aborts in-flight raw send cleanly
   const hang2 = spp.sendRawData(Uint8Array.of(0x88), { timeoutMs: 5000 });
   await spp.drainAndDisconnect("test_disconnect");
   await assert.rejects(hang2, /关闭|断开/);
 });
 
-test("[D6] BluetoothPageController gates Mode 1 BT raw data on AT+MCUCAP?, source switch readback, timeout unknown, and NTN_DOWNLINK display", async () => {
+test("[D6] BluetoothPageController A1 real MCU stats, A2 abnormal ACK, A3 switch readback failure, A4 zero post-ACK wait, and NTN_DOWNLINK", async () => {
   const { doc, makeEl } = makeMockDom();
   let capSupportsBtData = true;
   let effectiveSrc = "RS232";
   let effectiveMode = 1;
   let rawMode = "ok";
   let rawTxCount = 0;
+  let dataSrcQueryCount = 0;
+  let dataSrcQueryMode = "ok"; // "ok" | "error6" | "slow250"
 
   const port = makeFakeSerialPort({
     onWrite(chunk, reply) {
@@ -2699,14 +2747,22 @@ test("[D6] BluetoothPageController gates Mode 1 BT raw data on AT+MCUCAP?, sourc
               ? "+MCUCAP:{\"ctrl\":2,\"bt_data_src\":true,\"bt_raw_req\":9,\"bt_raw_ack\":10,\"bt_queue_limit\":31}"
               : "+MCUCAP:{\"ctrl\":2}");
           } else if (cmd === "AT+MCUDATASRC?") {
+            dataSrcQueryCount += 1;
             const ready = effectiveMode === 1 && effectiveSrc === "SPP";
-            sendOk(`+MCUDATASRC:{"effective":"${effectiveSrc}","src_epoch":2,"busy":false,"bridge_sync":true,"bt_tx_ready":${ready},"queue_depth":1,"queue_limit":31,"bt_rx_ok":${rawTxCount},"bt_rx_reject":0,"switch_ok":1,"switch_reject":0}`);
+            const realBody = `+MCUDATASRC:{"effective":"${effectiveSrc}","src_epoch":2,"busy":false,"bridge_sync":true,"bt_tx_ready":${ready},"rs232_ignored":10,"bt_enqueued":15,"bt_rej_src":2,"bt_rej_busy":3,"bt_rej_full":1,"queue_limit":31}`;
+            if (dataSrcQueryMode === "error6") {
+              reply(encodeCtrl2Frame(CTRL2_TYPE.LOCAL_FINAL, req.requestId, "\r\n+MCUERROR:6\r\nERROR\r\n"));
+            } else if (dataSrcQueryMode === "slow250") {
+              setTimeout(() => sendOk(realBody), 250);
+            } else {
+              sendOk(realBody);
+            }
           } else if (cmd === "AT+MCUDATASRC=SPP,RAM") {
             effectiveSrc = "SPP";
-            sendOk("+MCUAPPLY:{\"state\":\"APPLIED\",\"datasrc\":\"SPP\",\"persisted\":false,\"src_epoch\":2}");
+            sendOk("+MCUDATASRC:{\"state\":\"APPLIED\",\"effective\":\"SPP\",\"src_epoch\":2,\"persisted\":false}");
           } else if (cmd === "AT+MCUDATASRC=RS232,RAM") {
             effectiveSrc = "RS232";
-            sendOk("+MCUAPPLY:{\"state\":\"APPLIED\",\"datasrc\":\"RS232\",\"persisted\":false,\"src_epoch\":3}");
+            sendOk("+MCUDATASRC:{\"state\":\"APPLIED\",\"effective\":\"RS232\",\"src_epoch\":3,\"persisted\":false}");
           } else if (cmd === "AT+MCUBTNAME?") sendOk("+MCUBTNAME:{\"mode\":\"AUTO\",\"source\":\"IMEI\",\"state\":\"APPLIED\",\"desired\":\"NTN\",\"applied\":\"NTN\",\"mac\":\"A0:AE:AE:27:66:F0\",\"last_error\":0}");
           else if (cmd === "AT+MCUGNSS?") sendOk("+MCUGNSS:{\"configured\":true,\"valid\":false,\"age_ms\":4294967295}");
           else if (cmd === "AT+MCUTIME?") sendOk("+MCUTIME:0,,NONE,4294967295");
@@ -2716,6 +2772,8 @@ test("[D6] BluetoothPageController gates Mode 1 BT raw data on AT+MCUCAP?, sourc
           if (rawMode === "ok") {
             const len = req.payload.length;
             reply(encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_ACK, req.requestId, Uint8Array.of(0, 0, (len >>> 8) & 0xff, len & 0xff)));
+          } else if (rawMode === "abnormal_0") {
+            reply(encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_ACK, req.requestId, Uint8Array.of(0, 0, 0, 0)));
           }
         }
       }
@@ -2738,30 +2796,66 @@ test("[D6] BluetoothPageController gates Mode 1 BT raw data on AT+MCUCAP?, sourc
   assert.equal(makeEl("btRawSendBtn").disabled, true);
   assert.match(makeEl("btRawCapNotice").textContent, /bt_data_src=true/);
 
-  // 2. Supported firmware defaulting to RS232 => send still disabled until switched to SPP
+  // 2. A1: Supported firmware defaulting to RS232 displays real MCU stats (15 enqueued, 6 rejected, limit 31)
   capSupportsBtData = true;
   await page.queryDataSrcCapabilityAndStatus({ forceCap: true });
   assert.equal(makeEl("btDataSrcSppBtn").disabled, false);
   assert.equal(makeEl("btRawSendBtn").disabled, true);
+  assert.match(makeEl("btDataSrcDetailVal").textContent, /已入队：15/);
+  assert.match(makeEl("btDataSrcDetailVal").textContent, /拒绝：6/);
+  assert.match(makeEl("btDataSrcDetailVal").textContent, /上限 31 槽/);
 
-  // 3. Switch to SPP => readback unlocks send; send HEX payload succeeds
+  // 3. Switch to SPP => readback unlocks send; A4: send completes immediately with 0 extra AT+MCUDATASRC? blocking queries
   await page.switchDataSource("SPP");
   assert.equal(page.dataSrcState.effective, "SPP");
   assert.equal(makeEl("btRawSendBtn").disabled, false);
   makeEl("btRawFormatSelect").value = "hex";
   makeEl("btRawPayloadInput").value = "DE AD BE EF";
+
+  dataSrcQueryMode = "slow250";
+  const queriesBeforeSend = dataSrcQueryCount;
+  const t0 = Date.now();
   const ack = await page.sendBluetoothRawData();
+  const elapsed = Date.now() - t0;
   assert.equal(ack.ok, true);
   assert.equal(ack.acceptedLen, 4);
+  assert.equal(dataSrcQueryCount, queriesBeforeSend, "A4: 业务回执返回后不应同步插入阻塞式 AT+MCUDATASRC? 查询");
+  assert.ok(elapsed < 150, `A4: 收到有效0x0A回执应立即释放发送锁，实际耗时 ${elapsed} ms`);
   assert.match(makeEl("btRawSendStatus").textContent, /入队成功/);
+  dataSrcQueryMode = "ok";
 
-  // 4. Downlink NTN_DOWNLINK event updates dedicated downlink box
+  // 4. A2: Abnormal 4/0 ACK MUST display "结果未知" and NEVER "入队成功"
+  rawMode = "abnormal_0";
+  const abnAck = await page.sendBluetoothRawData();
+  assert.equal(abnAck.ok, false);
+  assert.equal(abnAck.unknownResult, true);
+  assert.match(makeEl("btRawSendStatus").textContent, /结果未知/);
+  assert.doesNotMatch(makeEl("btRawSendStatus").textContent, /入队成功/);
+  rawMode = "ok";
+
+  // 5. A3: When already SPP, switch write OK + readback +MCUERROR:6 MUST NOT reuse stale SPP or report confirmed
+  dataSrcQueryMode = "error6";
+  await assert.rejects(page.switchDataSource("SPP"), /回读确认失败|待重新确认/);
+  assert.equal(page.dataSrcState, null);
+  assert.equal(page.dataSrcUnconfirmed, true);
+  assert.equal(makeEl("btRawSendBtn").disabled, true, "A3: 回读失败后必须锁定发送按钮");
+  assert.match(makeEl("btRawSendStatus").textContent, /待重新确认/);
+  assert.match(makeEl("btDataSrcDetailVal").textContent, /上次读值：SPP/);
+  await assert.rejects(page.sendBluetoothRawData(), /未确认/);
+  dataSrcQueryMode = "ok";
+
+  // Refresh restores confirmed state
+  await page.queryDataSrcCapabilityAndStatus();
+  assert.equal(page.dataSrcUnconfirmed, false);
+  assert.equal(makeEl("btRawSendBtn").disabled, false);
+
+  // 6. Downlink NTN_DOWNLINK event updates dedicated downlink box
   port.pushRx(encodeCtrl2Frame(CTRL2_TYPE.EVENT, 0, "{\"event\":\"NTN_DOWNLINK\",\"socket_id\":1,\"hex\":\"48656C6C6F\"}"));
   await new Promise(r => setTimeout(r, 20));
   assert.match(makeEl("btRawDownlinkBox").textContent, /48 65 6C 6C 6F/);
   assert.match(makeEl("btRawDownlinkBox").textContent, /Hello/);
 
-  // 5. Switch back to RS232 => send immediately locked again
+  // 7. Switch back to RS232 => send immediately locked again
   await page.switchDataSource("RS232");
   assert.equal(makeEl("btRawSendBtn").disabled, true);
 

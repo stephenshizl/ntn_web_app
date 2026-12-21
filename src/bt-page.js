@@ -546,6 +546,8 @@ export class BluetoothPageController {
     this.lastNtnReply = null;
     this.mcuCap = null;
     this.dataSrcState = null;
+    this.lastKnownDataSrcState = null;
+    this.dataSrcUnconfirmed = false;
     this.dataSrcBusy = false;
     this.rawSendBusy = false;
     this.rawSendStatus = { kind: "idle", text: "" };
@@ -688,7 +690,9 @@ export class BluetoothPageController {
         this.selfTestBusy = false;
         this.dataSrcBusy = false;
         this.rawSendBusy = false;
+        this.lastKnownDataSrcState = this.dataSrcState ?? this.lastKnownDataSrcState;
         this.dataSrcState = null;
+        this.dataSrcUnconfirmed = true;
         this.renderRawDataPanel();
         const netAuto = this.byId("btNetAutoCheck");
         if (netAuto) netAuto.checked = false;
@@ -1542,6 +1546,8 @@ export class BluetoothPageController {
         this.lastNtnReply = null;
         this.mcuCap = null;
         this.dataSrcState = null;
+        this.lastKnownDataSrcState = null;
+        this.dataSrcUnconfirmed = false;
         this.dataSrcBusy = false;
         this.rawSendBusy = false;
         this.rawSendStatus = { kind: "idle", text: "" };
@@ -1918,6 +1924,8 @@ export class BluetoothPageController {
     this.lastNtnReply = null;
     this.mcuCap = null;
     this.dataSrcState = null;
+    this.lastKnownDataSrcState = null;
+    this.dataSrcUnconfirmed = false;
     this.dataSrcBusy = false;
     this.rawSendBusy = false;
     this.rawSendStatus = { kind: "idle", text: "" };
@@ -2086,12 +2094,27 @@ export class BluetoothPageController {
       }
       if (detail) detail.textContent = t("当前数传输入源：旧固件不支持");
     } else if (!ds) {
-      if (badge) { badge.textContent = t("待查询能力"); badge.className = "bt-pill"; }
-      if (capNotice) {
-        capNotice.textContent = t("正在查询或等待查询 AT+MCUCAP? / AT+MCUDATASRC? 状态。");
-        capNotice.className = "connection-message info";
+      const prev = this.lastKnownDataSrcState;
+      const pendingReconfirm = Boolean(this.dataSrcUnconfirmed);
+      if (badge) {
+        badge.textContent = t(pendingReconfirm ? "待重新确认" : "待查询能力");
+        badge.className = pendingReconfirm ? "bt-pill warn" : "bt-pill";
       }
-      if (detail) detail.textContent = t("当前数传输入源：— · 桥同步：— · 蓝牙可发：— · 队列：—");
+      if (capNotice) {
+        capNotice.textContent = t(pendingReconfirm
+          ? "当前数传来源尚未回读确认（发送已锁定），请点击【刷新数传状态】重新确认设备真实状态。"
+          : "正在查询或等待查询 AT+MCUCAP? / AT+MCUDATASRC? 状态。");
+        capNotice.className = pendingReconfirm ? "connection-message warn" : "connection-message info";
+      }
+      if (detail) {
+        if (prev) {
+          const qText = prev.queueDepth === null ? `上限 ${prev.queueLimit} 槽` : `${prev.queueDepth}/${prev.queueLimit}`;
+          detail.textContent =
+            `当前数传输入源：待重新确认（上次读值：${prev.effective} epoch=${prev.srcEpoch} · 队列${qText} · 已入队 ${prev.btEnqueued} · 拒绝 ${prev.btRejectedTotal}）`;
+        } else {
+          detail.textContent = t("当前数传输入源：— · 桥同步：— · 蓝牙可发：— · 队列上限：—");
+        }
+      }
     } else {
       const ready = ds.effective === "SPP" && ds.btTxReady;
       if (badge) {
@@ -2115,9 +2138,11 @@ export class BluetoothPageController {
         }
       }
       if (detail) {
+        const queueText = ds.queueDepth === null ? `上限 ${ds.queueLimit} 槽` : `${ds.queueDepth}/${ds.queueLimit}`;
         detail.textContent =
           `当前数传输入源：${ds.effective} (epoch=${ds.srcEpoch}) · 桥同步：${ds.bridgeSync ? "已同步" : "未同步"} · ` +
-          `蓝牙可发：${ds.btTxReady ? "是" : "否"} · 队列：${ds.queueDepth}/${ds.queueLimit} · 蓝牙成功/拒绝：${ds.btRxOk}/${ds.btRxReject}`;
+          `蓝牙可发：${ds.btTxReady ? "是" : "否"} · 队列：${queueText} · 已入队：${ds.btEnqueued} · ` +
+          `拒绝：${ds.btRejectedTotal} (源=${ds.btRejSrc}/忙=${ds.btRejBusy}/满=${ds.btRejFull}) · 串口忽略：${ds.rs232Ignored} B`;
       }
     }
 
@@ -2167,9 +2192,15 @@ export class BluetoothPageController {
       const srcText = await this.spp.sendLocal("AT+MCUDATASRC?", { timeoutMs: 7000 });
       if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
       if (!hasCtrl2LocalOk(srcText)) {
+        this.lastKnownDataSrcState = this.dataSrcState ?? this.lastKnownDataSrcState;
+        this.dataSrcState = null;
+        this.dataSrcUnconfirmed = true;
         throw new Error(`AT+MCUDATASRC? 查询失败：${String(srcText ?? "").trim()}`);
       }
-      this.dataSrcState = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
+      const parsed = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
+      this.dataSrcState = parsed;
+      this.lastKnownDataSrcState = parsed;
+      this.dataSrcUnconfirmed = false;
       this.renderRawDataPanel();
       return this.dataSrcState;
     } finally {
@@ -2191,6 +2222,10 @@ export class BluetoothPageController {
     const sessionToken = this.sppSessionToken;
     const sessionEpoch = this.spp.epoch;
     this.dataSrcBusy = true;
+    // Invalidate previous confirmed source BEFORE writing so failed readback can NEVER reuse stale state.
+    this.lastKnownDataSrcState = this.dataSrcState ?? this.lastKnownDataSrcState;
+    this.dataSrcState = null;
+    this.dataSrcUnconfirmed = true;
     this.rawSendStatus = { kind: "info", text: `正在切换业务数传输入源至 ${normalized} (RAM) 并回读核验…` };
     this.renderRawDataPanel();
     this.syncControls();
@@ -2200,16 +2235,27 @@ export class BluetoothPageController {
       const reply = await this.spp.sendLocal(cmd, { timeoutMs: 7000 });
       if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
       const writeOk = hasCtrl2LocalOk(reply);
-      // Always re-read AT+MCUDATASRC? so UI displays real device state even after a rejected switch.
+      // Always perform a fresh AT+MCUDATASRC? readback; ONLY a real OK + valid parse confirms state.
+      let freshState = null;
       let readErr = null;
       try {
         const srcText = await this.spp.sendLocal("AT+MCUDATASRC?", { timeoutMs: 7000 });
         if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
         if (hasCtrl2LocalOk(srcText)) {
-          this.dataSrcState = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
+          freshState = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
+        } else {
+          readErr = new Error(`AT+MCUDATASRC? 回读未返回 OK：${String(srcText ?? "").trim()}`);
         }
       } catch (err) {
         readErr = err;
+      }
+      if (freshState) {
+        this.dataSrcState = freshState;
+        this.lastKnownDataSrcState = freshState;
+        this.dataSrcUnconfirmed = false;
+      } else {
+        this.dataSrcState = null;
+        this.dataSrcUnconfirmed = true;
       }
       if (!writeOk) {
         const m = /\+MCUERROR:(\d+)/.exec(String(reply ?? ""));
@@ -2217,19 +2263,25 @@ export class BluetoothPageController {
         this.rawSendStatus = { kind: "error", text: `切换至 ${normalized} 被设备拒绝：${errHint}` };
         throw new Error(this.rawSendStatus.text);
       }
-      if (readErr) throw readErr;
-      if (this.dataSrcState?.effective !== normalized) {
+      if (readErr || !freshState) {
+        this.rawSendStatus = {
+          kind: "warn",
+          text: `切源写入已应答，但回读确认失败（待重新确认），已锁定发送，请刷新数传状态核对：${String(readErr?.message ?? "未获取到有效状态")}`
+        };
+        throw new Error(this.rawSendStatus.text);
+      }
+      if (freshState.effective !== normalized) {
         this.rawSendStatus = {
           kind: "error",
-          text: `切源回读不一致：期望 ${normalized}，设备当前有效来源为 ${this.dataSrcState?.effective ?? "未知"}`
+          text: `切源回读不一致：期望 ${normalized}，设备当前有效来源为 ${freshState.effective}`
         };
         throw new Error(this.rawSendStatus.text);
       }
       this.rawSendStatus = {
         kind: "ok",
-        text: `已切换并回读确认：当前有效数传来源 = ${this.dataSrcState.effective} (仅本次上电 RAM 生效，重启恢复 RS232)`
+        text: `已切换并回读确认：当前有效数传来源 = ${freshState.effective} (仅本次上电 RAM 生效，重启恢复 RS232)`
       };
-      return this.dataSrcState;
+      return freshState;
     } finally {
       this.dataSrcBusy = false;
       this.renderRawDataPanel();
@@ -2244,8 +2296,8 @@ export class BluetoothPageController {
     if (modeVal !== undefined && modeVal !== 1) {
       throw new Error("当前非模式 1 数据终端模式，禁止发送蓝牙业务数据");
     }
-    if (!this.dataSrcState || this.dataSrcState.effective !== "SPP" || !this.dataSrcState.btTxReady) {
-      throw new Error("当前数传来源非 SPP 或蓝牙未就绪，请先切换至蓝牙 SPP 数传并刷新状态");
+    if (this.dataSrcBusy || this.dataSrcUnconfirmed || !this.dataSrcState || this.dataSrcState.effective !== "SPP" || !this.dataSrcState.btTxReady) {
+      throw new Error("当前数传来源未确认或非 SPP 就绪态，请先切换至蓝牙 SPP 数传并刷新状态");
     }
     if (this.rawSendBusy || this.spp.pendingRaw) {
       throw new Error("上一包蓝牙业务数据仍在等待设备回执，单包在途期间禁止重复发送");
@@ -2270,6 +2322,11 @@ export class BluetoothPageController {
           kind: "ok",
           text: `入队成功：设备已接收 ${ack.acceptedLen} 字节 (#${ack.requestId}，HEX=${bytesToHex(payloadBytes).slice(0, 47)}${payloadBytes.length > 16 ? "…" : ""})`
         };
+      } else if (ack.abnormal || ack.unknownResult) {
+        this.rawSendStatus = {
+          kind: "warn",
+          text: `结果未知：收到异常入队回执（发送 ${ack.sentLen} B，status=${ack.status}, error=${ack.error}, accepted=${ack.acceptedLen} B），请刷新数传状态核对，系统已禁止自动重发。`
+        };
       } else {
         this.rawSendStatus = {
           kind: "error",
@@ -2277,23 +2334,15 @@ export class BluetoothPageController {
         };
       }
       this.renderRawDataPanel();
-      if (this.isSppSessionValid(sessionToken, sessionEpoch) && !this.spp.pendingLocal) {
-        try {
-          const srcText = await this.spp.sendLocal("AT+MCUDATASRC?", { timeoutMs: 4000 });
-          if (this.isSppSessionValid(sessionToken, sessionEpoch) && hasCtrl2LocalOk(srcText)) {
-            this.dataSrcState = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
-          }
-        } catch {
-          // Best-effort counter refresh; never override ACK outcome.
-        }
-      }
       return ack;
     } catch (err) {
       if (this.isSppSessionValid(sessionToken, sessionEpoch)) {
-        if (err?.code === "RAW_DATA_TIMEOUT_UNKNOWN") {
+        if (err?.code === "RAW_DATA_TIMEOUT_UNKNOWN" || err?.unknownResult) {
           this.rawSendStatus = {
             kind: "warn",
-            text: "结果未知：7 秒内未收到设备入队回执，请刷新数传状态核对队列与计数器，系统已禁止自动重发。"
+            text: err?.code === "RAW_DATA_TIMEOUT_UNKNOWN"
+              ? "结果未知：7 秒内未收到设备入队回执，请刷新数传状态核对队列与计数器，系统已禁止自动重发。"
+              : `结果未知：收到不完整或非法回执（${String(err?.message ?? err)}），请刷新数传状态核对，系统已禁止自动重发。`
           };
         } else {
           this.rawSendStatus = {
@@ -3086,7 +3135,10 @@ export class BluetoothPageController {
         try {
           const srcText = await this.spp.sendLocal("AT+MCUDATASRC?", { timeoutMs: 4000 });
           if (this.isSppSessionValid(sessionToken, sessionEpoch) && hasCtrl2LocalOk(srcText)) {
-            this.dataSrcState = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
+            const parsed = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
+            this.dataSrcState = parsed;
+            this.lastKnownDataSrcState = parsed;
+            this.dataSrcUnconfirmed = false;
             this.renderRawDataPanel();
           }
         } catch {

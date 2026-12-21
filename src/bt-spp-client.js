@@ -809,7 +809,7 @@ export class BtSppClient extends EventTarget {
     if (frame.type === CTRL2_TYPE.RAW_DATA_ACK) {
       if (this.pendingRaw && this.pendingRaw.epoch === epoch && this.pendingRaw.requestId === frame.requestId) {
         try {
-          const ack = decodeCtrl2RawAck(frame.payload);
+          const ack = decodeCtrl2RawAck(frame.payload, this.pendingRaw.sentLen);
           this.pendingRaw.resolve({
             ...ack,
             requestId: frame.requestId,
@@ -817,6 +817,7 @@ export class BtSppClient extends EventTarget {
           });
         } catch (err) {
           err.code = "MALFORMED_RAW_ACK";
+          err.unknownResult = true;
           this.pendingRaw.reject(err);
         }
       } else {
