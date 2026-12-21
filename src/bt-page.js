@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  BT_OTA_STATE,
   CTRL2_RAW_MAX_PAYLOAD,
   GNSS_UNKNOWN_AGE,
   bytesToHex,
@@ -9,6 +10,7 @@ import {
   encodeRawDataInput,
   extractPrefixedJson,
   extractPrefixedLine,
+  formatBtOtaState,
   formatDownlinkPreview,
   formatRawDataAckError,
   modemRegistrationLabel,
@@ -25,6 +27,13 @@ import {
 } from "./ctrl2-codec.js";
 import { RS232_BAUD_RATES } from "./protocol.js";
 import { BtSppClient, SPP_RAW_TIMEOUT_MS, hasCtrl2LocalOk } from "./bt-spp-client.js";
+import {
+  abortBtMcuOtaSession,
+  prepareBtMcuPackage,
+  queryBtMcuOtaStatus,
+  runBtMcuOtaUpload,
+  verifyBtMcuOtaAfterReboot
+} from "./bt-mcu-ota.js";
 import { onUiLanguageChange, t } from "./i18n.js";
 import { BtBleOtaController, evaluateBleCandidateSelection, normalizeMac } from "./bt-ble-ota.js";
 import { detectRuntimeCapabilities } from "./serial-client.js";
@@ -402,6 +411,31 @@ export function buildBluetoothConsoleMarkup() {
       </div>
     </section>
 
+    <section id="btMcuOtaPanel" class="panel span-2">
+      <div class="panel-title">
+        <div><span class="step">B7c</span><h2>MCU 主控固件蓝牙升级 (SPP · CTRL2 0x0B/0x0C)</h2></div>
+        <div class="bt-status-strip">
+          <span id="btMcuOtaBadge" class="bt-pill">未连接</span>
+        </div>
+      </div>
+      <p id="btMcuOtaNotice" class="connection-message info" role="status">连接业务蓝牙后自动核对 AT+MCUCAP? (bt_mcu_ota)。复用现有签名固件 (.bin / 整机 .hex)、MCUboot ECDSA-P256 验签及冻版 BL2 试启动机制，并完整保留有线 RS232 (19200) 救援通道。</p>
+      <div class="toolbar">
+        <label style="min-width:260px;flex:1">选择 MCU 签名固件 (.bin 或整机 .hex)
+          <input id="btMcuOtaFileInput" type="file" accept=".bin,.hex">
+        </label>
+        <button id="btMcuOtaRefreshBtn" type="button" disabled>查询升级状态</button>
+        <button id="btMcuOtaStartBtn" type="button" class="warn" disabled>开始蓝牙升级 MCU</button>
+        <button id="btMcuOtaAbortBtn" type="button" class="ghost" disabled>中止 / 清理会话</button>
+        <button id="btMcuOtaVerifyBtn" type="button" class="primary" disabled>重连后核验新版本</button>
+      </div>
+      <p id="btMcuOtaFileSummary" class="hint">尚未选择 MCU 固件文件（支持 app.signed.bin 或整机 .hex，自动提取并校对 NTHC 描述符与 SHA-256）。</p>
+      <div class="toolbar compact" style="align-items:center;gap:12px">
+        <progress id="btMcuOtaProgress" max="100" value="0" style="flex:1;height:14px"></progress>
+        <span id="btMcuOtaProgressText" class="muted" style="min-width:130px;text-align:right">0% (0 / 0 B)</span>
+      </div>
+      <p id="btMcuOtaDetailVal" class="hint" style="margin:6px 0 0">设备状态：—</p>
+    </section>
+
     <div class="terminal-log-grid span-2">
       <section class="panel">
         <div class="panel-title">
@@ -494,6 +528,9 @@ export class BluetoothPageController {
     this.ble = bleOta ?? new BtBleOtaController({
       assertNoExternalConflict: action => this.guardNoWiredConflict(action),
       beforeBleSession: async () => {
+        if (this.mcuOtaBusy) {
+          throw new Error("MCU 蓝牙升级正在进行中，禁止启动 BLE 升级");
+        }
         if (this.spp.isConnected() || this.spp.handshaking) {
           if (this.spp.isConnected() && this.currentSppMac) {
             this.handoffSppSnapshot = Object.freeze({
@@ -552,6 +589,13 @@ export class BluetoothPageController {
     this.rawSendBusy = false;
     this.rawSendStatus = { kind: "idle", text: "" };
     this.rawDownlinkLines = [];
+    this.mcuOtaPkg = null;
+    this.mcuOtaDeviceStatus = null;
+    this.mcuOtaBusy = false;
+    this.mcuOtaAbortRequested = false;
+    this.mcuOtaStatusBanner = { kind: "info", text: "" };
+    this.mcuOtaProgress = { sent: 0, total: 0 };
+    this.pendingMcuOtaVerify = null;
   }
 
   getRuntimeEnv() {
@@ -627,7 +671,8 @@ export class BluetoothPageController {
       this.gnssBusy ||
       this.selfTestBusy ||
       this.dataSrcBusy ||
-      this.rawSendBusy
+      this.rawSendBusy ||
+      this.mcuOtaBusy
     );
   }
 
@@ -693,7 +738,9 @@ export class BluetoothPageController {
         this.lastKnownDataSrcState = this.dataSrcState ?? this.lastKnownDataSrcState;
         this.dataSrcState = null;
         this.dataSrcUnconfirmed = true;
+        this.mcuOtaDeviceStatus = null;
         this.renderRawDataPanel();
+        this.renderMcuOtaPanel();
         const netAuto = this.byId("btNetAutoCheck");
         if (netAuto) netAuto.checked = false;
         const gnssAuto = this.byId("btGnssAutoCheck");
@@ -747,6 +794,7 @@ export class BluetoothPageController {
     }
     this.renderSettingsState();
     this.renderRawDataPanel();
+    this.renderMcuOtaPanel();
     this.renderLocalManualReply();
     this.renderNtnManualState();
   }
@@ -865,7 +913,7 @@ export class BluetoothPageController {
     if (!this.visible || this.externalExclusive || this.doc?.hidden) return;
     const now = Date.now();
 
-    if (this.spp.isConnected() && !this.isBleSessionBusy() && !this.isWiredBusy()) {
+    if (this.spp.isConnected() && !this.isBleSessionBusy() && !this.isWiredBusy() && !this.mcuOtaBusy) {
       if (
         this.byId("btGnssAutoCheck")?.checked &&
         !this.gnssBusy &&
@@ -1800,6 +1848,45 @@ export class BluetoothPageController {
       this.renderRawDownlinkBox();
     });
 
+    this.byId("btMcuOtaFileInput")?.addEventListener("change", event => this.runUiAction(async () => {
+      const file = event?.target?.files?.[0];
+      if (!file) {
+        this.mcuOtaPkg = null;
+        this.renderMcuOtaPanel();
+        return;
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      this.mcuOtaPkg = await prepareBtMcuPackage(bytes, file.name);
+      this.mcuOtaStatusBanner = {
+        kind: "ok",
+        text: `已加载 MCU 固件包 ${file.name}（${this.mcuOtaPkg.size} B，build=${this.mcuOtaPkg.build.slice(0, 16)}…，SHA-256=${this.mcuOtaPkg.sha256Hex.slice(0, 16)}…）`
+      };
+      this.appendBtLog(
+        `[MCU-OTA] 已加载 ${file.name} (${this.mcuOtaPkg.sourceKind}) size=${this.mcuOtaPkg.size} layout=${this.mcuOtaPkg.layout} abi=${this.mcuOtaPkg.bootAbi} build=${this.mcuOtaPkg.build}`
+      );
+      this.renderMcuOtaPanel();
+    }, "btMcuOtaNotice"));
+
+    this.byId("btMcuOtaRefreshBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("查询 MCU 蓝牙升级状态");
+      await this.refreshMcuOtaStatus();
+    }, "btMcuOtaNotice"));
+
+    this.byId("btMcuOtaStartBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("开始蓝牙升级 MCU 固件");
+      await this.startBluetoothMcuOta();
+    }, "btMcuOtaNotice"));
+
+    this.byId("btMcuOtaAbortBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("中止 MCU 蓝牙升级会话");
+      await this.abortBluetoothMcuOta();
+    }, "btMcuOtaNotice"));
+
+    this.byId("btMcuOtaVerifyBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("核验 MCU 蓝牙升级后新版本");
+      await this.verifyBluetoothMcuOtaAfterReboot();
+    }, "btMcuOtaNotice"));
+
     this.byId("btSendLocalBtn")?.addEventListener("click", () => this.runUiAction(async () => {
       this.guardNoWiredConflict("发送 MCU 本地命令");
       const cmd = String(this.byId("btLocalAtInput")?.value ?? "");
@@ -1930,6 +2017,18 @@ export class BluetoothPageController {
     this.rawSendBusy = false;
     this.rawSendStatus = { kind: "idle", text: "" };
     this.rawDownlinkLines = [];
+    this.mcuOtaDeviceStatus = null;
+    this.mcuOtaBusy = false;
+    this.mcuOtaAbortRequested = false;
+    if (this.pendingMcuOtaVerify) {
+      this.mcuOtaStatusBanner = {
+        kind: "warn",
+        text: `设备正在重启切换新固件（期望 build=${this.pendingMcuOtaVerify.expectedBuild.slice(0, 16)}…）。等待重启完成后请重新连接蓝牙 SPP，再点击【重连后核验新版本】。`
+      };
+    } else {
+      this.mcuOtaStatusBanner = { kind: "info", text: "" };
+    }
+    this.renderMcuOtaPanel();
 
     const netAuto = this.byId("btNetAutoCheck");
     if (netAuto) netAuto.checked = false;
@@ -2212,6 +2311,230 @@ export class BluetoothPageController {
     } finally {
       this.dataSrcBusy = false;
       this.renderRawDataPanel();
+      this.renderMcuOtaPanel();
+      this.syncControls();
+    }
+  }
+
+  renderMcuOtaPanel() {
+    const connected = this.spp.isConnected();
+    const capSupported = Boolean(this.mcuCap?.bt_mcu_ota);
+    const st = this.mcuOtaDeviceStatus;
+    const badge = this.byId("btMcuOtaBadge");
+    const notice = this.byId("btMcuOtaNotice");
+    const fileSummary = this.byId("btMcuOtaFileSummary");
+    const detail = this.byId("btMcuOtaDetailVal");
+    const prog = this.byId("btMcuOtaProgress");
+    const progText = this.byId("btMcuOtaProgressText");
+
+    if (fileSummary) {
+      if (this.mcuOtaPkg) {
+        fileSummary.textContent =
+          `已选固件：${this.mcuOtaPkg.fileName || "未命名"} (${this.mcuOtaPkg.sourceKind === "release_hex" ? "整机 HEX 提取" : "签名 BIN"}) · ` +
+          `大小 ${this.mcuOtaPkg.size} B · layout=${this.mcuOtaPkg.layout} · boot_abi=${this.mcuOtaPkg.bootAbi} · ` +
+          `build=${this.mcuOtaPkg.build}`;
+      } else {
+        fileSummary.textContent = t("尚未选择 MCU 固件文件（支持 app.signed.bin 或整机 .hex，自动提取并校对 NTHC 描述符与 SHA-256）。");
+      }
+    }
+
+    if (prog && progText) {
+      const total = this.mcuOtaProgress?.total || 0;
+      const sent = this.mcuOtaProgress?.sent || 0;
+      const pct = total > 0 ? Math.min(100, Math.round((sent * 100) / total)) : 0;
+      prog.value = pct;
+      progText.textContent = `${pct}% (${sent} / ${total} B)`;
+    }
+
+    if (badge) {
+      if (!connected) {
+        badge.textContent = this.pendingMcuOtaVerify ? t("等待重连核验") : t("未连接");
+        badge.className = this.pendingMcuOtaVerify ? "bt-pill warn" : "bt-pill";
+      } else if (this.mcuOtaBusy) {
+        badge.textContent = t("升级进行中");
+        badge.className = "bt-pill warn";
+      } else if (this.mcuCap && !capSupported) {
+        badge.textContent = t("固件不支持");
+        badge.className = "bt-pill warn";
+      } else if (this.pendingMcuOtaVerify) {
+        badge.textContent = t("待核验新版本");
+        badge.className = "bt-pill warn";
+      } else if (st) {
+        badge.textContent = st.confirmed && st.voltageOk && st.storageReady ? t("可发起升级") : t("前置条件未就绪");
+        badge.className = st.confirmed && st.voltageOk && st.storageReady ? "bt-pill ok" : "bt-pill warn";
+      } else {
+        badge.textContent = capSupported ? t("已支持 (待查状态)") : t("待查询能力");
+        badge.className = "bt-pill";
+      }
+    }
+
+    if (notice) {
+      if (this.mcuOtaStatusBanner?.text) {
+        notice.textContent = this.mcuOtaStatusBanner.text;
+        notice.className = `connection-message ${this.mcuOtaStatusBanner.kind || "info"}`;
+      } else if (!connected) {
+        notice.textContent = t("连接业务蓝牙后自动核对 AT+MCUCAP? (bt_mcu_ota)。复用现有签名固件 (.bin / 整机 .hex)、MCUboot ECDSA-P256 验签及冻版 BL2 试启动机制，并完整保留有线 RS232 (19200) 救援通道。");
+        notice.className = "connection-message info";
+      } else if (this.mcuCap && !capSupported) {
+        notice.textContent = t("当前设备固件 AT+MCUCAP? 未声明 bt_mcu_ota=true，已禁用蓝牙 MCU 升级入口（可继续使用有线 RS232 升级）。");
+        notice.className = "connection-message warn";
+      } else {
+        notice.textContent = t("当前设备支持经典蓝牙 SPP 升级 MCU 固件（CTRL2 0x0B/0x0C，512 B/帧）。请选择签名固件包后点击【开始蓝牙升级 MCU】。");
+        notice.className = "connection-message ok";
+      }
+    }
+
+    if (detail) {
+      if (st) {
+        detail.textContent =
+          `设备状态：${formatBtOtaState(st.state)} · confirmed=${st.confirmed ? "是" : "否"} · ` +
+          `供电=${st.voltageOk ? "正常" : "欠压"} · 下载槽=${st.storageReady ? "就绪" : "异常"} · ` +
+          `layout=${st.layout}/abi=${st.bootAbi}/上限=${st.maxSize} B · 当前 build=${st.build || "—"} · UID=${st.uid || "—"}`;
+      } else {
+        detail.textContent = t("设备状态：—");
+      }
+    }
+  }
+
+  async refreshMcuOtaStatus() {
+    if (!this.spp.isConnected()) throw new Error("蓝牙 SPP 尚未连接");
+    if (!this.mcuCap?.bt_mcu_ota) {
+      await this.queryDataSrcCapabilityAndStatus({ forceCap: true });
+    }
+    if (!this.mcuCap?.bt_mcu_ota) {
+      throw new Error("当前设备固件未声明支持蓝牙 MCU 升级 (bt_mcu_ota=false)");
+    }
+    const status = await queryBtMcuOtaStatus(this.spp);
+    this.mcuOtaDeviceStatus = status;
+    this.mcuOtaStatusBanner = {
+      kind: status.confirmed && status.voltageOk && status.storageReady ? "ok" : "warn",
+      text: `已获取 MCU 蓝牙升级状态：${formatBtOtaState(status.state)}（当前 build=${status.build || "—"}）`
+    };
+    this.appendBtLog(
+      `[MCU-OTA] STATUS state=${status.state} confirmed=${status.confirmed} voltage=${status.voltageOk} storage=${status.storageReady} build=${status.build} uid=${status.uid}`
+    );
+    this.renderMcuOtaPanel();
+    return status;
+  }
+
+  async startBluetoothMcuOta() {
+    if (!this.spp.isConnected()) throw new Error("蓝牙 SPP 尚未连接");
+    if (!this.mcuCap?.bt_mcu_ota) throw new Error("当前设备固件不支持蓝牙升级 MCU (bt_mcu_ota=false)");
+    if (!this.mcuOtaPkg) throw new Error("请先选择有效的 MCU 签名固件文件 (.bin 或 .hex)");
+    if (this.mcuOtaBusy) throw new Error("MCU 蓝牙升级正在进行中");
+
+    const ok = await this.confirmDialog?.(
+      `确认通过经典蓝牙 SPP 升级 MCU 主控固件？\n` +
+      `文件：${this.mcuOtaPkg.fileName}\n` +
+      `大小：${this.mcuOtaPkg.size} B\n` +
+      `目标构建：${this.mcuOtaPkg.build}\n` +
+      `升级过程将校验 SHA-256 与 ECDSA-P256 签名，并以试启动模式重启切换；若新版本未确认，冻版 BL2 将自动回退。`
+    );
+    if (!ok) return null;
+
+    const sessionToken = this.sppSessionToken;
+    const sessionEpoch = this.spp.epoch;
+    this.mcuOtaBusy = true;
+    this.mcuOtaAbortRequested = false;
+    this.mcuOtaProgress = { sent: 0, total: this.mcuOtaPkg.size };
+    this.syncControls();
+    this.renderMcuOtaPanel();
+
+    try {
+      const result = await runBtMcuOtaUpload({
+        spp: this.spp,
+        pkg: this.mcuOtaPkg,
+        shouldAbort: () => this.mcuOtaAbortRequested || !this.isSppSessionValid(sessionToken, sessionEpoch),
+        onStage: (stage, message) => {
+          this.mcuOtaStatusBanner = { kind: "info", text: message };
+          this.appendBtLog(`[MCU-OTA:${stage}] ${message}`);
+          this.renderMcuOtaPanel();
+        },
+        onProgress: (sent, total) => {
+          this.mcuOtaProgress = { sent, total };
+          this.renderMcuOtaPanel();
+        }
+      });
+      this.pendingMcuOtaVerify = {
+        expectedUid: result.beforeUid,
+        expectedBuild: result.expectedBuild,
+        beforeBuild: result.beforeBuild,
+        sha256Hex: result.sha256Hex
+      };
+      this.mcuOtaStatusBanner = {
+        kind: "ok",
+        text: `MCU 固件已验签并提交试启动重启（目标 build=${result.expectedBuild}）。请等待设备完成 BL2 换槽并重启，然后重新连接蓝牙并点击【重连后核验新版本】。`
+      };
+      this.appendBtLog(`[MCU-OTA] 已触发重启换槽 session=${result.sessionId} expectedBuild=${result.expectedBuild}`);
+      return result;
+    } catch (err) {
+      this.mcuOtaStatusBanner = {
+        kind: err?.cancelled ? "warn" : "error",
+        text: String(err?.message ?? err)
+      };
+      throw err;
+    } finally {
+      this.mcuOtaBusy = false;
+      this.mcuOtaAbortRequested = false;
+      this.renderMcuOtaPanel();
+      this.syncControls();
+    }
+  }
+
+  async abortBluetoothMcuOta() {
+    if (!this.spp.isConnected()) throw new Error("蓝牙 SPP 尚未连接");
+    if (this.mcuOtaBusy) {
+      this.mcuOtaAbortRequested = true;
+      this.mcuOtaStatusBanner = { kind: "warn", text: "已请求中止当前分片传输，等待当前帧返回后发送 ABORT…" };
+      this.renderMcuOtaPanel();
+      return null;
+    }
+    const resp = await abortBtMcuOtaSession(this.spp, this.mcuOtaDeviceStatus?.sessionId || 0);
+    this.mcuOtaStatusBanner = { kind: "ok", text: "已向设备发送 ABORT 并清理蓝牙升级会话。" };
+    this.appendBtLog(`[MCU-OTA] ABORT ok state=${resp.state}`);
+    await this.refreshMcuOtaStatus().catch(() => {});
+    return resp;
+  }
+
+  async verifyBluetoothMcuOtaAfterReboot() {
+    if (!this.spp.isConnected()) throw new Error("请先重新连接重启完成后的蓝牙终端");
+    const expectedBuild = this.pendingMcuOtaVerify?.expectedBuild || this.mcuOtaPkg?.build || "";
+    const expectedUid = this.pendingMcuOtaVerify?.expectedUid || "";
+    if (!expectedBuild) {
+      throw new Error("缺少待核验的目标固件构建标识（请先选择目标固件或先执行一次蓝牙升级）");
+    }
+    this.mcuOtaBusy = true;
+    this.mcuOtaStatusBanner = { kind: "info", text: "正在核对设备 UID 与 AT+MCUOTASTAT?（等待新固件自动确认）…" };
+    this.renderMcuOtaPanel();
+    this.syncControls();
+    try {
+      const res = await verifyBtMcuOtaAfterReboot({
+        spp: this.spp,
+        expectedUid,
+        expectedBuild,
+        onPoll: ({ attempt, maxAttempts, build, confirmed }) => {
+          this.mcuOtaStatusBanner = {
+            kind: "info",
+            text: `正在核验 (${attempt}/${maxAttempts})：build=${build || "—"}，confirmed=${confirmed ? "true" : "false"}…`
+          };
+          this.renderMcuOtaPanel();
+        }
+      });
+      if (res.ok) {
+        this.pendingMcuOtaVerify = null;
+        this.mcuOtaStatusBanner = {
+          kind: "ok",
+          text: `MCU 蓝牙升级核验通过！UID=${res.uid || "—"}，新固件 build=${res.build} 已运行并确认 (confirmed=true)。`
+        };
+      } else {
+        this.mcuOtaStatusBanner = { kind: "error", text: res.reason };
+      }
+      this.appendBtLog(`[MCU-OTA] VERIFY ok=${res.ok} uid=${res.uid} build=${res.build} confirmed=${res.confirmed} reason=${res.reason}`);
+      await this.refreshMcuOtaStatus().catch(() => {});
+      return res;
+    } finally {
+      this.mcuOtaBusy = false;
+      this.renderMcuOtaPanel();
       this.syncControls();
     }
   }
@@ -2291,6 +2614,230 @@ export class BluetoothPageController {
     } finally {
       this.dataSrcBusy = false;
       this.renderRawDataPanel();
+      this.renderMcuOtaPanel();
+      this.syncControls();
+    }
+  }
+
+  renderMcuOtaPanel() {
+    const connected = this.spp.isConnected();
+    const capSupported = Boolean(this.mcuCap?.bt_mcu_ota);
+    const st = this.mcuOtaDeviceStatus;
+    const badge = this.byId("btMcuOtaBadge");
+    const notice = this.byId("btMcuOtaNotice");
+    const fileSummary = this.byId("btMcuOtaFileSummary");
+    const detail = this.byId("btMcuOtaDetailVal");
+    const prog = this.byId("btMcuOtaProgress");
+    const progText = this.byId("btMcuOtaProgressText");
+
+    if (fileSummary) {
+      if (this.mcuOtaPkg) {
+        fileSummary.textContent =
+          `已选固件：${this.mcuOtaPkg.fileName || "未命名"} (${this.mcuOtaPkg.sourceKind === "release_hex" ? "整机 HEX 提取" : "签名 BIN"}) · ` +
+          `大小 ${this.mcuOtaPkg.size} B · layout=${this.mcuOtaPkg.layout} · boot_abi=${this.mcuOtaPkg.bootAbi} · ` +
+          `build=${this.mcuOtaPkg.build}`;
+      } else {
+        fileSummary.textContent = t("尚未选择 MCU 固件文件（支持 app.signed.bin 或整机 .hex，自动提取并校对 NTHC 描述符与 SHA-256）。");
+      }
+    }
+
+    if (prog && progText) {
+      const total = this.mcuOtaProgress?.total || 0;
+      const sent = this.mcuOtaProgress?.sent || 0;
+      const pct = total > 0 ? Math.min(100, Math.round((sent * 100) / total)) : 0;
+      prog.value = pct;
+      progText.textContent = `${pct}% (${sent} / ${total} B)`;
+    }
+
+    if (badge) {
+      if (!connected) {
+        badge.textContent = this.pendingMcuOtaVerify ? t("等待重连核验") : t("未连接");
+        badge.className = this.pendingMcuOtaVerify ? "bt-pill warn" : "bt-pill";
+      } else if (this.mcuOtaBusy) {
+        badge.textContent = t("升级进行中");
+        badge.className = "bt-pill warn";
+      } else if (this.mcuCap && !capSupported) {
+        badge.textContent = t("固件不支持");
+        badge.className = "bt-pill warn";
+      } else if (this.pendingMcuOtaVerify) {
+        badge.textContent = t("待核验新版本");
+        badge.className = "bt-pill warn";
+      } else if (st) {
+        badge.textContent = st.confirmed && st.voltageOk && st.storageReady ? t("可发起升级") : t("前置条件未就绪");
+        badge.className = st.confirmed && st.voltageOk && st.storageReady ? "bt-pill ok" : "bt-pill warn";
+      } else {
+        badge.textContent = capSupported ? t("已支持 (待查状态)") : t("待查询能力");
+        badge.className = "bt-pill";
+      }
+    }
+
+    if (notice) {
+      if (this.mcuOtaStatusBanner?.text) {
+        notice.textContent = this.mcuOtaStatusBanner.text;
+        notice.className = `connection-message ${this.mcuOtaStatusBanner.kind || "info"}`;
+      } else if (!connected) {
+        notice.textContent = t("连接业务蓝牙后自动核对 AT+MCUCAP? (bt_mcu_ota)。复用现有签名固件 (.bin / 整机 .hex)、MCUboot ECDSA-P256 验签及冻版 BL2 试启动机制，并完整保留有线 RS232 (19200) 救援通道。");
+        notice.className = "connection-message info";
+      } else if (this.mcuCap && !capSupported) {
+        notice.textContent = t("当前设备固件 AT+MCUCAP? 未声明 bt_mcu_ota=true，已禁用蓝牙 MCU 升级入口（可继续使用有线 RS232 升级）。");
+        notice.className = "connection-message warn";
+      } else {
+        notice.textContent = t("当前设备支持经典蓝牙 SPP 升级 MCU 固件（CTRL2 0x0B/0x0C，512 B/帧）。请选择签名固件包后点击【开始蓝牙升级 MCU】。");
+        notice.className = "connection-message ok";
+      }
+    }
+
+    if (detail) {
+      if (st) {
+        detail.textContent =
+          `设备状态：${formatBtOtaState(st.state)} · confirmed=${st.confirmed ? "是" : "否"} · ` +
+          `供电=${st.voltageOk ? "正常" : "欠压"} · 下载槽=${st.storageReady ? "就绪" : "异常"} · ` +
+          `layout=${st.layout}/abi=${st.bootAbi}/上限=${st.maxSize} B · 当前 build=${st.build || "—"} · UID=${st.uid || "—"}`;
+      } else {
+        detail.textContent = t("设备状态：—");
+      }
+    }
+  }
+
+  async refreshMcuOtaStatus() {
+    if (!this.spp.isConnected()) throw new Error("蓝牙 SPP 尚未连接");
+    if (!this.mcuCap?.bt_mcu_ota) {
+      await this.queryDataSrcCapabilityAndStatus({ forceCap: true });
+    }
+    if (!this.mcuCap?.bt_mcu_ota) {
+      throw new Error("当前设备固件未声明支持蓝牙 MCU 升级 (bt_mcu_ota=false)");
+    }
+    const status = await queryBtMcuOtaStatus(this.spp);
+    this.mcuOtaDeviceStatus = status;
+    this.mcuOtaStatusBanner = {
+      kind: status.confirmed && status.voltageOk && status.storageReady ? "ok" : "warn",
+      text: `已获取 MCU 蓝牙升级状态：${formatBtOtaState(status.state)}（当前 build=${status.build || "—"}）`
+    };
+    this.appendBtLog(
+      `[MCU-OTA] STATUS state=${status.state} confirmed=${status.confirmed} voltage=${status.voltageOk} storage=${status.storageReady} build=${status.build} uid=${status.uid}`
+    );
+    this.renderMcuOtaPanel();
+    return status;
+  }
+
+  async startBluetoothMcuOta() {
+    if (!this.spp.isConnected()) throw new Error("蓝牙 SPP 尚未连接");
+    if (!this.mcuCap?.bt_mcu_ota) throw new Error("当前设备固件不支持蓝牙升级 MCU (bt_mcu_ota=false)");
+    if (!this.mcuOtaPkg) throw new Error("请先选择有效的 MCU 签名固件文件 (.bin 或 .hex)");
+    if (this.mcuOtaBusy) throw new Error("MCU 蓝牙升级正在进行中");
+
+    const ok = await this.confirmDialog?.(
+      `确认通过经典蓝牙 SPP 升级 MCU 主控固件？\n` +
+      `文件：${this.mcuOtaPkg.fileName}\n` +
+      `大小：${this.mcuOtaPkg.size} B\n` +
+      `目标构建：${this.mcuOtaPkg.build}\n` +
+      `升级过程将校验 SHA-256 与 ECDSA-P256 签名，并以试启动模式重启切换；若新版本未确认，冻版 BL2 将自动回退。`
+    );
+    if (!ok) return null;
+
+    const sessionToken = this.sppSessionToken;
+    const sessionEpoch = this.spp.epoch;
+    this.mcuOtaBusy = true;
+    this.mcuOtaAbortRequested = false;
+    this.mcuOtaProgress = { sent: 0, total: this.mcuOtaPkg.size };
+    this.syncControls();
+    this.renderMcuOtaPanel();
+
+    try {
+      const result = await runBtMcuOtaUpload({
+        spp: this.spp,
+        pkg: this.mcuOtaPkg,
+        shouldAbort: () => this.mcuOtaAbortRequested || !this.isSppSessionValid(sessionToken, sessionEpoch),
+        onStage: (stage, message) => {
+          this.mcuOtaStatusBanner = { kind: "info", text: message };
+          this.appendBtLog(`[MCU-OTA:${stage}] ${message}`);
+          this.renderMcuOtaPanel();
+        },
+        onProgress: (sent, total) => {
+          this.mcuOtaProgress = { sent, total };
+          this.renderMcuOtaPanel();
+        }
+      });
+      this.pendingMcuOtaVerify = {
+        expectedUid: result.beforeUid,
+        expectedBuild: result.expectedBuild,
+        beforeBuild: result.beforeBuild,
+        sha256Hex: result.sha256Hex
+      };
+      this.mcuOtaStatusBanner = {
+        kind: "ok",
+        text: `MCU 固件已验签并提交试启动重启（目标 build=${result.expectedBuild}）。请等待设备完成 BL2 换槽并重启，然后重新连接蓝牙并点击【重连后核验新版本】。`
+      };
+      this.appendBtLog(`[MCU-OTA] 已触发重启换槽 session=${result.sessionId} expectedBuild=${result.expectedBuild}`);
+      return result;
+    } catch (err) {
+      this.mcuOtaStatusBanner = {
+        kind: err?.cancelled ? "warn" : "error",
+        text: String(err?.message ?? err)
+      };
+      throw err;
+    } finally {
+      this.mcuOtaBusy = false;
+      this.mcuOtaAbortRequested = false;
+      this.renderMcuOtaPanel();
+      this.syncControls();
+    }
+  }
+
+  async abortBluetoothMcuOta() {
+    if (!this.spp.isConnected()) throw new Error("蓝牙 SPP 尚未连接");
+    if (this.mcuOtaBusy) {
+      this.mcuOtaAbortRequested = true;
+      this.mcuOtaStatusBanner = { kind: "warn", text: "已请求中止当前分片传输，等待当前帧返回后发送 ABORT…" };
+      this.renderMcuOtaPanel();
+      return null;
+    }
+    const resp = await abortBtMcuOtaSession(this.spp, this.mcuOtaDeviceStatus?.sessionId || 0);
+    this.mcuOtaStatusBanner = { kind: "ok", text: "已向设备发送 ABORT 并清理蓝牙升级会话。" };
+    this.appendBtLog(`[MCU-OTA] ABORT ok state=${resp.state}`);
+    await this.refreshMcuOtaStatus().catch(() => {});
+    return resp;
+  }
+
+  async verifyBluetoothMcuOtaAfterReboot() {
+    if (!this.spp.isConnected()) throw new Error("请先重新连接重启完成后的蓝牙终端");
+    const expectedBuild = this.pendingMcuOtaVerify?.expectedBuild || this.mcuOtaPkg?.build || "";
+    const expectedUid = this.pendingMcuOtaVerify?.expectedUid || "";
+    if (!expectedBuild) {
+      throw new Error("缺少待核验的目标固件构建标识（请先选择目标固件或先执行一次蓝牙升级）");
+    }
+    this.mcuOtaBusy = true;
+    this.mcuOtaStatusBanner = { kind: "info", text: "正在核对设备 UID 与 AT+MCUOTASTAT?（等待新固件自动确认）…" };
+    this.renderMcuOtaPanel();
+    this.syncControls();
+    try {
+      const res = await verifyBtMcuOtaAfterReboot({
+        spp: this.spp,
+        expectedUid,
+        expectedBuild,
+        onPoll: ({ attempt, maxAttempts, build, confirmed }) => {
+          this.mcuOtaStatusBanner = {
+            kind: "info",
+            text: `正在核验 (${attempt}/${maxAttempts})：build=${build || "—"}，confirmed=${confirmed ? "true" : "false"}…`
+          };
+          this.renderMcuOtaPanel();
+        }
+      });
+      if (res.ok) {
+        this.pendingMcuOtaVerify = null;
+        this.mcuOtaStatusBanner = {
+          kind: "ok",
+          text: `MCU 蓝牙升级核验通过！UID=${res.uid || "—"}，新固件 build=${res.build} 已运行并确认 (confirmed=true)。`
+        };
+      } else {
+        this.mcuOtaStatusBanner = { kind: "error", text: res.reason };
+      }
+      this.appendBtLog(`[MCU-OTA] VERIFY ok=${res.ok} uid=${res.uid} build=${res.build} confirmed=${res.confirmed} reason=${res.reason}`);
+      await this.refreshMcuOtaStatus().catch(() => {});
+      return res;
+    } finally {
+      this.mcuOtaBusy = false;
+      this.renderMcuOtaPanel();
       this.syncControls();
     }
   }
@@ -3495,20 +4042,20 @@ export class BluetoothPageController {
       if (el) el.disabled = Boolean(val);
     };
 
-    setDisabled("btBleConnectBtn", !this.ble.isSupported() || bleSessionBusy || this.confirmingAction);
+    setDisabled("btBleConnectBtn", !this.ble.isSupported() || bleSessionBusy || this.confirmingAction || this.mcuOtaBusy);
     setDisabled("btBleDisconnectBtn", !bleCanAbortOrDisconnect);
-    setDisabled("btBleScanBtn", !this.ble.isSupported() || this.scanningBle || bleSessionBusy || this.confirmingAction);
+    setDisabled("btBleScanBtn", !this.ble.isSupported() || this.scanningBle || bleSessionBusy || this.confirmingAction || this.mcuOtaBusy);
     setDisabled(
       "btBleReadWiredBtn",
-      !this.wiredSerialContext?.connected || typeof this.queryWiredBtContext !== "function" || this.isWiredBusy() || this.scanningBle || bleSessionBusy
+      !this.wiredSerialContext?.connected || typeof this.queryWiredBtContext !== "function" || this.isWiredBusy() || this.scanningBle || bleSessionBusy || this.mcuOtaBusy
     );
     setDisabled(
       "btBleConnectSelectedBtn",
-      !this.ble.isSupported() || !this.selectedCandidateKey || this.scanningBle || bleSessionBusy || this.confirmingAction
+      !this.ble.isSupported() || !this.selectedCandidateKey || this.scanningBle || bleSessionBusy || this.confirmingAction || this.mcuOtaBusy
     );
-    setDisabled("btBleFileInput", bleUpdating || this.confirmingAction || this.ble.phase === "awaiting_loader_gesture");
-    setDisabled("btBleManifestInput", bleUpdating || this.confirmingAction || this.ble.phase === "awaiting_loader_gesture");
-    setDisabled("btBleStartBtn", this.confirmingAction || !this.ble.canStartUpgrade());
+    setDisabled("btBleFileInput", bleUpdating || this.confirmingAction || this.ble.phase === "awaiting_loader_gesture" || this.mcuOtaBusy);
+    setDisabled("btBleManifestInput", bleUpdating || this.confirmingAction || this.ble.phase === "awaiting_loader_gesture" || this.mcuOtaBusy);
+    setDisabled("btBleStartBtn", this.confirmingAction || this.mcuOtaBusy || !this.ble.canStartUpgrade());
 
     const env = this.getRuntimeEnv();
     setDisabled("btSppConnectBtn", !this.spp.isSupported() || sppConn || sppHandshaking || bleSessionBusy);
@@ -3520,7 +4067,7 @@ export class BluetoothPageController {
     setDisabled("btSppCancelBtn", !sppHandshaking);
     setDisabled("btSppDisconnectBtn", !sppConn && !sppHandshaking);
 
-    const bizLocked = !sppConn || bleSessionBusy || this.settingsBusy || this.selfTestBusy || this.dataSrcBusy || this.rawSendBusy;
+    const bizLocked = !sppConn || bleSessionBusy || this.settingsBusy || this.selfTestBusy || this.dataSrcBusy || this.rawSendBusy || this.mcuOtaBusy;
     for (const id of [
       "btVerQueryBtn",
       "btStatQueryBtn",
@@ -3561,6 +4108,19 @@ export class BluetoothPageController {
       !this.spp.pendingRaw
     );
     setDisabled("btRawSendBtn", !canSendRaw);
+
+    const otaCapSupported = Boolean(this.mcuCap?.bt_mcu_ota);
+    setDisabled("btMcuOtaFileInput", this.mcuOtaBusy || bleSessionBusy);
+    setDisabled("btMcuOtaRefreshBtn", bizLocked || !otaCapSupported);
+    setDisabled("btMcuOtaStartBtn", bizLocked || !otaCapSupported || !this.mcuOtaPkg);
+    setDisabled(
+      "btMcuOtaAbortBtn",
+      !sppConn || bleSessionBusy || (!this.mcuOtaBusy && !otaCapSupported)
+    );
+    setDisabled(
+      "btMcuOtaVerifyBtn",
+      bizLocked || (!this.pendingMcuOtaVerify && !this.mcuOtaPkg)
+    );
   }
 }
 

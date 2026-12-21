@@ -23,7 +23,9 @@ export const CTRL2_TYPE = Object.freeze({
   NTN_FINAL: 0x07,
   LOCAL_PENDING: 0x08,
   RAW_DATA_REQ: 0x09,
-  RAW_DATA_ACK: 0x0a
+  RAW_DATA_ACK: 0x0a,
+  OTA_REQ: 0x0b,
+  OTA_RESP: 0x0c
 });
 
 export function ctrl2TypeName(type) {
@@ -38,6 +40,8 @@ export function ctrl2TypeName(type) {
     case CTRL2_TYPE.LOCAL_PENDING: return "LOCAL_PENDING";
     case CTRL2_TYPE.RAW_DATA_REQ: return "RAW_DATA_REQ";
     case CTRL2_TYPE.RAW_DATA_ACK: return "RAW_DATA_ACK";
+    case CTRL2_TYPE.OTA_REQ: return "OTA_REQ";
+    case CTRL2_TYPE.OTA_RESP: return "OTA_RESP";
     default: return `TYPE_0x${(type & 0xff).toString(16).toUpperCase().padStart(2, "0")}`;
   }
 }
@@ -534,5 +538,169 @@ export function formatDownlinkPreview(bytes) {
     return text.replace(/[^\x20-\x7e\u00a0-\uffff]/g, ".");
   } catch {
     return "";
+  }
+}
+
+export const BT_OTA_TARGET_MCU = 1;
+export const BT_OTA_CHUNK_MAX = 512;
+export const BT_OTA_RESP_HDR_LEN = 16;
+
+export const BT_OTA_OP = Object.freeze({
+  STATUS: 0x01,
+  BEGIN: 0x02,
+  DATA: 0x03,
+  FINISH: 0x04,
+  ABORT: 0x05,
+  REBOOT: 0x06
+});
+
+export const BT_OTA_ERR = Object.freeze({
+  OK: 0,
+  FORMAT: 1,
+  NOT_CONFIRMED: 2,
+  STORAGE: 3,
+  BAD_IMAGE: 4,
+  LOW_POWER: 5,
+  BUSY: 6,
+  SESSION: 7,
+  OFFSET: 8,
+  STATE: 9,
+  COMMIT: 10
+});
+
+export const BT_OTA_STATE = Object.freeze({
+  IDLE: 0,
+  RECEIVING: 1,
+  VERIFYING: 2,
+  READY_TO_REBOOT: 3,
+  REBOOTING: 4,
+  FAILED: 5
+});
+
+function writeBe32(buf, off, value) {
+  const v = value >>> 0;
+  buf[off] = (v >>> 24) & 0xff;
+  buf[off + 1] = (v >>> 16) & 0xff;
+  buf[off + 2] = (v >>> 8) & 0xff;
+  buf[off + 3] = v & 0xff;
+}
+
+function readBe32(buf, off) {
+  return (
+    ((buf[off] << 24) >>> 0) |
+    ((buf[off + 1] & 0xff) << 16) |
+    ((buf[off + 2] & 0xff) << 8) |
+    (buf[off + 3] & 0xff)
+  ) >>> 0;
+}
+
+export function encodeBtOtaStatusReq(target = BT_OTA_TARGET_MCU) {
+  return Uint8Array.of(BT_OTA_OP.STATUS, target & 0xff, 0, 0);
+}
+
+export function encodeBtOtaBeginReq({ totalSize, sha256, buildId, target = BT_OTA_TARGET_MCU }) {
+  if (!Number.isInteger(totalSize) || totalSize <= 0) {
+    throw new RangeError("MCU OTA totalSize 无效");
+  }
+  if (!(sha256 instanceof Uint8Array) || sha256.length !== 32) {
+    throw new RangeError("MCU OTA sha256 需为 32 字节");
+  }
+  if (!(buildId instanceof Uint8Array) || buildId.length !== 16) {
+    throw new RangeError("MCU OTA buildId 需为 16 字节");
+  }
+  const buf = new Uint8Array(56);
+  buf[0] = BT_OTA_OP.BEGIN;
+  buf[1] = target & 0xff;
+  writeBe32(buf, 4, totalSize);
+  buf.set(sha256, 8);
+  buf.set(buildId, 40);
+  return buf;
+}
+
+export function encodeBtOtaDataReq({ sessionId, offset, chunk, target = BT_OTA_TARGET_MCU }) {
+  if (!(chunk instanceof Uint8Array) || chunk.length < 1 || chunk.length > BT_OTA_CHUNK_MAX) {
+    throw new RangeError(`MCU OTA DATA 分片需为 1–${BT_OTA_CHUNK_MAX} 字节`);
+  }
+  const buf = new Uint8Array(12 + chunk.length);
+  buf[0] = BT_OTA_OP.DATA;
+  buf[1] = target & 0xff;
+  writeBe32(buf, 4, sessionId);
+  writeBe32(buf, 8, offset);
+  buf.set(chunk, 12);
+  return buf;
+}
+
+export function encodeBtOtaCtrlReq(op, sessionId = 0, target = BT_OTA_TARGET_MCU) {
+  if (op !== BT_OTA_OP.FINISH && op !== BT_OTA_OP.ABORT && op !== BT_OTA_OP.REBOOT) {
+    throw new RangeError(`无效的 MCU OTA 控制操作码: ${op}`);
+  }
+  const buf = new Uint8Array(8);
+  buf[0] = op & 0xff;
+  buf[1] = target & 0xff;
+  writeBe32(buf, 4, sessionId);
+  return buf;
+}
+
+export function decodeBtOtaResp(payload) {
+  if (!(payload instanceof Uint8Array) || payload.length < BT_OTA_RESP_HDR_LEN) {
+    throw new Error(`CTRL2 OTA_RESP 负载长度不足（期望至少 16 字节，收到 ${payload?.length ?? 0} 字节）`);
+  }
+  const op = payload[0];
+  const status = payload[1];
+  const error = payload[2];
+  const state = payload[3];
+  const sessionId = readBe32(payload, 4);
+  const nextOffset = readBe32(payload, 8);
+  const totalSize = readBe32(payload, 12);
+  let meta = null;
+  let metaText = "";
+  if (payload.length > BT_OTA_RESP_HDR_LEN) {
+    metaText = decoder.decode(payload.subarray(BT_OTA_RESP_HDR_LEN));
+    try {
+      meta = JSON.parse(metaText);
+    } catch {
+      meta = null;
+    }
+  }
+  return {
+    ok: status === 0 && error === 0,
+    op,
+    status,
+    error,
+    state,
+    sessionId,
+    nextOffset,
+    totalSize,
+    meta,
+    metaText
+  };
+}
+
+export function formatBtOtaState(state) {
+  switch (Number(state)) {
+    case BT_OTA_STATE.IDLE: return "空闲 (IDLE)";
+    case BT_OTA_STATE.RECEIVING: return "接收写入中 (RECEIVING)";
+    case BT_OTA_STATE.VERIFYING: return "验签与提交中 (VERIFYING)";
+    case BT_OTA_STATE.READY_TO_REBOOT: return "已验签待重启 (READY_TO_REBOOT)";
+    case BT_OTA_STATE.REBOOTING: return "即将重启切换 (REBOOTING)";
+    case BT_OTA_STATE.FAILED: return "上次失败 (FAILED)";
+    default: return `未知状态 (${state})`;
+  }
+}
+
+export function formatBtOtaError(error) {
+  switch (Number(error)) {
+    case BT_OTA_ERR.OK: return "成功";
+    case BT_OTA_ERR.FORMAT: return "固件包或升级帧格式/长度错误 (ERR_FORMAT=1)";
+    case BT_OTA_ERR.NOT_CONFIRMED: return "当前运行固件尚未确认，禁止发起新升级 (ERR_NOT_CONFIRMED=2)";
+    case BT_OTA_ERR.STORAGE: return "外部 Flash 下载分区未就绪或读写失败 (ERR_STORAGE=3)";
+    case BT_OTA_ERR.BAD_IMAGE: return "固件头/构建标识/SHA-256/ECDSA-P256 验签未通过 (ERR_BAD_IMAGE=4)";
+    case BT_OTA_ERR.LOW_POWER: return "供电电压低于安全门限，已拒绝或中止写入 (ERR_LOW_POWER=5)";
+    case BT_OTA_ERR.BUSY: return "设备正在执行其他升级或已有活动会话 (ERR_BUSY=6)";
+    case BT_OTA_ERR.SESSION: return "升级会话号或蓝牙连接归属不匹配 (ERR_SESSION=7)";
+    case BT_OTA_ERR.OFFSET: return "写入偏移量不连续 (ERR_OFFSET=8)";
+    case BT_OTA_ERR.STATE: return "当前设备状态或固件能力不支持该操作 (ERR_STATE=9)";
+    case BT_OTA_ERR.COMMIT: return "提交试启动标志失败 (ERR_COMMIT=10)";
+    default: return `设备返回升级错误 (error=${error})`;
   }
 }

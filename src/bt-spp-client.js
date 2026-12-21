@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  CTRL2_MAX_PAYLOAD,
   CTRL2_RAW_MAX_PAYLOAD,
   CTRL2_TYPE,
   Ctrl2Decoder,
   ctrl2TypeName,
+  decodeBtOtaResp,
   decodeCtrl2RawAck,
   encodeCtrl2Frame,
   extractPrefixedJson,
@@ -17,6 +19,7 @@ export const STANDARD_SPP_UUID = "00001101-0000-1000-8000-00805f9b34fb";
 export const SPP_HANDSHAKE_TIMEOUT_MS = 8000;
 export const SPP_LOCAL_TIMEOUT_MS = 7000;
 export const SPP_RAW_TIMEOUT_MS = 7000;
+export const SPP_OTA_TIMEOUT_MS = 15000;
 export const SPP_NTN_TIMEOUT_MS = 65000;
 export const NTN_FRAGMENT_CHAR_CAP = 8192;
 
@@ -123,6 +126,7 @@ export class BtSppClient extends EventTarget {
     this.pendingLocal = null;
     this.pendingNtn = null;
     this.pendingRaw = null;
+    this.pendingOta = null;
     this.handshakeCancel = null;
     this.terminalIdentity = null;
     this.terminalVersion = null;
@@ -156,7 +160,14 @@ export class BtSppClient extends EventTarget {
   }
 
   isBusy() {
-    return Boolean(this.selectingPort || this.handshaking || this.pendingLocal || this.pendingNtn || this.pendingRaw);
+    return Boolean(
+      this.selectingPort ||
+      this.handshaking ||
+      this.pendingLocal ||
+      this.pendingNtn ||
+      this.pendingRaw ||
+      this.pendingOta
+    );
   }
 
   allocateRequestId() {
@@ -736,6 +747,60 @@ export class BtSppClient extends EventTarget {
     });
   }
 
+  async sendOtaRequest(payloadBytes, { timeoutMs = SPP_OTA_TIMEOUT_MS, label = "OTA" } = {}) {
+    if (!this.isConnected()) {
+      throw new Error("蓝牙 SPP 尚未建立有效连接");
+    }
+    if (this.pendingOta) {
+      throw new Error("上一条蓝牙升级请求仍在等待设备响应，请勿并发发送");
+    }
+    if (
+      !(payloadBytes instanceof Uint8Array) ||
+      payloadBytes.length < 1 ||
+      payloadBytes.length > CTRL2_MAX_PAYLOAD
+    ) {
+      throw new Error(`CTRL2 OTA_REQ 负载长度无效（${payloadBytes?.length ?? 0} B）`);
+    }
+    const myEpoch = this.epoch;
+    const requestId = this.allocateRequestId();
+    const frame = encodeCtrl2Frame(CTRL2_TYPE.OTA_REQ, requestId, payloadBytes);
+
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pendingOta === entry) {
+          this.pendingOta = null;
+        }
+        const err = new Error(`蓝牙升级请求 (${label}) 等待设备响应超时`);
+        err.code = "OTA_TIMEOUT";
+        err.retryable = true;
+        err.requestId = requestId;
+        reject(err);
+      }, timeoutMs);
+
+      const entry = {
+        epoch: myEpoch,
+        requestId,
+        resolve: resp => {
+          clearTimeout(timer);
+          if (this.pendingOta === entry) this.pendingOta = null;
+          resolve(resp);
+        },
+        reject: err => {
+          clearTimeout(timer);
+          if (this.pendingOta === entry) this.pendingOta = null;
+          reject(err);
+        }
+      };
+      this.pendingOta = entry;
+      this.writeRawFrame(frame, {
+        type: CTRL2_TYPE.OTA_REQ,
+        typeName: "OTA_REQ",
+        requestId,
+        command: `<${label} ${payloadBytes.length}B>`
+      }, myEpoch).catch(err => entry.reject(err));
+    });
+  }
+
   handleIncomingChunk(epoch, chunk) {
     if (epoch !== this.epoch || this.closing) return;
     const frames = this.decoder.feed(chunk);
@@ -822,6 +887,24 @@ export class BtSppClient extends EventTarget {
         }
       } else {
         this.emit("lateFrame", { ...frame, typeName, reason: "unmatched_raw_ack" });
+      }
+      return;
+    }
+
+    if (frame.type === CTRL2_TYPE.OTA_RESP) {
+      if (this.pendingOta && this.pendingOta.epoch === epoch && this.pendingOta.requestId === frame.requestId) {
+        try {
+          const resp = decodeBtOtaResp(frame.payload);
+          this.pendingOta.resolve({
+            ...resp,
+            requestId: frame.requestId
+          });
+        } catch (err) {
+          err.code = "MALFORMED_OTA_RESP";
+          this.pendingOta.reject(err);
+        }
+      } else {
+        this.emit("lateFrame", { ...frame, typeName, reason: "unmatched_ota_resp" });
       }
       return;
     }
@@ -957,6 +1040,9 @@ export class BtSppClient extends EventTarget {
     }
     if (this.pendingRaw) {
       this.pendingRaw.reject(error);
+    }
+    if (this.pendingOta) {
+      this.pendingOta.reject(error);
     }
   }
 
