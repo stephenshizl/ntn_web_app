@@ -27,6 +27,36 @@ export const BT_OTA_DATA_TIMEOUT_MS = 12000;
 export const BT_OTA_FINISH_TIMEOUT_MS = 45000;
 export const BT_OTA_REBOOT_TIMEOUT_MS = 10000;
 
+export function normalizeValidUid24(value) {
+  const clean = String(value ?? "").replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+  if (!/^[0-9A-F]{24}$/.test(clean) || /^0+$/.test(clean)) return "";
+  return clean;
+}
+
+export async function queryDeviceUidViaLegacyAt(spp) {
+  try {
+    const verReply = await spp.sendLocal("AT+MCUVER?", { timeoutMs: 7000 });
+    if (hasCtrl2LocalOk(verReply) && verReply.includes("+MCUVER:")) {
+      const ver = extractPrefixedJson(verReply, "+MCUVER:");
+      const uid = normalizeValidUid24(ver?.uid);
+      if (uid) return uid;
+    }
+  } catch {
+    // Fall through to AT+MCUBTIDENT?
+  }
+  try {
+    const idReply = await spp.sendLocal("AT+MCUBTIDENT?", { timeoutMs: 7000 });
+    if (hasCtrl2LocalOk(idReply) && idReply.includes("+MCUBTIDENT:")) {
+      const ident = extractPrefixedJson(idReply, "+MCUBTIDENT:");
+      const uid = normalizeValidUid24(ident?.uid);
+      if (uid) return uid;
+    }
+  } catch {
+    // Unable to read valid UID
+  }
+  return "";
+}
+
 export async function sha256Bytes(bytes) {
   if (!(bytes instanceof Uint8Array)) {
     throw new TypeError("sha256Bytes expects Uint8Array");
@@ -114,6 +144,7 @@ export async function runBtMcuOtaUpload({
   pkg,
   onStage = () => {},
   onProgress = () => {},
+  onBeforeReboot = () => {},
   shouldAbort = () => false,
   maxChunkRetries = 3
 } = {}) {
@@ -148,6 +179,14 @@ export async function runBtMcuOtaUpload({
   }
   if (status.state !== BT_OTA_STATE.IDLE && status.state !== BT_OTA_STATE.FAILED) {
     throw new Error(`设备当前已有未结束的升级会话（${formatBtOtaState(status.state)}），请先点击【中止/清理会话】后重试`);
+  }
+
+  let beforeUid = normalizeValidUid24(status.uid);
+  if (!beforeUid) {
+    beforeUid = await queryDeviceUidViaLegacyAt(spp);
+  }
+  if (!beforeUid) {
+    throw new Error("未能读取到合法的 24 位十六进制设备 UID，已阻止发起升级以防重启后无法防串板核验");
   }
 
   const chunkSize = Math.max(64, Math.min(BT_OTA_CHUNK_MAX, Number(status.chunkSize) || BT_OTA_CHUNK_MAX));
@@ -221,6 +260,18 @@ export async function runBtMcuOtaUpload({
     throw makeDeviceOtaError("设备验签或提交试启动失败", finishResp);
   }
 
+  const verifyTarget = {
+    sessionId,
+    beforeUid,
+    beforeBuild: status.build,
+    expectedBuild: pkg.build,
+    sha256Hex: pkg.sha256Hex,
+    totalSize: pkg.size
+  };
+  /* Persist expected UID and Build ID BEFORE sending REBOOT so even if the reboot ACK
+   * is lost when the MCU resets, post-reboot reconnect can still verify the exact board. */
+  onBeforeReboot(verifyTarget);
+
   onStage("reboot", "MCUboot 验签与试启动提交通过，正在通知设备重启进入 BL2 换槽…");
   const rebootResp = await spp.sendOtaRequest(encodeBtOtaCtrlReq(BT_OTA_OP.REBOOT, sessionId), {
     timeoutMs: BT_OTA_REBOOT_TIMEOUT_MS,
@@ -230,14 +281,7 @@ export async function runBtMcuOtaUpload({
     throw makeDeviceOtaError("设备拒绝执行升级重启", rebootResp);
   }
 
-  return {
-    sessionId,
-    beforeUid: status.uid,
-    beforeBuild: status.build,
-    expectedBuild: pkg.build,
-    sha256Hex: pkg.sha256Hex,
-    totalSize: pkg.size
-  };
+  return verifyTarget;
 }
 
 export async function verifyBtMcuOtaAfterReboot({
@@ -253,27 +297,53 @@ export async function verifyBtMcuOtaAfterReboot({
     throw new Error("请先重新连接升级后重启完成的蓝牙终端，再执行版本核验");
   }
   const targetBuild = String(expectedBuild ?? "").trim().toLowerCase();
-  const targetUid = String(expectedUid ?? "").trim().toUpperCase();
+  const targetUid = normalizeValidUid24(expectedUid);
   if (!targetBuild) {
     throw new Error("缺少期望的新固件构建标识 (expectedBuild)");
   }
-
-  const status = await queryBtMcuOtaStatus(spp);
-  const actualUid = String(status.uid ?? "").trim().toUpperCase();
-  if (targetUid && actualUid && actualUid !== targetUid) {
+  if (!targetUid) {
     return {
       ok: false,
+      identityUnknown: true,
+      wrongDevice: false,
+      reverted: false,
+      uid: "",
+      build: "",
+      confirmed: false,
+      reason: "升级前缺少合法的 24 位十六进制期望 UID，无法确认当前重连的是同一块开发板"
+    };
+  }
+
+  /* Use legacy-compatible AT+MCUVER? / AT+MCUBTIDENT? instead of requiring new 0x0B/0x0C STATUS,
+   * so rollback to v1.0 or D firmware without BT OTA STATUS still cleanly identifies UID and build. */
+  const actualUid = await queryDeviceUidViaLegacyAt(spp);
+  if (!actualUid) {
+    return {
+      ok: false,
+      identityUnknown: true,
+      wrongDevice: false,
+      reverted: false,
+      uid: "",
+      build: "",
+      confirmed: false,
+      reason: "未能从当前重连设备读取到合法的 24 位十六进制 UID，无法判定升级成功"
+    };
+  }
+  if (actualUid !== targetUid) {
+    return {
+      ok: false,
+      identityUnknown: false,
       wrongDevice: true,
       reverted: false,
       uid: actualUid,
-      build: status.build,
-      confirmed: status.confirmed,
+      build: "",
+      confirmed: false,
       reason: `重连设备 UID 不一致（升级前 ${targetUid}，当前 ${actualUid}），请确认连接的是同一块开发板`
     };
   }
 
-  let latestBuild = status.build;
-  let latestConfirmed = status.confirmed;
+  let latestBuild = "";
+  let latestConfirmed = false;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const statReply = await spp.sendLocal("AT+MCUOTASTAT?", { timeoutMs: 7000 });
     if (!hasCtrl2LocalOk(statReply) || !statReply.includes("+MCUOTASTAT:")) {
@@ -286,6 +356,7 @@ export async function verifyBtMcuOtaAfterReboot({
     if (latestBuild === targetBuild && latestConfirmed) {
       return {
         ok: true,
+        identityUnknown: false,
         wrongDevice: false,
         reverted: false,
         uid: actualUid,
@@ -294,15 +365,16 @@ export async function verifyBtMcuOtaAfterReboot({
         reason: "新固件运行且已自动确认 (confirmed=true)"
       };
     }
-    if (latestBuild !== targetBuild && latestConfirmed) {
+    if (latestBuild && latestBuild !== targetBuild && latestConfirmed) {
       return {
         ok: false,
+        identityUnknown: false,
         wrongDevice: false,
         reverted: true,
         uid: actualUid,
         build: latestBuild,
         confirmed: true,
-        reason: `设备当前运行旧版本或已回退（期望 ${targetBuild}，实际 ${latestBuild}，confirmed=true）`
+        reason: `设备已回退或仍运行旧版本（期望 ${targetBuild}，实际 ${latestBuild}，confirmed=true）`
       };
     }
     if (attempt < maxAttempts) {
@@ -312,13 +384,14 @@ export async function verifyBtMcuOtaAfterReboot({
 
   return {
     ok: false,
+    identityUnknown: false,
     wrongDevice: false,
-    reverted: latestBuild !== targetBuild,
+    reverted: Boolean(latestBuild) && latestBuild !== targetBuild,
     uid: actualUid,
     build: latestBuild,
     confirmed: latestConfirmed,
     reason: latestBuild === targetBuild
       ? `新固件 ${latestBuild} 已启动，但在轮询窗口内尚未完成自动确认 (confirmed=false)，请稍后再次点击核验`
-      : `核验未通过（期望 ${targetBuild}，实际 ${latestBuild}，confirmed=${latestConfirmed}）`
+      : `核验未通过（期望 ${targetBuild}，实际 ${latestBuild || "未知"}，confirmed=${latestConfirmed}）`
   };
 }

@@ -101,7 +101,7 @@ function createFakeSppDevice(onOtaFrame, onLocalCommand) {
           let text = reply;
           if (text == null) {
             if (cmd === "AT+MCUVER?") {
-              text = '+MCUVER:{"fw":"1.0.0","ctrl":2,"build":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","confirmed":true}\r\nOK\r\n';
+              text = '+MCUVER:{"fw":"1.0.0","ctrl":2,"uid":"112233445566778899AABBCC","build":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","confirmed":true}\r\nOK\r\n';
             } else if (cmd === "AT+MCUBTIDENT?") {
               text = '+MCUBTIDENT:{"terminal_sn":"SN1","imei":"123","uid":"112233445566778899AABBCC","mac":"11:22:33:44:55:66"}\r\nOK\r\n';
             } else {
@@ -378,19 +378,15 @@ test("runBtMcuOtaUpload honors user abort and sends ABORT to device", async () =
   await spp.drainAndDisconnect("done");
 });
 
-test("verifyBtMcuOtaAfterReboot checks UID match, waits for confirmed=true, and detects revert", async () => {
+test("verifyBtMcuOtaAfterReboot checks strict 24-hex UID, legacy rollback without OTA STATUS, and waits for confirmed=true", async () => {
   const expectedBuild = "11223344556677889900aabbccddeeff";
   const expectedUid = "112233445566778899AABBCC";
 
-  // Case 1: Poll 1 unconfirmed -> Poll 2 confirmed=true -> PASS
+  // Case 1: Poll 1 unconfirmed -> Poll 2 confirmed=true -> PASS (uses AT+MCUVER? + AT+MCUOTASTAT?)
   {
     let statCalls = 0;
     const port = createFakeSppDevice(
-      req => buildOtaRespPayload({
-        op: req[0],
-        state: BT_OTA_STATE.IDLE,
-        meta: { supported: true, confirmed: false, build: expectedBuild, uid: expectedUid }
-      }),
+      () => { throw new Error("Should not require 0x0B/0x0C STATUS during post-reboot verify"); },
       cmd => {
         if (cmd === "AT+MCUOTASTAT?") {
           statCalls += 1;
@@ -410,18 +406,43 @@ test("verifyBtMcuOtaAfterReboot checks UID match, waits for confirmed=true, and 
     });
     assert.equal(res.ok, true);
     assert.equal(res.confirmed, true);
+    assert.equal(res.uid, expectedUid);
     assert.equal(statCalls, 2);
     await spp.drainAndDisconnect("done");
   }
 
-  // Case 2: Wrong board UID -> FAIL
+  // Case 2: Empty UID MUST NEVER pass even when build & confirmed match (M4 fix!)
   {
     const port = createFakeSppDevice(
-      req => buildOtaRespPayload({
-        op: req[0],
-        state: BT_OTA_STATE.IDLE,
-        meta: { supported: true, confirmed: true, build: expectedBuild, uid: "FFEEDDCCBBAA998877665544" }
-      })
+      () => null,
+      cmd => {
+        if (cmd === "AT+MCUVER?") return '+MCUVER:{"fw":"1.0.0","ctrl":2,"uid":""}\r\nOK\r\n';
+        if (cmd === "AT+MCUBTIDENT?") return '+MCUBTIDENT:{"terminal_sn":"SN1","imei":"123","uid":""}\r\nOK\r\n';
+        if (cmd === "AT+MCUOTASTAT?") return `+MCUOTASTAT:{"build":"${expectedBuild}","confirmed":true}\r\nOK\r\n`;
+        return null;
+      }
+    );
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+    const res = await verifyBtMcuOtaAfterReboot({
+      spp,
+      expectedUid,
+      expectedBuild,
+      sleepFn: async () => {}
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.identityUnknown, true);
+    await spp.drainAndDisconnect("done");
+  }
+
+  // Case 3: Wrong board UID -> FAIL
+  {
+    const port = createFakeSppDevice(
+      () => null,
+      cmd => {
+        if (cmd === "AT+MCUVER?") return '+MCUVER:{"fw":"1.0.0","ctrl":2,"uid":"FFEEDDCCBBAA998877665544"}\r\nOK\r\n';
+        return null;
+      }
     );
     const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
     await spp.connectStandardSpp();
@@ -436,14 +457,10 @@ test("verifyBtMcuOtaAfterReboot checks UID match, waits for confirmed=true, and 
     await spp.drainAndDisconnect("done");
   }
 
-  // Case 3: Reverted back to old build with confirmed=true -> FAIL with reverted=true
+  // Case 4: Reverted back to legacy v1.0/D firmware (NO 0x0B/0x0C support!) -> cleanly detects reverted=true
   {
     const port = createFakeSppDevice(
-      req => buildOtaRespPayload({
-        op: req[0],
-        state: BT_OTA_STATE.IDLE,
-        meta: { supported: true, confirmed: true, build: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", uid: expectedUid }
-      }),
+      () => { throw new Error("Legacy firmware does not support 0x0B/0x0C"); },
       cmd => cmd === "AT+MCUOTASTAT?"
         ? '+MCUOTASTAT:{"build":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","confirmed":true}\r\nOK\r\n'
         : null
@@ -458,6 +475,7 @@ test("verifyBtMcuOtaAfterReboot checks UID match, waits for confirmed=true, and 
     });
     assert.equal(res.ok, false);
     assert.equal(res.reverted, true);
+    assert.equal(res.uid, expectedUid);
     await spp.drainAndDisconnect("done");
   }
 });
