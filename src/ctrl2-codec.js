@@ -25,7 +25,9 @@ export const CTRL2_TYPE = Object.freeze({
   RAW_DATA_REQ: 0x09,
   RAW_DATA_ACK: 0x0a,
   OTA_REQ: 0x0b,
-  OTA_RESP: 0x0c
+  OTA_RESP: 0x0c,
+  NTN_OTA_REQ: 0x0d,
+  NTN_OTA_RESP: 0x0e
 });
 
 export function ctrl2TypeName(type) {
@@ -42,6 +44,8 @@ export function ctrl2TypeName(type) {
     case CTRL2_TYPE.RAW_DATA_ACK: return "RAW_DATA_ACK";
     case CTRL2_TYPE.OTA_REQ: return "OTA_REQ";
     case CTRL2_TYPE.OTA_RESP: return "OTA_RESP";
+    case CTRL2_TYPE.NTN_OTA_REQ: return "NTN_OTA_REQ";
+    case CTRL2_TYPE.NTN_OTA_RESP: return "NTN_OTA_RESP";
     default: return `TYPE_0x${(type & 0xff).toString(16).toUpperCase().padStart(2, "0")}`;
   }
 }

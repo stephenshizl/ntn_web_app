@@ -37,6 +37,7 @@ const SRC_COMMON_FILES = [
   "src/baud-probe.js",
   "src/bt-ble-ota.js",
   "src/bt-mcu-ota.js",
+  "src/bt-ntn-ota.js",
   "src/bt-page.css",
   "src/bt-page.js",
   "src/bt-spp-client.js",
