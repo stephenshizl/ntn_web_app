@@ -1,0 +1,155 @@
+NTN 终端网页配置台跨平台真机测试运行说明（Ubuntu / macOS / Android）
+====================================================================
+维护方：youyoutech
+适用仓库与分支：ntn_pc（分支 feat/web-w1-w2）
+更新日期：2026-12-21
+
+一、运行形态说明（脚本 vs 二进制）
+--------------------------------------------------------------------
+本配置台不是编译后的二进制可执行文件（bin / .exe），而是纯静态前端网页
+（HTML + ES Module JS + CSS）：
+
+1. Ubuntu（Linux）：
+   拷贝本地包后执行 ./start.sh（默认监听 http://127.0.0.1:18787），或直接访问
+   HTTPS 站点。必须使用 Google Chrome 官方原生 .deb 版（不要用 Snap 版）。
+   支持通道：有线 USB-RS232、经典蓝牙 SPP、BLE 蓝牙升级。
+
+2. macOS：
+   拷贝本地包后执行 ./start.sh（默认监听 http://127.0.0.1:18787），或直接访问
+   HTTPS 站点。必须使用 Google Chrome（Safari / Firefox 不支持）。
+   支持通道：有线 USB-RS232（/dev/cu.*）、经典蓝牙 SPP、BLE 蓝牙升级。
+
+3. Android 手机：
+   不需要在手机上运行脚本。用手机 Chrome 稳定版 138+ 直接访问部署在 HTTPS 上的
+   静态包（现场无 HTTPS 服务器时，可临时通过 adb reverse 映射电脑 127.0.0.1）。
+   支持通道：经典蓝牙 SPP、BLE 蓝牙升级（Android Chrome 不支持 USB 有线串口）。
+
+注意（安全上下文要求）：
+Chrome 仅在 HTTPS 或本机回环 http://127.0.0.1 / http://localhost 下开放
+Web Serial 与 Web Bluetooth 接口。请勿使用 file:// 双击打开 index.html，
+也不要使用普通局域网 http://192.168.x.x 访问。
+
+
+二、先在开发机生成测试包
+--------------------------------------------------------------------
+在 ntn_pc 仓库根目录（确认处于 feat/web-w1-w2 分支）执行：
+
+  1) 生成本地脚本运行包（拷贝给 Ubuntu / macOS / Windows 使用，29 个文件）：
+     npm run pack:customer
+     输出目录：dist/ntn-pc-customer/
+
+  2) 生成纯静态部署包（上传至 HTTPS 服务器，供 Android 与各浏览器访问，21 个文件）：
+     npm run pack:static
+     输出目录：dist/ntn-pc-customer-static/
+
+说明：若在目标电脑上直接克隆了 ntn_pc 源码仓，也可在仓库根目录直接执行 ./start.sh。
+
+
+三、Ubuntu 真机运行与测试步骤
+--------------------------------------------------------------------
+1. 前置准备：
+   - 安装 Google Chrome 官方原生 .deb 版（不要用 Ubuntu Snap 版 Chromium/Chrome）。
+   - 确认系统有 python3 或 node（>= 18）。
+   - 配置串口权限（将当前用户加入 dialout 组，执行后必须注销并重新登录生效）：
+       sudo usermod -aG dialout "$USER"
+   - 在 Ubuntu 系统蓝牙（BlueZ）中先配对并信任目标终端（如 NTN-Terminal-<IMEI>）。
+
+2. 环境只读诊断（首次或串口打不开时执行）：
+   将 dist/ntn-pc-customer/ 拷到 Ubuntu，打开终端进入该目录执行：
+       chmod +x start.sh diag-unix-serial.sh
+       ./diag-unix-serial.sh
+   脚本仅做只读检查：dialout 组、/dev/ttyUSB* 读写权限、进程占用、
+   ModemManager/brltty 抢占状态以及 Chrome 是否为 Snap 分发。
+
+3. 启动本地服务与测试：
+       ./start.sh
+   或仅启动服务不自动弹浏览器（推荐默认浏览器不是 Chrome 时使用）：
+       ./start.sh --port 18787 --no-browser
+   start.sh 会优先调用 python3 start_server.py，其次回退 node serve.mjs，
+   在 http://127.0.0.1:18787 启动本地服务。
+
+4. 用官方 Chrome 打开 http://127.0.0.1:18787 实测：
+   - 有线串口配置台：连接 /dev/ttyUSB*（或 /dev/ttyACM*），测版本/状态查询、
+     参数读写回读、模式 1 +++ 维护、MCU/NTN 升级入口。
+   - 蓝牙无线控制台：断开有线串口后，测 B2 标准 SPP 连接（Ubuntu 自动隐藏
+     Windows 虚拟 COM 兼容按钮）、B3-B7 查询配置、B7b 模式 1 蓝牙业务数传、
+     B1 BLE 蓝牙固件升级。
+
+
+四、macOS 真机运行与测试步骤
+--------------------------------------------------------------------
+1. 前置准备：
+   - 使用 Google Chrome（Safari / Firefox 不支持 Web Serial / Web Bluetooth）。
+   - 接入 USB 转 RS232 线后，运行 ./diag-unix-serial.sh 确认 /dev/cu.* 节点可用。
+   - 在 macOS「系统设置 -> 蓝牙」完成目标终端配对。
+   - 在 macOS「系统设置 -> 隐私与安全性 -> 蓝牙」允许 Google Chrome 访问蓝牙。
+
+2. 启动本地服务与测试：
+   将 dist/ntn-pc-customer/ 拷到 Mac，打开「终端」进入该目录执行：
+       chmod +x start.sh diag-unix-serial.sh
+       ./start.sh --no-browser
+   用 Google Chrome 打开 http://127.0.0.1:18787 实测：
+   - 有线串口配置台：在串口弹窗中优先选择 /dev/cu.usb*（不要选 /dev/tty.*），
+     测试连接、查询、配置回读与拔插重连。
+   - 蓝牙无线控制台：断开有线后测 B2 标准 SPP 连接、B3-B7 查询配置、
+     B7b 模式 1 蓝牙业务数传、B1 BLE 蓝牙固件升级。
+
+
+五、Android 手机浏览器真机运行与测试步骤
+--------------------------------------------------------------------
+1. 前置准备：
+   - 手机 Chrome 地址栏输入 chrome://version，确认版本为稳定版 138 及以上。
+   - 在 Android「系统设置 -> 蓝牙」中先配对目标终端（如 NTN-Terminal-<IMEI>）。
+   - 在 Android「应用管理 -> Chrome -> 权限」中授予「附近的设备」权限。
+
+2. 两种打开方式：
+   [方式 A：正式验收推荐 - HTTPS 静态部署]
+   - 将 dist/ntn-pc-customer-static/ 整个目录部署到具备受信任 HTTPS 证书的
+     静态 Web 服务器（如 Nginx / Caddy / 公司内网 HTTPS 站点）。
+   - 手机 Chrome 直接访问 https://<域名>/<路径>/ 即可使用。
+
+   [方式 B：现场无 HTTPS 服务器时的临时联调 - adb reverse]
+   1) 电脑端先启动本地服务监听 127.0.0.1:18787：
+      - Windows：运行 start.bat 或 node serve.mjs --port 18787
+      - Ubuntu/macOS：运行 ./start.sh --port 18787 --no-browser
+   2) 手机开启 USB 调试并连接电脑，在电脑终端执行：
+        adb reverse tcp:18787 tcp:18787
+   3) 手机 Chrome 直接访问 http://127.0.0.1:18787 即可调用经典蓝牙 SPP 和 BLE。
+      注意：拔掉 USB 线后转发失效；正式跨平台放行验收仍应使用方式 A 的 HTTPS。
+
+3. Android 浏览器测试要点：
+   - Android Chrome 不支持 USB 有线串口，打开后直接切至「蓝牙无线控制台」。
+   - 依次测试：
+     1) B2 标准 SPP 连接（核对握手、MCU 版本、MAC 身份）；
+     2) B3-B7 版本、状态、自检、GNSS/UTC、NTN 入网/SIM、模式与服务器配置；
+     3) B7b 模式 1 蓝牙数传（AT+MCUCAP?/AT+MCUDATASRC?、切源 SPP(RAM)、
+        文本/HEX 发数与 4B 回执、NTN_DOWNLINK 下行显示）；
+     4) B1 BLE 蓝牙升级与 SPP 互斥保护；
+     5) 后台切回保护：SPP 连接时切后台/锁屏 10 秒再返回，核对自动暂停轮询、
+        阻断旧会话回写并提示重新查询确认设备。
+
+
+六、三平台真机验收记录项（对应 W-T1~W-T5）
+--------------------------------------------------------------------
+每台设备测完请记录以下 5 项，作为签发跨平台兼容白名单的依据：
+1. 操作系统版本 + Chrome 精确版本号（chrome://version）；
+2. 页面打开方式（./start.sh 本地回环 / HTTPS 网址）；
+3. 有线串口（Ubuntu / macOS）：连接、查询、保存回读、拔插恢复；
+4. 经典蓝牙 SPP（三平台）：B2 连接、B3-B7 读写、B7b 模式 1 蓝牙数传；
+5. BLE 升级与异常处理（三平台）：B1 认证/版本核验、后台切回与断连恢复。
+
+
+七、常见问题速查
+--------------------------------------------------------------------
+1. Ubuntu 打开串口报 NetworkError / Permission denied：
+   执行 ./diag-unix-serial.sh，确认已加入 dialout 组并重新登录、未使用 Snap 版
+   Chrome、且无 ModemManager / brltty 占用。
+2. 经典蓝牙弹窗提示“找不到任何兼容设备”：
+   浏览器不能搜索未配对经典蓝牙，必须先在系统蓝牙中完成配对，并确认终端未被
+   其他手机或标签页占用。
+3. 更换端口后已授权设备消失：
+   Web Serial / Web Bluetooth 授权绑定安全源（协议+主机+端口），更换 --port
+   端口后需重新授权。
+4. Android 页面蓝牙按钮不可用：
+   核对访问地址为 https://（或 adb reverse 下的 http://127.0.0.1）、Chrome
+   版本 >= 138，且已授予 Chrome「附近的设备」权限。
