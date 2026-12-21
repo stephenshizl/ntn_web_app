@@ -439,6 +439,124 @@ test("BluetoothPageController verifyBluetoothNtnVersion always queries live stat
   await spp.drainAndDisconnect("done");
 });
 
+test("BluetoothPageController installBluetoothNtnOta preserves installRequested on NTN_OTA_TIMEOUT and clears it on explicit NUPG_ERROR (0x81)", async () => {
+  const { BluetoothPageController } = await import("../src/bt-page.js");
+
+  // Subcase 1: Device executes INSTALL, but all 4 replies time out (NTN_OTA_TIMEOUT) -> installRequested stays true -> live COMPLETE verify passes!
+  {
+    let installAttempts = 0;
+    let liveState = NTN_STATE.READY;
+    const port = createFakeNtnSppPort(
+      wire => {
+        const req = decodeNupgFrame(wire);
+        if (req.type === BT_NUPG_CMD.HELLO) {
+          return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state: liveState, busy: 0, error: 0 });
+        }
+        if (req.type === BT_NUPG_CMD.INSTALL) {
+          installAttempts += 1;
+          liveState = NTN_STATE.COMPLETE; // Executed on device, but Bluetooth ACK dropped!
+          return null;
+        }
+        return null;
+      },
+      cmd => {
+        if (cmd === "AT+MCUMODE?") return '+MCUMODE:{"effective":0,"saved":0}\r\nOK\r\n';
+        if (cmd === "AT+MCUVER?") return '+MCUVER:{"fw":"1.0.0","ctrl":2,"uid":"112233445566778899AABBCC"}\r\nOK\r\n';
+        return "OK\r\n";
+      },
+      () => ({ ok: true, error: 0, text: "V00_R005_CA035\r\nOK\r\n" })
+    );
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+    // Use short timeout on sendNtnOtaFrame so real NTN_OTA_TIMEOUT retries complete quickly
+    const origSend = spp.sendNtnOtaFrame.bind(spp);
+    spp.sendNtnOtaFrame = (wire, opts = {}) => origSend(wire, { ...opts, timeoutMs: 30 });
+
+    const ctrl = new BluetoothPageController({
+      doc: { getElementById: () => null },
+      win: { isSecureContext: true },
+      confirmDialog: async () => true
+    });
+    ctrl.spp = spp;
+    ctrl.mcuCap = { bt_ntn_ota: true };
+    ctrl.ntnOtaPkg = { version: "V00_R005_CA035" };
+    ctrl.ntnOtaSession = new BtNtnOtaSession(spp, { requestTimeoutMs: 30, pollIntervalMs: 5, sleepFn: async () => {} });
+    await ctrl.ntnOtaSession.helloStatus();
+    ctrl.ntnOtaReadyForInstall = true;
+    ctrl.ntnOtaReadyAt = Date.now();
+    ctrl.pendingNtnOtaVerify = { expectedUid: "112233445566778899AABBCC", expectedVersion: "V00_R005_CA035", installRequested: false };
+
+    let caught = null;
+    try {
+      await ctrl.installBluetoothNtnOta();
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught);
+    assert.equal(caught.code, "NTN_OTA_TIMEOUT");
+    assert.equal(installAttempts, 4);
+    assert.equal(ctrl.pendingNtnOtaVerify?.installRequested, true);
+
+    const ver = await ctrl.verifyBluetoothNtnVersion();
+    assert.equal(ver.ok, true);
+    assert.equal(ctrl.pendingNtnOtaVerify, null);
+    await spp.drainAndDisconnect("done");
+  }
+
+  // Subcase 2: Device explicitly rejects INSTALL with NUPG_ERROR (0x81, UPG_REQUEST=1) -> installRequested cleared -> historical COMPLETE cannot pass!
+  {
+    const port = createFakeNtnSppPort(
+      wire => {
+        const req = decodeNupgFrame(wire);
+        if (req.type === BT_NUPG_CMD.HELLO) {
+          return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state: NTN_STATE.COMPLETE, busy: 0, error: 0 });
+        }
+        if (req.type === BT_NUPG_CMD.INSTALL) {
+          return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, type: 0x81, state: NTN_STATE.COMPLETE, busy: 0, error: 1 });
+        }
+        return null;
+      },
+      cmd => {
+        if (cmd === "AT+MCUMODE?") return '+MCUMODE:{"effective":0,"saved":0}\r\nOK\r\n';
+        if (cmd === "AT+MCUVER?") return '+MCUVER:{"fw":"1.0.0","ctrl":2,"uid":"112233445566778899AABBCC"}\r\nOK\r\n';
+        return "OK\r\n";
+      },
+      () => ({ ok: true, error: 0, text: "V00_R005_CA035\r\nOK\r\n" })
+    );
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+
+    const ctrl = new BluetoothPageController({
+      doc: { getElementById: () => null },
+      win: { isSecureContext: true },
+      confirmDialog: async () => true
+    });
+    ctrl.spp = spp;
+    ctrl.mcuCap = { bt_ntn_ota: true };
+    ctrl.ntnOtaPkg = { version: "V00_R005_CA035" };
+    ctrl.ntnOtaSession = new BtNtnOtaSession(spp, { pollIntervalMs: 5, sleepFn: async () => {} });
+    await ctrl.ntnOtaSession.helloStatus();
+    ctrl.ntnOtaReadyForInstall = true;
+    ctrl.ntnOtaReadyAt = Date.now();
+    ctrl.pendingNtnOtaVerify = { expectedUid: "112233445566778899AABBCC", expectedVersion: "V00_R005_CA035", installRequested: false };
+
+    let caught = null;
+    try {
+      await ctrl.installBluetoothNtnOta();
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught);
+    assert.equal(caught.status?.type, 0x81);
+    assert.equal(ctrl.pendingNtnOtaVerify?.installRequested, false);
+
+    const ver = await ctrl.verifyBluetoothNtnVersion();
+    assert.equal(ver.ok, false);
+    assert.equal(ver.installNotRequested, true);
+    await spp.drainAndDisconnect("done");
+  }
+});
+
 test("BtNtnOtaSession recovery install auto-attaches HELLO seq=1 and rejects ABORT during running INSTALL (R4)", async () => {
   const seen = [];
   let activeSession = 0;

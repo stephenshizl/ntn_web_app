@@ -3002,9 +3002,9 @@ export class BluetoothPageController {
       this.appendBtLog(`[NTN-OTA] INSTALL COMPLETE verify=${verify.ok} uid=${verify.actualUid} ver="${verify.actualVersion}"`);
       return { finalStatus, verify };
     } catch (err) {
-      /* If device explicitly rejected NUPG_INSTALL with NUPG_ERROR before starting, clear installRequested;
-       * if reply was lost / timed out / disconnected, keep installRequested=true so reconnect can re-verify. */
-      if (!installAcked && err?.code != null && this.pendingNtnOtaVerify) {
+      /* Only clear installRequested when the device explicitly rejected NUPG_INSTALL with NUPG_ERROR (0x81);
+       * transport timeouts (e.g. NTN_OTA_TIMEOUT), disconnects, or link errors keep installRequested=true. */
+      if (!installAcked && err?.status?.type === 0x81 && this.pendingNtnOtaVerify) {
         this.pendingNtnOtaVerify.installRequested = false;
       }
       this.ntnOtaReadyForInstall = false;
