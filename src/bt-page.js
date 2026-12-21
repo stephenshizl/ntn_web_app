@@ -2189,20 +2189,26 @@ export class BluetoothPageController {
         this.renderRawDataPanel();
         return null;
       }
-      const srcText = await this.spp.sendLocal("AT+MCUDATASRC?", { timeoutMs: 7000 });
-      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
-      if (!hasCtrl2LocalOk(srcText)) {
-        this.lastKnownDataSrcState = this.dataSrcState ?? this.lastKnownDataSrcState;
-        this.dataSrcState = null;
-        this.dataSrcUnconfirmed = true;
-        throw new Error(`AT+MCUDATASRC? 查询失败：${String(srcText ?? "").trim()}`);
+      try {
+        const srcText = await this.spp.sendLocal("AT+MCUDATASRC?", { timeoutMs: 7000 });
+        if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+        if (!hasCtrl2LocalOk(srcText)) {
+          throw new Error(`AT+MCUDATASRC? 查询失败：${String(srcText ?? "").trim()}`);
+        }
+        const parsed = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
+        this.dataSrcState = parsed;
+        this.lastKnownDataSrcState = parsed;
+        this.dataSrcUnconfirmed = false;
+        this.renderRawDataPanel();
+        return this.dataSrcState;
+      } catch (err) {
+        if (this.isSppSessionValid(sessionToken, sessionEpoch)) {
+          this.lastKnownDataSrcState = this.dataSrcState ?? this.lastKnownDataSrcState;
+          this.dataSrcState = null;
+          this.dataSrcUnconfirmed = true;
+        }
+        throw err;
       }
-      const parsed = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
-      this.dataSrcState = parsed;
-      this.lastKnownDataSrcState = parsed;
-      this.dataSrcUnconfirmed = false;
-      this.renderRawDataPanel();
-      return this.dataSrcState;
     } finally {
       this.dataSrcBusy = false;
       this.renderRawDataPanel();

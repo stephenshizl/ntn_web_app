@@ -2727,7 +2727,7 @@ test("[D6] BluetoothPageController A1 real MCU stats, A2 abnormal ACK, A3 switch
   let rawMode = "ok";
   let rawTxCount = 0;
   let dataSrcQueryCount = 0;
-  let dataSrcQueryMode = "ok"; // "ok" | "error6" | "slow250"
+  let dataSrcQueryMode = "ok"; // "ok" | "error6" | "slow250" | "badjson" | "hang"
 
   const port = makeFakeSerialPort({
     onWrite(chunk, reply) {
@@ -2752,6 +2752,10 @@ test("[D6] BluetoothPageController A1 real MCU stats, A2 abnormal ACK, A3 switch
             const realBody = `+MCUDATASRC:{"effective":"${effectiveSrc}","src_epoch":2,"busy":false,"bridge_sync":true,"bt_tx_ready":${ready},"rs232_ignored":10,"bt_enqueued":15,"bt_rej_src":2,"bt_rej_busy":3,"bt_rej_full":1,"queue_limit":31}`;
             if (dataSrcQueryMode === "error6") {
               reply(encodeCtrl2Frame(CTRL2_TYPE.LOCAL_FINAL, req.requestId, "\r\n+MCUERROR:6\r\nERROR\r\n"));
+            } else if (dataSrcQueryMode === "badjson") {
+              sendOk("+MCUDATASRC:{broken_json");
+            } else if (dataSrcQueryMode === "hang") {
+              // Never reply -> timeout
             } else if (dataSrcQueryMode === "slow250") {
               setTimeout(() => sendOk(realBody), 250);
             } else {
@@ -2845,6 +2849,31 @@ test("[D6] BluetoothPageController A1 real MCU stats, A2 abnormal ACK, A3 switch
   dataSrcQueryMode = "ok";
 
   // Refresh restores confirmed state
+  await page.queryDataSrcCapabilityAndStatus();
+  assert.equal(page.dataSrcUnconfirmed, false);
+  assert.equal(makeEl("btRawSendBtn").disabled, false);
+
+  // 5b. A5: Manual refresh JSON parse failure MUST invalidate stale SPP ready state and lock send
+  dataSrcQueryMode = "badjson";
+  await assert.rejects(page.queryDataSrcCapabilityAndStatus());
+  assert.equal(page.dataSrcState, null);
+  assert.equal(page.dataSrcUnconfirmed, true);
+  assert.equal(makeEl("btRawSendBtn").disabled, true, "A5: 刷新解析失败必须锁定发送按钮");
+  dataSrcQueryMode = "ok";
+  await page.queryDataSrcCapabilityAndStatus();
+  assert.equal(page.dataSrcUnconfirmed, false);
+  assert.equal(makeEl("btRawSendBtn").disabled, false);
+
+  // 5c. A5: Manual refresh timeout MUST invalidate stale SPP ready state and lock send
+  const origSendLocal = spp.sendLocal.bind(spp);
+  spp.sendLocal = (cmd, opts) => origSendLocal(cmd, { ...opts, timeoutMs: 40 });
+  dataSrcQueryMode = "hang";
+  await assert.rejects(page.queryDataSrcCapabilityAndStatus(), /超时/);
+  assert.equal(page.dataSrcState, null);
+  assert.equal(page.dataSrcUnconfirmed, true);
+  assert.equal(makeEl("btRawSendBtn").disabled, true, "A5: 刷新超时必须锁定发送按钮");
+  spp.sendLocal = origSendLocal;
+  dataSrcQueryMode = "ok";
   await page.queryDataSrcCapabilityAndStatus();
   assert.equal(page.dataSrcUnconfirmed, false);
   assert.equal(makeEl("btRawSendBtn").disabled, false);
