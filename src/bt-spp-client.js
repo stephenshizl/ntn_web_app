@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  CTRL2_RAW_MAX_PAYLOAD,
   CTRL2_TYPE,
   Ctrl2Decoder,
   ctrl2TypeName,
+  decodeCtrl2RawAck,
   encodeCtrl2Frame,
   extractPrefixedJson,
   normalizeAtCommand
@@ -14,6 +16,7 @@ import { detectBrowserPlatform } from "./serial-client.js";
 export const STANDARD_SPP_UUID = "00001101-0000-1000-8000-00805f9b34fb";
 export const SPP_HANDSHAKE_TIMEOUT_MS = 8000;
 export const SPP_LOCAL_TIMEOUT_MS = 7000;
+export const SPP_RAW_TIMEOUT_MS = 7000;
 export const SPP_NTN_TIMEOUT_MS = 65000;
 export const NTN_FRAGMENT_CHAR_CAP = 8192;
 
@@ -119,6 +122,7 @@ export class BtSppClient extends EventTarget {
     this.nextRequestId = 1;
     this.pendingLocal = null;
     this.pendingNtn = null;
+    this.pendingRaw = null;
     this.handshakeCancel = null;
     this.terminalIdentity = null;
     this.terminalVersion = null;
@@ -152,7 +156,7 @@ export class BtSppClient extends EventTarget {
   }
 
   isBusy() {
-    return Boolean(this.selectingPort || this.handshaking || this.pendingLocal || this.pendingNtn);
+    return Boolean(this.selectingPort || this.handshaking || this.pendingLocal || this.pendingNtn || this.pendingRaw);
   }
 
   allocateRequestId() {
@@ -675,6 +679,63 @@ export class BtSppClient extends EventTarget {
     });
   }
 
+  async sendRawData(payloadBytes, { timeoutMs = SPP_RAW_TIMEOUT_MS } = {}) {
+    if (!this.isConnected()) {
+      throw new Error("蓝牙 SPP 尚未建立有效连接");
+    }
+    if (this.pendingRaw) {
+      throw new Error("上一包蓝牙业务数据仍在等待设备入队回执，请勿重复发送");
+    }
+    if (
+      !(payloadBytes instanceof Uint8Array) ||
+      payloadBytes.length < 1 ||
+      payloadBytes.length > CTRL2_RAW_MAX_PAYLOAD
+    ) {
+      throw new Error(`单次蓝牙数传负载需为 1–${CTRL2_RAW_MAX_PAYLOAD} 字节`);
+    }
+    const myEpoch = this.epoch;
+    const requestId = this.allocateRequestId();
+    const sentLen = payloadBytes.length;
+    const frame = encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_REQ, requestId, payloadBytes);
+
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pendingRaw === entry) {
+          this.pendingRaw = null;
+        }
+        const err = new Error("发送结果未知（7 秒未收到设备入队回执），请查询状态核对队列，已禁止自动重发");
+        err.code = "RAW_DATA_TIMEOUT_UNKNOWN";
+        err.unknownResult = true;
+        err.requestId = requestId;
+        err.sentLen = sentLen;
+        reject(err);
+      }, timeoutMs);
+
+      const entry = {
+        epoch: myEpoch,
+        requestId,
+        sentLen,
+        resolve: ack => {
+          clearTimeout(timer);
+          if (this.pendingRaw === entry) this.pendingRaw = null;
+          resolve(ack);
+        },
+        reject: err => {
+          clearTimeout(timer);
+          if (this.pendingRaw === entry) this.pendingRaw = null;
+          reject(err);
+        }
+      };
+      this.pendingRaw = entry;
+      this.writeRawFrame(frame, {
+        type: CTRL2_TYPE.RAW_DATA_REQ,
+        typeName: "RAW_DATA_REQ",
+        requestId,
+        command: `<RAW ${sentLen}B>`
+      }, myEpoch).catch(err => entry.reject(err));
+    });
+  }
+
   handleIncomingChunk(epoch, chunk) {
     if (epoch !== this.epoch || this.closing) return;
     const frames = this.decoder.feed(chunk);
@@ -741,6 +802,25 @@ export class BtSppClient extends EventTarget {
         });
       } else {
         this.emit("lateFrame", { ...frame, typeName, reason: "unmatched_ntn_final" });
+      }
+      return;
+    }
+
+    if (frame.type === CTRL2_TYPE.RAW_DATA_ACK) {
+      if (this.pendingRaw && this.pendingRaw.epoch === epoch && this.pendingRaw.requestId === frame.requestId) {
+        try {
+          const ack = decodeCtrl2RawAck(frame.payload);
+          this.pendingRaw.resolve({
+            ...ack,
+            requestId: frame.requestId,
+            sentLen: this.pendingRaw.sentLen
+          });
+        } catch (err) {
+          err.code = "MALFORMED_RAW_ACK";
+          this.pendingRaw.reject(err);
+        }
+      } else {
+        this.emit("lateFrame", { ...frame, typeName, reason: "unmatched_raw_ack" });
       }
       return;
     }
@@ -873,6 +953,9 @@ export class BtSppClient extends EventTarget {
     }
     if (this.pendingNtn) {
       this.pendingNtn.reject(error);
+    }
+    if (this.pendingRaw) {
+      this.pendingRaw.reject(error);
     }
   }
 

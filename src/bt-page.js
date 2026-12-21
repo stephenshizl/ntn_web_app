@@ -2,14 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+  CTRL2_RAW_MAX_PAYLOAD,
   GNSS_UNKNOWN_AGE,
+  bytesToHex,
+  decodeHexBytes,
+  encodeRawDataInput,
   extractPrefixedJson,
   extractPrefixedLine,
+  formatDownlinkPreview,
+  formatRawDataAckError,
   modemRegistrationLabel,
   modemSimLabel,
   normalizeAtCommand,
   parseEndpointPort,
   parseGnssReading,
+  parseMcuDataSrc,
   parseModemRegistration,
   parseModemSim,
   parseTimeReading,
@@ -17,7 +24,7 @@ import {
   validEndpointHost
 } from "./ctrl2-codec.js";
 import { RS232_BAUD_RATES } from "./protocol.js";
-import { BtSppClient, hasCtrl2LocalOk } from "./bt-spp-client.js";
+import { BtSppClient, SPP_RAW_TIMEOUT_MS, hasCtrl2LocalOk } from "./bt-spp-client.js";
 import { onUiLanguageChange, t } from "./i18n.js";
 import { BtBleOtaController, evaluateBleCandidateSelection, normalizeMac } from "./bt-ble-ota.js";
 import { detectRuntimeCapabilities } from "./serial-client.js";
@@ -349,6 +356,52 @@ export function buildBluetoothConsoleMarkup() {
       </div>
     </section>
 
+    <section id="btRawDataPanel" class="panel span-2">
+      <div class="panel-title">
+        <div><span class="step">B7b</span><h2>模式 1 蓝牙业务数传 (SPP · CTRL2 0x09/0x0A)</h2></div>
+        <div class="bt-status-strip">
+          <span id="btDataSrcBadge" class="bt-pill">未连接</span>
+        </div>
+      </div>
+      <p id="btRawCapNotice" class="connection-message info" role="status">连接业务蓝牙后自动查询 AT+MCUCAP? 与 AT+MCUDATASRC? 能力状态。</p>
+      <div class="bt-datasrc-bar">
+        <div class="bt-datasrc-meta">
+          <strong id="btDataSrcDetailVal">当前数传输入源：— · 桥同步：— · 蓝牙可发：— · 队列：—</strong>
+          <p class="hint" style="margin:4px 0 0">切换至蓝牙 SPP 数传前请先停止有线 RS232 传感器发送；蓝牙断开后不会自动切回串口，重启后默认恢复 RS232。</p>
+        </div>
+        <div class="toolbar compact">
+          <button id="btDataSrcRefreshBtn" type="button" disabled>刷新数传状态</button>
+          <button id="btDataSrcRs232Btn" type="button" class="bt-mode-btn" disabled>串口 RS232 数传</button>
+          <button id="btDataSrcSppBtn" type="button" class="bt-mode-btn" disabled>蓝牙 SPP 数传 (RAM)</button>
+        </div>
+      </div>
+      <div class="bt-raw-grid">
+        <div>
+          <div class="toolbar compact" style="margin-bottom:8px;justify-content:space-between">
+            <label style="flex:0 0 auto">输入格式
+              <select id="btRawFormatSelect">
+                <option value="text" selected>文本 (UTF-8)</option>
+                <option value="hex">HEX 十六进制</option>
+              </select>
+            </label>
+            <span id="btRawByteCount" class="muted">0 / 256 B</span>
+          </div>
+          <label>业务数传负载 (1–256 字节，仅当模式 1 且来源为 SPP 且就绪时可发)
+            <textarea id="btRawPayloadInput" rows="3" placeholder="输入文本或十六进制字节（如 01 02 03 04）"></textarea>
+          </label>
+          <div class="toolbar" style="margin-top:8px">
+            <button id="btRawSendBtn" type="button" class="primary" disabled>发送业务数据</button>
+            <button id="btRawClearDownlinkBtn" type="button" class="ghost">清空下行记录</button>
+          </div>
+          <p id="btRawSendStatus" class="connection-message info" role="status">等待连接并切换至模式 1 蓝牙 SPP 数传。</p>
+        </div>
+        <div>
+          <h3 style="margin:0 0 6px;font-size:14px">NTN 下行数据接收 (CTRL2 0x06 · NTN_DOWNLINK)</h3>
+          <pre id="btRawDownlinkBox" class="bt-pre-box" style="margin-top:0;min-height:142px">等待接收 NTN 下行数据…</pre>
+        </div>
+      </div>
+    </section>
+
     <div class="terminal-log-grid span-2">
       <section class="panel">
         <div class="panel-title">
@@ -491,6 +544,12 @@ export class BluetoothPageController {
     this.b8LocalState = { kind: "idle", raw: "", errorMessage: "" };
     this.b8NtnState = { kind: "idle", raw: "", result: null, errorMessage: "" };
     this.lastNtnReply = null;
+    this.mcuCap = null;
+    this.dataSrcState = null;
+    this.dataSrcBusy = false;
+    this.rawSendBusy = false;
+    this.rawSendStatus = { kind: "idle", text: "" };
+    this.rawDownlinkLines = [];
   }
 
   getRuntimeEnv() {
@@ -564,7 +623,9 @@ export class BluetoothPageController {
       this.settingsBusy ||
       this.modemBusy ||
       this.gnssBusy ||
-      this.selfTestBusy
+      this.selfTestBusy ||
+      this.dataSrcBusy ||
+      this.rawSendBusy
     );
   }
 
@@ -625,6 +686,10 @@ export class BluetoothPageController {
         this.gnssBusy = false;
         this.gnssBusyOwner = 0;
         this.selfTestBusy = false;
+        this.dataSrcBusy = false;
+        this.rawSendBusy = false;
+        this.dataSrcState = null;
+        this.renderRawDataPanel();
         const netAuto = this.byId("btNetAutoCheck");
         if (netAuto) netAuto.checked = false;
         const gnssAuto = this.byId("btGnssAutoCheck");
@@ -677,6 +742,7 @@ export class BluetoothPageController {
       this.renderGnss();
     }
     this.renderSettingsState();
+    this.renderRawDataPanel();
     this.renderLocalManualReply();
     this.renderNtnManualState();
   }
@@ -1474,6 +1540,13 @@ export class BluetoothPageController {
         this.b8LocalState = { kind: "idle", raw: "", errorMessage: "" };
         this.b8NtnState = { kind: "idle", raw: "", result: null, errorMessage: "" };
         this.lastNtnReply = null;
+        this.mcuCap = null;
+        this.dataSrcState = null;
+        this.dataSrcBusy = false;
+        this.rawSendBusy = false;
+        this.rawSendStatus = { kind: "idle", text: "" };
+        this.rawDownlinkLines = [];
+        this.renderRawDataPanel();
         if (badge) {
           badge.textContent = t("业务蓝牙 SPP 已连接");
           badge.className = "bt-pill ok";
@@ -1531,6 +1604,7 @@ export class BluetoothPageController {
 
     this.spp.addEventListener("deviceEvent", event => {
       this.appendBtLog(`EVENT ${event.detail.text.trim()}`);
+      this.handleRawDownlinkEvent(event.detail);
     });
 
     this.byId("btSppConnectBtn")?.addEventListener("click", () => this.runUiAction(async () => {
@@ -1692,6 +1766,34 @@ export class BluetoothPageController {
       await this.writeRs232Baud();
     }));
 
+    this.byId("btDataSrcRefreshBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("查询蓝牙数传状态");
+      await this.queryDataSrcCapabilityAndStatus({ forceCap: !this.mcuCap });
+    }, "btRawSendStatus"));
+
+    this.byId("btDataSrcRs232Btn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("切换为串口 RS232 数传");
+      await this.switchDataSource("RS232");
+    }, "btRawSendStatus"));
+
+    this.byId("btDataSrcSppBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("切换为蓝牙 SPP 数传");
+      await this.switchDataSource("SPP");
+    }, "btRawSendStatus"));
+
+    this.byId("btRawFormatSelect")?.addEventListener("change", () => this.updateRawByteCount());
+    this.byId("btRawPayloadInput")?.addEventListener("input", () => this.updateRawByteCount());
+
+    this.byId("btRawSendBtn")?.addEventListener("click", () => this.runUiAction(async () => {
+      this.guardNoWiredConflict("发送蓝牙业务数据");
+      await this.sendBluetoothRawData();
+    }, "btRawSendStatus"));
+
+    this.byId("btRawClearDownlinkBtn")?.addEventListener("click", () => {
+      this.rawDownlinkLines = [];
+      this.renderRawDownlinkBox();
+    });
+
     this.byId("btSendLocalBtn")?.addEventListener("click", () => this.runUiAction(async () => {
       this.guardNoWiredConflict("发送 MCU 本地命令");
       const cmd = String(this.byId("btLocalAtInput")?.value ?? "");
@@ -1814,6 +1916,12 @@ export class BluetoothPageController {
     this.b8LocalState = { kind: "idle", raw: "", errorMessage: "" };
     this.b8NtnState = { kind: "idle", raw: "", result: null, errorMessage: "" };
     this.lastNtnReply = null;
+    this.mcuCap = null;
+    this.dataSrcState = null;
+    this.dataSrcBusy = false;
+    this.rawSendBusy = false;
+    this.rawSendStatus = { kind: "idle", text: "" };
+    this.rawDownlinkLines = [];
 
     const netAuto = this.byId("btNetAutoCheck");
     if (netAuto) netAuto.checked = false;
@@ -1853,6 +1961,7 @@ export class BluetoothPageController {
     if (baudNotice) baudNotice.hidden = true;
     this.byId("btMode0Btn")?.classList.remove("selected");
     this.byId("btMode1Btn")?.classList.remove("selected");
+    this.renderRawDataPanel();
     this.renderGnss();
   }
 
@@ -1863,11 +1972,342 @@ export class BluetoothPageController {
     try {
       await this.readAllTerminalSettings();
       if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
+      await this.queryDataSrcCapabilityAndStatus({ forceCap: true });
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
       await this.queryBtNameAndIdentity();
       if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return;
       await this.refreshGnssAndTime();
     } catch {
       // Individual panel states already reflect any read error.
+    }
+  }
+
+  updateRawByteCount() {
+    const countEl = this.byId("btRawByteCount");
+    if (!countEl) return;
+    const format = this.byId("btRawFormatSelect")?.value === "hex" ? "hex" : "text";
+    const raw = String(this.byId("btRawPayloadInput")?.value ?? "");
+    if (!raw.trim() && format === "hex") {
+      countEl.textContent = `0 / ${CTRL2_RAW_MAX_PAYLOAD} B`;
+      return;
+    }
+    if (format === "hex") {
+      const compact = raw.replace(/\s+/g, "");
+      if (!/^[0-9a-fA-F]*$/.test(compact)) {
+        countEl.textContent = t("HEX 含非法字符");
+        return;
+      }
+      if (compact.length % 2 !== 0) {
+        countEl.textContent = t(`HEX 需偶数位 (${compact.length} 字符)`);
+        return;
+      }
+      const len = compact.length / 2;
+      countEl.textContent = len > CTRL2_RAW_MAX_PAYLOAD
+        ? `${len} / ${CTRL2_RAW_MAX_PAYLOAD} B (${t("超限")})`
+        : `${len} / ${CTRL2_RAW_MAX_PAYLOAD} B`;
+      return;
+    }
+    const len = new TextEncoder().encode(raw).length;
+    countEl.textContent = len > CTRL2_RAW_MAX_PAYLOAD
+      ? `${len} / ${CTRL2_RAW_MAX_PAYLOAD} B (${t("超限")})`
+      : `${len} / ${CTRL2_RAW_MAX_PAYLOAD} B`;
+  }
+
+  renderRawDownlinkBox() {
+    const box = this.byId("btRawDownlinkBox");
+    if (!box) return;
+    box.textContent = this.rawDownlinkLines.length > 0
+      ? this.rawDownlinkLines.join("\n")
+      : t("等待接收 NTN 下行数据…");
+    box.scrollTop = box.scrollHeight;
+  }
+
+  handleRawDownlinkEvent(detail) {
+    const data = detail?.data;
+    if (!data || data.event !== "NTN_DOWNLINK") return;
+    const hexRaw = typeof data.hex === "string" ? data.hex.trim() : "";
+    let hexFormatted = hexRaw;
+    let preview = "";
+    let byteLen = Number.isInteger(data.len) ? data.len : 0;
+    if (hexRaw) {
+      try {
+        const bytes = decodeHexBytes(hexRaw);
+        byteLen = bytes.length;
+        hexFormatted = bytesToHex(bytes);
+        preview = formatDownlinkPreview(bytes);
+      } catch {
+        // Keep raw hex string if malformed.
+      }
+    }
+    const sock = data.socket_id !== undefined ? `sock=${data.socket_id} ` : "";
+    const line = `[${formatClock()}] ${sock}${byteLen}B HEX=${hexFormatted || "—"}${preview ? ` | TXT="${preview}"` : ""}`;
+    this.rawDownlinkLines.push(line);
+    if (this.rawDownlinkLines.length > 200) {
+      this.rawDownlinkLines = this.rawDownlinkLines.slice(-150);
+    }
+    this.renderRawDownlinkBox();
+  }
+
+  renderRawDataPanel() {
+    const connected = this.spp.isConnected();
+    const capSupported = Boolean(this.mcuCap?.bt_data_src);
+    const ds = this.dataSrcState;
+    const badge = this.byId("btDataSrcBadge");
+    const capNotice = this.byId("btRawCapNotice");
+    const detail = this.byId("btDataSrcDetailVal");
+    const statusEl = this.byId("btRawSendStatus");
+    const rs232Btn = this.byId("btDataSrcRs232Btn");
+    const sppBtn = this.byId("btDataSrcSppBtn");
+
+    rs232Btn?.classList.toggle("selected", Boolean(connected && capSupported && ds?.effective === "RS232"));
+    sppBtn?.classList.toggle("selected", Boolean(connected && capSupported && ds?.effective === "SPP"));
+
+    if (!connected) {
+      if (badge) { badge.textContent = t("未连接"); badge.className = "bt-pill"; }
+      if (capNotice) {
+        capNotice.textContent = t("连接业务蓝牙后自动查询 AT+MCUCAP? 与 AT+MCUDATASRC? 能力状态。");
+        capNotice.className = "connection-message info";
+      }
+      if (detail) detail.textContent = t("当前数传输入源：— · 桥同步：— · 蓝牙可发：— · 队列：—");
+      if (statusEl) {
+        statusEl.textContent = t("等待连接并切换至模式 1 蓝牙 SPP 数传。");
+        statusEl.className = "connection-message info";
+      }
+      this.updateRawByteCount();
+      this.renderRawDownlinkBox();
+      return;
+    }
+
+    if (this.mcuCap && !capSupported) {
+      if (badge) { badge.textContent = t("固件不支持"); badge.className = "bt-pill warn"; }
+      if (capNotice) {
+        capNotice.textContent = t("当前设备固件 AT+MCUCAP? 未声明 bt_data_src=true，已禁用模式 1 蓝牙数传入口。");
+        capNotice.className = "connection-message warn";
+      }
+      if (detail) detail.textContent = t("当前数传输入源：旧固件不支持");
+    } else if (!ds) {
+      if (badge) { badge.textContent = t("待查询能力"); badge.className = "bt-pill"; }
+      if (capNotice) {
+        capNotice.textContent = t("正在查询或等待查询 AT+MCUCAP? / AT+MCUDATASRC? 状态。");
+        capNotice.className = "connection-message info";
+      }
+      if (detail) detail.textContent = t("当前数传输入源：— · 桥同步：— · 蓝牙可发：— · 队列：—");
+    } else {
+      const ready = ds.effective === "SPP" && ds.btTxReady;
+      if (badge) {
+        badge.textContent = ready
+          ? t("SPP 数传就绪")
+          : ds.effective === "SPP"
+            ? t("SPP 未就绪")
+            : t("当前 RS232 数传");
+        badge.className = ready ? "bt-pill ok" : (ds.effective === "SPP" ? "bt-pill warn" : "bt-pill");
+      }
+      if (capNotice) {
+        if (ready) {
+          capNotice.textContent = t("模式 1 蓝牙 SPP 数传已就绪，可发送 1–256 字节原始业务数据（单包在途，7 秒回执超时判定为结果未知，不自动重发）。");
+          capNotice.className = "connection-message ok";
+        } else if (ds.effective === "RS232") {
+          capNotice.textContent = t("当前业务数传输入源为有线 RS232（开机默认）。如需通过蓝牙发数，请先停止串口仪表发送，再点击【蓝牙 SPP 数传 (RAM)】。");
+          capNotice.className = "connection-message info";
+        } else {
+          capNotice.textContent = t(`当前来源为 SPP，但设备报告 bt_tx_ready=false（bridge_sync=${ds.bridgeSync}，请确认工作模式为模式 1 且桥接已同步）。`);
+          capNotice.className = "connection-message warn";
+        }
+      }
+      if (detail) {
+        detail.textContent =
+          `当前数传输入源：${ds.effective} (epoch=${ds.srcEpoch}) · 桥同步：${ds.bridgeSync ? "已同步" : "未同步"} · ` +
+          `蓝牙可发：${ds.btTxReady ? "是" : "否"} · 队列：${ds.queueDepth}/${ds.queueLimit} · 蓝牙成功/拒绝：${ds.btRxOk}/${ds.btRxReject}`;
+      }
+    }
+
+    if (statusEl) {
+      const st = this.rawSendStatus;
+      if (st?.text) {
+        statusEl.textContent = st.text;
+        statusEl.className = `connection-message ${st.kind === "ok" ? "ok" : st.kind === "error" ? "error" : st.kind === "warn" ? "warn" : "info"}`;
+      } else {
+        statusEl.textContent = t(capSupported && ds?.effective === "SPP" && ds?.btTxReady
+          ? "已就绪：可输入文本或 HEX 发送 1–256 字节业务数据。"
+          : "仅当固件支持、处于模式 1 且有效来源为 SPP 且就绪时才允许发送。");
+        statusEl.className = "connection-message info";
+      }
+    }
+    this.updateRawByteCount();
+    this.renderRawDownlinkBox();
+  }
+
+  async queryDataSrcCapabilityAndStatus({ forceCap = false } = {}) {
+    if (!this.spp.isConnected()) return null;
+    if (this.dataSrcBusy) return this.dataSrcState;
+    const sessionToken = this.sppSessionToken;
+    const sessionEpoch = this.spp.epoch;
+    this.dataSrcBusy = true;
+    this.syncControls();
+    try {
+      if (forceCap || !this.mcuCap) {
+        try {
+          const capText = await this.spp.sendLocal("AT+MCUCAP?", { timeoutMs: 7000 });
+          if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+          if (hasCtrl2LocalOk(capText) && capText.includes("+MCUCAP:")) {
+            this.mcuCap = extractPrefixedJson(capText, "+MCUCAP:");
+          } else {
+            this.mcuCap = { bt_data_src: false };
+          }
+        } catch {
+          if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+          this.mcuCap = { bt_data_src: false };
+        }
+      }
+      if (!this.mcuCap?.bt_data_src) {
+        this.dataSrcState = null;
+        this.renderRawDataPanel();
+        return null;
+      }
+      const srcText = await this.spp.sendLocal("AT+MCUDATASRC?", { timeoutMs: 7000 });
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+      if (!hasCtrl2LocalOk(srcText)) {
+        throw new Error(`AT+MCUDATASRC? 查询失败：${String(srcText ?? "").trim()}`);
+      }
+      this.dataSrcState = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
+      this.renderRawDataPanel();
+      return this.dataSrcState;
+    } finally {
+      this.dataSrcBusy = false;
+      this.renderRawDataPanel();
+      this.syncControls();
+    }
+  }
+
+  async switchDataSource(target) {
+    const normalized = String(target ?? "").trim().toUpperCase();
+    if (normalized !== "RS232" && normalized !== "SPP") {
+      throw new Error(`不支持的数传输入源：${target}`);
+    }
+    if (!this.spp.isConnected()) throw new Error("蓝牙 SPP 尚未连接");
+    if (!this.mcuCap?.bt_data_src) throw new Error("当前设备固件不支持模式 1 蓝牙数传切源");
+    if (this.dataSrcBusy || this.rawSendBusy) throw new Error("蓝牙数传状态操作进行中，请稍候");
+
+    const sessionToken = this.sppSessionToken;
+    const sessionEpoch = this.spp.epoch;
+    this.dataSrcBusy = true;
+    this.rawSendStatus = { kind: "info", text: `正在切换业务数传输入源至 ${normalized} (RAM) 并回读核验…` };
+    this.renderRawDataPanel();
+    this.syncControls();
+
+    try {
+      const cmd = `AT+MCUDATASRC=${normalized},RAM`;
+      const reply = await this.spp.sendLocal(cmd, { timeoutMs: 7000 });
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+      const writeOk = hasCtrl2LocalOk(reply);
+      // Always re-read AT+MCUDATASRC? so UI displays real device state even after a rejected switch.
+      let readErr = null;
+      try {
+        const srcText = await this.spp.sendLocal("AT+MCUDATASRC?", { timeoutMs: 7000 });
+        if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+        if (hasCtrl2LocalOk(srcText)) {
+          this.dataSrcState = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
+        }
+      } catch (err) {
+        readErr = err;
+      }
+      if (!writeOk) {
+        const m = /\+MCUERROR:(\d+)/.exec(String(reply ?? ""));
+        const errHint = m ? formatRawDataAckError(Number(m[1])) : String(reply ?? "").trim();
+        this.rawSendStatus = { kind: "error", text: `切换至 ${normalized} 被设备拒绝：${errHint}` };
+        throw new Error(this.rawSendStatus.text);
+      }
+      if (readErr) throw readErr;
+      if (this.dataSrcState?.effective !== normalized) {
+        this.rawSendStatus = {
+          kind: "error",
+          text: `切源回读不一致：期望 ${normalized}，设备当前有效来源为 ${this.dataSrcState?.effective ?? "未知"}`
+        };
+        throw new Error(this.rawSendStatus.text);
+      }
+      this.rawSendStatus = {
+        kind: "ok",
+        text: `已切换并回读确认：当前有效数传来源 = ${this.dataSrcState.effective} (仅本次上电 RAM 生效，重启恢复 RS232)`
+      };
+      return this.dataSrcState;
+    } finally {
+      this.dataSrcBusy = false;
+      this.renderRawDataPanel();
+      this.syncControls();
+    }
+  }
+
+  async sendBluetoothRawData() {
+    if (!this.spp.isConnected()) throw new Error("蓝牙 SPP 尚未连接");
+    if (!this.mcuCap?.bt_data_src) throw new Error("当前设备固件不支持模式 1 蓝牙数传");
+    const modeVal = this.lastSettingsView?.rendered?.effectiveMode;
+    if (modeVal !== undefined && modeVal !== 1) {
+      throw new Error("当前非模式 1 数据终端模式，禁止发送蓝牙业务数据");
+    }
+    if (!this.dataSrcState || this.dataSrcState.effective !== "SPP" || !this.dataSrcState.btTxReady) {
+      throw new Error("当前数传来源非 SPP 或蓝牙未就绪，请先切换至蓝牙 SPP 数传并刷新状态");
+    }
+    if (this.rawSendBusy || this.spp.pendingRaw) {
+      throw new Error("上一包蓝牙业务数据仍在等待设备回执，单包在途期间禁止重复发送");
+    }
+
+    const format = this.byId("btRawFormatSelect")?.value === "hex" ? "hex" : "text";
+    const rawInput = String(this.byId("btRawPayloadInput")?.value ?? "");
+    const payloadBytes = encodeRawDataInput(rawInput, format);
+
+    const sessionToken = this.sppSessionToken;
+    const sessionEpoch = this.spp.epoch;
+    this.rawSendBusy = true;
+    this.rawSendStatus = { kind: "info", text: `正在发送 ${payloadBytes.length} 字节业务数据，等待设备 CTRL2 0x0A 入队回执（最长 7 秒）…` };
+    this.renderRawDataPanel();
+    this.syncControls();
+
+    try {
+      const ack = await this.spp.sendRawData(payloadBytes, { timeoutMs: SPP_RAW_TIMEOUT_MS });
+      if (!this.isSppSessionValid(sessionToken, sessionEpoch)) return null;
+      if (ack.ok) {
+        this.rawSendStatus = {
+          kind: "ok",
+          text: `入队成功：设备已接收 ${ack.acceptedLen} 字节 (#${ack.requestId}，HEX=${bytesToHex(payloadBytes).slice(0, 47)}${payloadBytes.length > 16 ? "…" : ""})`
+        };
+      } else {
+        this.rawSendStatus = {
+          kind: "error",
+          text: `发送失败：${formatRawDataAckError(ack.error)} (status=${ack.status}, error=${ack.error}, accepted=${ack.acceptedLen})`
+        };
+      }
+      this.renderRawDataPanel();
+      if (this.isSppSessionValid(sessionToken, sessionEpoch) && !this.spp.pendingLocal) {
+        try {
+          const srcText = await this.spp.sendLocal("AT+MCUDATASRC?", { timeoutMs: 4000 });
+          if (this.isSppSessionValid(sessionToken, sessionEpoch) && hasCtrl2LocalOk(srcText)) {
+            this.dataSrcState = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
+          }
+        } catch {
+          // Best-effort counter refresh; never override ACK outcome.
+        }
+      }
+      return ack;
+    } catch (err) {
+      if (this.isSppSessionValid(sessionToken, sessionEpoch)) {
+        if (err?.code === "RAW_DATA_TIMEOUT_UNKNOWN") {
+          this.rawSendStatus = {
+            kind: "warn",
+            text: "结果未知：7 秒内未收到设备入队回执，请刷新数传状态核对队列与计数器，系统已禁止自动重发。"
+          };
+        } else {
+          this.rawSendStatus = {
+            kind: "error",
+            text: `发送失败：${String(err?.message ?? err)}`
+          };
+        }
+        this.renderRawDataPanel();
+      }
+      throw err;
+    } finally {
+      this.rawSendBusy = false;
+      this.renderRawDataPanel();
+      this.syncControls();
     }
   }
 
@@ -2642,6 +3082,17 @@ export class BluetoothPageController {
 
       this.settingsTxState = { kind: "ok", message: "", errorKey: "", errorDetail: "", partialApplied: false, isSaving, staleSnapshot: false };
       this.renderSettingsState();
+      if (expectations?.expectedMode !== undefined && this.mcuCap?.bt_data_src && this.isSppSessionValid(sessionToken, sessionEpoch)) {
+        try {
+          const srcText = await this.spp.sendLocal("AT+MCUDATASRC?", { timeoutMs: 4000 });
+          if (this.isSppSessionValid(sessionToken, sessionEpoch) && hasCtrl2LocalOk(srcText)) {
+            this.dataSrcState = parseMcuDataSrc(extractPrefixedJson(srcText, "+MCUDATASRC:"));
+            this.renderRawDataPanel();
+          }
+        } catch {
+          // Non-fatal refresh after mode switch.
+        }
+      }
       return { ...snapshot, rendered, aggregatePersist };
     } catch (error) {
       if (this.isSppSessionValid(sessionToken, sessionEpoch)) {
@@ -3011,7 +3462,7 @@ export class BluetoothPageController {
     setDisabled("btSppCancelBtn", !sppHandshaking);
     setDisabled("btSppDisconnectBtn", !sppConn && !sppHandshaking);
 
-    const bizLocked = !sppConn || bleSessionBusy || this.settingsBusy || this.selfTestBusy;
+    const bizLocked = !sppConn || bleSessionBusy || this.settingsBusy || this.selfTestBusy || this.dataSrcBusy || this.rawSendBusy;
     for (const id of [
       "btVerQueryBtn",
       "btStatQueryBtn",
@@ -3036,6 +3487,22 @@ export class BluetoothPageController {
     ]) {
       setDisabled(id, bizLocked);
     }
+
+    const capSupported = Boolean(this.mcuCap?.bt_data_src);
+    const effMode = this.lastSettingsView?.rendered?.effectiveMode;
+    const modeAllowsRaw = effMode === undefined || effMode === 1;
+    const dsControlsLocked = bizLocked || !capSupported;
+    setDisabled("btDataSrcRefreshBtn", bizLocked);
+    setDisabled("btDataSrcRs232Btn", dsControlsLocked);
+    setDisabled("btDataSrcSppBtn", dsControlsLocked || !modeAllowsRaw);
+    const canSendRaw = Boolean(
+      !dsControlsLocked &&
+      modeAllowsRaw &&
+      this.dataSrcState?.effective === "SPP" &&
+      this.dataSrcState?.btTxReady === true &&
+      !this.spp.pendingRaw
+    );
+    setDisabled("btRawSendBtn", !canSendRaw);
   }
 }
 

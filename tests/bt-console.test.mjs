@@ -13,15 +13,21 @@ import * as mcuOta from "../src/mcu-ota.js";
 import { extractReleaseApp } from "../src/release-hex.js";
 import { SerialClient } from "../src/serial-client.js";
 import {
+  CTRL2_RAW_MAX_PAYLOAD,
   CTRL2_TYPE,
   Ctrl2Decoder,
+  bytesToHex,
   ctrl2Crc16,
+  decodeCtrl2RawAck,
   encodeCtrl2Frame,
+  encodeRawDataInput,
+  formatRawDataAckError,
   modemRegistrationLabel,
   modemSimLabel,
   normalizeAtCommand,
   parseEndpointPort,
   parseGnssReading,
+  parseMcuDataSrc,
   parseModemRegistration,
   parseModemSim,
   parseTimeReading,
@@ -29,6 +35,7 @@ import {
 } from "../src/ctrl2-codec.js";
 import {
   BtSppClient,
+  SPP_RAW_TIMEOUT_MS,
   STANDARD_SPP_UUID,
   classifySerialPortInfo
 } from "../src/bt-spp-client.js";
@@ -2539,6 +2546,228 @@ test("BluetoothPageController resets file input value on click so recompiled sam
   assert.equal(fwInput.value, "", "点击固件选择框前必须清空 value，确保重编同名 .ufw 时触发 change");
   assert.equal(manifestInput.value, "", "点击清单选择框前必须清空 value，确保重编同名 .json 时触发 change");
 });
+
+test("[D6] CTRL2 0x09/0x0A raw data codec, payload boundary validation, 4B ACK and MCUDATASRC parsing", () => {
+  assert.equal(CTRL2_TYPE.RAW_DATA_REQ, 0x09);
+  assert.equal(CTRL2_TYPE.RAW_DATA_ACK, 0x0a);
+  assert.equal(CTRL2_RAW_MAX_PAYLOAD, 256);
+  assert.equal(SPP_RAW_TIMEOUT_MS, 7000);
+
+  // Text & HEX payload encoding & strict 1..256 B boundaries
+  assert.throws(() => encodeRawDataInput("", "text"), /不能为空/);
+  assert.throws(() => encodeRawDataInput("   ", "hex"), /不能为空/);
+  assert.throws(() => encodeRawDataInput("01 0", "hex"), /偶数位/);
+  assert.throws(() => encodeRawDataInput("ZZ 01", "hex"), /HEX/);
+  assert.equal(encodeRawDataInput("A", "text").length, 1);
+  assert.equal(encodeRawDataInput("A".repeat(256), "text").length, 256);
+  assert.throws(() => encodeRawDataInput("A".repeat(257), "text"), /超过 256/);
+  const hexBytes = encodeRawDataInput("01 02 0a ff", "hex");
+  assert.equal(bytesToHex(hexBytes), "01 02 0A FF");
+  assert.equal(encodeRawDataInput("AA ".repeat(256), "hex").length, 256);
+  assert.throws(() => encodeRawDataInput("AA ".repeat(257), "hex"), /超过 256/);
+
+  // 0x09 / 0x0A frame roundtrip
+  const reqFrame = encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_REQ, 0x0042, hexBytes);
+  const ackPayloadOk = Uint8Array.of(0x00, 0x00, 0x01, 0x00); // status=0, err=0, accepted=256
+  const ackFrameOk = encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_ACK, 0x0042, ackPayloadOk);
+  const dec = new Ctrl2Decoder();
+  const decoded = [...dec.feed(reqFrame), ...dec.feed(ackFrameOk)];
+  assert.equal(decoded.length, 2);
+  assert.equal(decoded[0].type, CTRL2_TYPE.RAW_DATA_REQ);
+  assert.equal(decoded[0].requestId, 0x0042);
+  assert.equal(bytesToHex(decoded[0].payload), "01 02 0A FF");
+  const ackOk = decodeCtrl2RawAck(decoded[1].payload);
+  assert.deepEqual(ackOk, { ok: true, status: 0, error: 0, acceptedLen: 256 });
+
+  const ackFull = decodeCtrl2RawAck(Uint8Array.of(0x01, 0x07, 0x00, 0x00));
+  assert.deepEqual(ackFull, { ok: false, status: 1, error: 7, acceptedLen: 0 });
+  assert.match(formatRawDataAckError(7), /31/);
+  assert.match(formatRawDataAckError(10), /桥接/);
+  assert.throws(() => decodeCtrl2RawAck(Uint8Array.of(0x00, 0x00, 0x00)), /4 字节/);
+
+  const ds = parseMcuDataSrc({
+    effective: "SPP",
+    src_epoch: 3,
+    busy: false,
+    bridge_sync: true,
+    bt_tx_ready: true,
+    queue_depth: 5,
+    queue_limit: 31,
+    bt_rx_ok: 12,
+    bt_rx_reject: 1
+  });
+  assert.equal(ds.effective, "SPP");
+  assert.equal(ds.btTxReady, true);
+  assert.equal(ds.queueLimit, 31);
+  assert.throws(() => parseMcuDataSrc({ effective: "USB" }), /effective/);
+});
+
+test("[D6] BtSppClient.sendRawData enforces single in-flight, 4B ACK matching, late ACK drop, and timeout=unknown with ZERO auto-resend", async () => {
+  let rawMode = "ok";
+  let rawReqCount = 0;
+  const port = makeFakeSerialPort({
+    onWrite(chunk, reply) {
+      const dec = new Ctrl2Decoder();
+      for (const req of dec.feed(chunk)) {
+        if (req.type === CTRL2_TYPE.LOCAL_REQUEST && req.text === "AT+MCUVER?\r\n") {
+          reply(encodeCtrl2Frame(
+            CTRL2_TYPE.LOCAL_FINAL,
+            req.requestId,
+            "\r\n+MCUVER:{\"fw\":\"V3.0.1\",\"hw\":\"HC32F460-V2.0\",\"ctrl\":2,\"build\":\"test\"}\r\nOK\r\n"
+          ));
+        } else if (req.type === CTRL2_TYPE.LOCAL_REQUEST && req.text === "AT+MCUBTIDENT?\r\n") {
+          reply(encodeCtrl2Frame(
+            CTRL2_TYPE.LOCAL_FINAL,
+            req.requestId,
+            "\r\n+MCUBTIDENT:{\"terminal_sn\":\"SN1\",\"modem_sn\":\"MSN1\",\"imei\":\"123\",\"mac\":\"A0:AE:AE:27:66:F0\"}\r\nOK\r\n"
+          ));
+        } else if (req.type === CTRL2_TYPE.RAW_DATA_REQ) {
+          rawReqCount += 1;
+          if (rawMode === "ok") {
+            // Send a stale/wrong requestId ACK first to verify lateFrame isolation.
+            reply(encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_ACK, req.requestId + 50, Uint8Array.of(1, 2, 0, 0)));
+            const len = req.payload.length;
+            reply(encodeCtrl2Frame(
+              CTRL2_TYPE.RAW_DATA_ACK,
+              req.requestId,
+              Uint8Array.of(0, 0, (len >>> 8) & 0xff, len & 0xff)
+            ));
+          } else if (rawMode === "reject_full") {
+            reply(encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_ACK, req.requestId, Uint8Array.of(1, 7, 0, 0)));
+          } else if (rawMode === "hang") {
+            // Never reply -> simulate 7s timeout.
+          }
+        }
+      }
+    }
+  });
+
+  const spp = new BtSppClient({ serialApi: { requestPort: async () => port } });
+  const lateReasons = [];
+  spp.addEventListener("lateFrame", ev => lateReasons.push(ev.detail.reason));
+  await spp.connectStandardSpp();
+
+  // 1. Success ACK + wrong-id late ACK ignored
+  const okAck = await spp.sendRawData(Uint8Array.of(0x11, 0x22, 0x33));
+  assert.equal(okAck.ok, true);
+  assert.equal(okAck.acceptedLen, 3);
+  assert.deepEqual(lateReasons, ["unmatched_raw_ack"]);
+
+  // 2. Device queue-full error=7 ACK
+  rawMode = "reject_full";
+  const errAck = await spp.sendRawData(Uint8Array.of(0x44));
+  assert.equal(errAck.ok, false);
+  assert.equal(errAck.error, 7);
+
+  // 3. Timeout => RAW_DATA_TIMEOUT_UNKNOWN + single in-flight lock + ZERO auto-resend
+  rawMode = "hang";
+  const beforeCount = rawReqCount;
+  const inflight = spp.sendRawData(Uint8Array.of(0x55, 0x66), { timeoutMs: 60 });
+  await assert.rejects(spp.sendRawData(Uint8Array.of(0x77)), /仍在等待/);
+  await assert.rejects(inflight, err => err.code === "RAW_DATA_TIMEOUT_UNKNOWN" && err.unknownResult === true);
+  assert.equal(rawReqCount, beforeCount + 1, "超时后必须零自动重发，且在途期间禁止第二包写入");
+
+  // 4. Disconnect aborts in-flight raw send cleanly
+  const hang2 = spp.sendRawData(Uint8Array.of(0x88), { timeoutMs: 5000 });
+  await spp.drainAndDisconnect("test_disconnect");
+  await assert.rejects(hang2, /关闭|断开/);
+});
+
+test("[D6] BluetoothPageController gates Mode 1 BT raw data on AT+MCUCAP?, source switch readback, timeout unknown, and NTN_DOWNLINK display", async () => {
+  const { doc, makeEl } = makeMockDom();
+  let capSupportsBtData = true;
+  let effectiveSrc = "RS232";
+  let effectiveMode = 1;
+  let rawMode = "ok";
+  let rawTxCount = 0;
+
+  const port = makeFakeSerialPort({
+    onWrite(chunk, reply) {
+      const dec = new Ctrl2Decoder();
+      for (const req of dec.feed(chunk)) {
+        if (req.type === CTRL2_TYPE.LOCAL_REQUEST) {
+          const cmd = req.text.trim();
+          const sendOk = body => reply(encodeCtrl2Frame(CTRL2_TYPE.LOCAL_FINAL, req.requestId, `\r\n${body}\r\nOK\r\n`));
+          if (cmd === "AT+MCUVER?") sendOk("+MCUVER:{\"fw\":\"V3.0.1\",\"hw\":\"HC32F460\",\"ctrl\":2,\"build\":\"d6\"}");
+          else if (cmd === "AT+MCUBTIDENT?") sendOk("+MCUBTIDENT:{\"terminal_sn\":\"SN1\",\"modem_sn\":\"MSN1\",\"imei\":\"123\",\"mac\":\"A0:AE:AE:27:66:F0\"}");
+          else if (cmd === "AT+MCUMODE?") sendOk(`+MCUMODE:{"effective":${effectiveMode},"saved":1,"persisted":true}`);
+          else if (cmd === "AT+MCUHOST?") sendOk("+MCUHOST:{\"host\":\"1.2.3.4\"}");
+          else if (cmd === "AT+MCUPORT?") sendOk("+MCUPORT:{\"remote\":8000,\"local\":0}");
+          else if (cmd === "AT+MCURS232?") sendOk("+MCURS232:{\"effective_baud\":115200,\"saved_baud\":115200,\"persisted\":true,\"format\":\"8N1\"}");
+          else if (cmd === "AT+MCUCAP?") {
+            sendOk(capSupportsBtData
+              ? "+MCUCAP:{\"ctrl\":2,\"bt_data_src\":true,\"bt_raw_req\":9,\"bt_raw_ack\":10,\"bt_queue_limit\":31}"
+              : "+MCUCAP:{\"ctrl\":2}");
+          } else if (cmd === "AT+MCUDATASRC?") {
+            const ready = effectiveMode === 1 && effectiveSrc === "SPP";
+            sendOk(`+MCUDATASRC:{"effective":"${effectiveSrc}","src_epoch":2,"busy":false,"bridge_sync":true,"bt_tx_ready":${ready},"queue_depth":1,"queue_limit":31,"bt_rx_ok":${rawTxCount},"bt_rx_reject":0,"switch_ok":1,"switch_reject":0}`);
+          } else if (cmd === "AT+MCUDATASRC=SPP,RAM") {
+            effectiveSrc = "SPP";
+            sendOk("+MCUAPPLY:{\"state\":\"APPLIED\",\"datasrc\":\"SPP\",\"persisted\":false,\"src_epoch\":2}");
+          } else if (cmd === "AT+MCUDATASRC=RS232,RAM") {
+            effectiveSrc = "RS232";
+            sendOk("+MCUAPPLY:{\"state\":\"APPLIED\",\"datasrc\":\"RS232\",\"persisted\":false,\"src_epoch\":3}");
+          } else if (cmd === "AT+MCUBTNAME?") sendOk("+MCUBTNAME:{\"mode\":\"AUTO\",\"source\":\"IMEI\",\"state\":\"APPLIED\",\"desired\":\"NTN\",\"applied\":\"NTN\",\"mac\":\"A0:AE:AE:27:66:F0\",\"last_error\":0}");
+          else if (cmd === "AT+MCUGNSS?") sendOk("+MCUGNSS:{\"configured\":true,\"valid\":false,\"age_ms\":4294967295}");
+          else if (cmd === "AT+MCUTIME?") sendOk("+MCUTIME:0,,NONE,4294967295");
+          else reply(encodeCtrl2Frame(CTRL2_TYPE.LOCAL_FINAL, req.requestId, "\r\n+MCUERROR:1\r\nERROR\r\n"));
+        } else if (req.type === CTRL2_TYPE.RAW_DATA_REQ) {
+          rawTxCount += 1;
+          if (rawMode === "ok") {
+            const len = req.payload.length;
+            reply(encodeCtrl2Frame(CTRL2_TYPE.RAW_DATA_ACK, req.requestId, Uint8Array.of(0, 0, (len >>> 8) & 0xff, len & 0xff)));
+          }
+        }
+      }
+    }
+  });
+
+  const spp = new BtSppClient({ serialApi: { requestPort: async () => port } });
+  const page = new BluetoothPageController({
+    doc,
+    win: { location: { origin: "http://127.0.0.1:8765" } },
+    sppClient: spp,
+    bleOta: new BtBleOtaController({ bluetoothApi: null })
+  }).mount();
+
+  // 1. Legacy firmware without bt_data_src => controls disabled
+  capSupportsBtData = false;
+  await spp.connectStandardSpp();
+  await page.queryDataSrcCapabilityAndStatus({ forceCap: true });
+  assert.equal(makeEl("btDataSrcSppBtn").disabled, true);
+  assert.equal(makeEl("btRawSendBtn").disabled, true);
+  assert.match(makeEl("btRawCapNotice").textContent, /bt_data_src=true/);
+
+  // 2. Supported firmware defaulting to RS232 => send still disabled until switched to SPP
+  capSupportsBtData = true;
+  await page.queryDataSrcCapabilityAndStatus({ forceCap: true });
+  assert.equal(makeEl("btDataSrcSppBtn").disabled, false);
+  assert.equal(makeEl("btRawSendBtn").disabled, true);
+
+  // 3. Switch to SPP => readback unlocks send; send HEX payload succeeds
+  await page.switchDataSource("SPP");
+  assert.equal(page.dataSrcState.effective, "SPP");
+  assert.equal(makeEl("btRawSendBtn").disabled, false);
+  makeEl("btRawFormatSelect").value = "hex";
+  makeEl("btRawPayloadInput").value = "DE AD BE EF";
+  const ack = await page.sendBluetoothRawData();
+  assert.equal(ack.ok, true);
+  assert.equal(ack.acceptedLen, 4);
+  assert.match(makeEl("btRawSendStatus").textContent, /入队成功/);
+
+  // 4. Downlink NTN_DOWNLINK event updates dedicated downlink box
+  port.pushRx(encodeCtrl2Frame(CTRL2_TYPE.EVENT, 0, "{\"event\":\"NTN_DOWNLINK\",\"socket_id\":1,\"hex\":\"48656C6C6F\"}"));
+  await new Promise(r => setTimeout(r, 20));
+  assert.match(makeEl("btRawDownlinkBox").textContent, /48 65 6C 6C 6F/);
+  assert.match(makeEl("btRawDownlinkBox").textContent, /Hello/);
+
+  // 5. Switch back to RS232 => send immediately locked again
+  await page.switchDataSource("RS232");
+  assert.equal(makeEl("btRawSendBtn").disabled, true);
+
+  await spp.drainAndDisconnect("done");
+});
+
 
 
 

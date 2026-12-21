@@ -9,6 +9,7 @@ export const CTRL2_SYNC_2 = 0x55;
 export const CTRL2_VERSION = 0x02;
 export const CTRL2_OVERHEAD = 10;
 export const CTRL2_MAX_PAYLOAD = 2048;
+export const CTRL2_RAW_MAX_PAYLOAD = 256;
 export const CTRL2_RX_STREAM_CAP = 4096;
 export const MCU_LOCAL_CMD_MAX = 383;
 
@@ -20,7 +21,9 @@ export const CTRL2_TYPE = Object.freeze({
   NTN_ASYNC: 0x05,
   EVENT: 0x06,
   NTN_FINAL: 0x07,
-  LOCAL_PENDING: 0x08
+  LOCAL_PENDING: 0x08,
+  RAW_DATA_REQ: 0x09,
+  RAW_DATA_ACK: 0x0a
 });
 
 export function ctrl2TypeName(type) {
@@ -33,6 +36,8 @@ export function ctrl2TypeName(type) {
     case CTRL2_TYPE.EVENT: return "EVENT";
     case CTRL2_TYPE.NTN_FINAL: return "NTN_FINAL";
     case CTRL2_TYPE.LOCAL_PENDING: return "LOCAL_PENDING";
+    case CTRL2_TYPE.RAW_DATA_REQ: return "RAW_DATA_REQ";
+    case CTRL2_TYPE.RAW_DATA_ACK: return "RAW_DATA_ACK";
     default: return `TYPE_0x${(type & 0xff).toString(16).toUpperCase().padStart(2, "0")}`;
   }
 }
@@ -398,4 +403,111 @@ export function shouldRefreshModem({
   lastQueryMs
 }) {
   return Boolean(enabled && connected && foreground && pageVisible && idle && nowMs - lastQueryMs >= 5000);
+}
+
+export function bytesToHex(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return "";
+  return Array.from(bytes, b => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+}
+
+export function decodeHexBytes(hexText) {
+  const compact = String(hexText ?? "").replace(/[\s,:-]+/g, "");
+  if (compact.length === 0) return new Uint8Array(0);
+  if (compact.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(compact)) {
+    throw new Error("HEX 格式无效，仅允许偶数位十六进制字符（可用空格分隔）");
+  }
+  const out = new Uint8Array(compact.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(compact.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function encodeRawDataInput(input, format = "text") {
+  const mode = format === "hex" ? "hex" : "text";
+  let bytes;
+  if (mode === "hex") {
+    const raw = String(input ?? "").replace(/\s+/g, "");
+    if (raw.length === 0) {
+      throw new Error("发送内容不能为空（单包需 1–256 字节）");
+    }
+    if (raw.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(raw)) {
+      throw new Error("HEX 格式无效，仅允许偶数位十六进制字符与空白分隔");
+    }
+    bytes = new Uint8Array(raw.length / 2);
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = parseInt(raw.slice(i * 2, i * 2 + 2), 16);
+    }
+  } else {
+    const text = String(input ?? "");
+    bytes = encoder.encode(text);
+    if (bytes.length === 0) {
+      throw new Error("发送内容不能为空（单包需 1–256 字节）");
+    }
+  }
+  if (bytes.length > CTRL2_RAW_MAX_PAYLOAD) {
+    throw new Error(`单次蓝牙数传负载超过 ${CTRL2_RAW_MAX_PAYLOAD} 字节上限（当前 ${bytes.length} 字节）`);
+  }
+  return bytes;
+}
+
+export function decodeCtrl2RawAck(payload) {
+  if (!(payload instanceof Uint8Array) || payload.length !== 4) {
+    throw new Error(`CTRL2 RAW_DATA_ACK 负载长度无效（期望 4 字节，收到 ${payload?.length ?? 0} 字节）`);
+  }
+  const status = payload[0];
+  const error = payload[1];
+  const acceptedLen = (payload[2] << 8) | payload[3];
+  return {
+    ok: status === 0 && error === 0,
+    status,
+    error,
+    acceptedLen
+  };
+}
+
+export function formatRawDataAckError(error) {
+  switch (Number(error)) {
+    case 0: return "已入队";
+    case 1: return "数据帧格式或长度错误 (error=1)";
+    case 2: return "当前数传输入源非蓝牙 SPP 或未就绪 (error=2)";
+    case 5: return "当前非模式 1 数据终端模式 (error=5)";
+    case 6: return "通道忙或串口存在半包/切源冲突 (error=6)";
+    case 7: return "卫星发送队列已满（已达 31 槽蓝牙预留上限）(error=7)";
+    case 10: return "蓝牙桥接尚未同步，请重连后再试 (error=10)";
+    case 11: return "未配置 UDP 目标服务器地址或端口 (error=11)";
+    case 21: return "单包超过 256 字节上限 (error=21)";
+    default: return `设备拒绝入队 (error=${error})`;
+  }
+}
+
+export function parseMcuDataSrc(jsonOrObj) {
+  const data = typeof jsonOrObj === "string" ? JSON.parse(jsonOrObj) : jsonOrObj;
+  const effective = typeof data?.effective === "string" ? data.effective.trim().toUpperCase() : "";
+  if (effective !== "RS232" && effective !== "SPP") {
+    throw new Error("MCUDATASRC 响应缺少有效的 effective 来源字段");
+  }
+  return {
+    effective,
+    srcEpoch: Number.isInteger(data.src_epoch) ? data.src_epoch : 0,
+    busy: Boolean(data.busy),
+    bridgeSync: Boolean(data.bridge_sync),
+    btTxReady: Boolean(data.bt_tx_ready),
+    queueDepth: Number.isInteger(data.queue_depth) ? data.queue_depth : 0,
+    queueLimit: Number.isInteger(data.queue_limit) ? data.queue_limit : 31,
+    btRxOk: Number.isInteger(data.bt_rx_ok) ? data.bt_rx_ok : 0,
+    btRxReject: Number.isInteger(data.bt_rx_reject) ? data.bt_rx_reject : 0,
+    switchOk: Number.isInteger(data.switch_ok) ? data.switch_ok : 0,
+    switchReject: Number.isInteger(data.switch_reject) ? data.switch_reject : 0
+  };
+}
+
+export function formatDownlinkPreview(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return "";
+  try {
+    const text = decoder.decode(bytes);
+    return text.replace(/[^\x20-\x7e\u00a0-\uffff]/g, ".");
+  } catch {
+    return "";
+  }
 }
