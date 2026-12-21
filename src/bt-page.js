@@ -29,8 +29,10 @@ import { RS232_BAUD_RATES } from "./protocol.js";
 import { BtSppClient, SPP_RAW_TIMEOUT_MS, hasCtrl2LocalOk } from "./bt-spp-client.js";
 import {
   abortBtMcuOtaSession,
+  normalizeValidUid24,
   prepareBtMcuPackage,
   queryBtMcuOtaStatus,
+  queryDeviceUidViaLegacyAt,
   runBtMcuOtaUpload,
   verifyBtMcuOtaAfterReboot
 } from "./bt-mcu-ota.js";
@@ -641,9 +643,11 @@ export class BluetoothPageController {
     this.ntnOtaSession = null;
     this.ntnOtaStatus = null;
     this.ntnOtaReadyForInstall = false;
+    this.ntnOtaReadyAt = 0;
     this.ntnOtaBusy = false;
     this.ntnOtaInstalling = false;
     this.ntnOtaAbortRequested = false;
+    this.pendingNtnOtaVerify = null;
     this.ntnOtaBanner = { kind: "info", text: "" };
     this.ntnOtaProgress = { done: 0, total: 0 };
   }
@@ -791,7 +795,9 @@ export class BluetoothPageController {
         this.dataSrcUnconfirmed = true;
         this.mcuOtaDeviceStatus = null;
         this.ntnOtaStatus = null;
+        this.ntnOtaSession = null;
         this.ntnOtaReadyForInstall = false;
+        this.ntnOtaReadyAt = 0;
         this.renderRawDataPanel();
         this.renderMcuOtaPanel();
         this.renderNtnOtaPanel();
@@ -2135,6 +2141,7 @@ export class BluetoothPageController {
     this.ntnOtaStatus = null;
     this.ntnOtaSession = null;
     this.ntnOtaReadyForInstall = false;
+    this.ntnOtaReadyAt = 0;
     this.ntnOtaBusy = false;
     this.ntnOtaAbortRequested = false;
     if (this.ntnOtaInstalling) {
@@ -2773,19 +2780,49 @@ export class BluetoothPageController {
     if (!this.mcuCap?.bt_ntn_ota) {
       throw new Error("当前设备固件未声明支持蓝牙 NTN 升级 (bt_ntn_ota=false)");
     }
-    const session = this.ntnOtaSession || new BtNtnOtaSession(this.spp);
-    const st = await session.helloStatus();
+    /* After reconnect or >55s idle, open a fresh NUPG session (HELLO seq=1) and persist it
+     * so recovery INSTALL reuses the exact attached session. Reconnected READY cache must still
+     * run REUSE/HASH + manual confirm before installing. */
+    const readyStillFresh = Boolean(
+      this.ntnOtaSession &&
+      this.ntnOtaReadyForInstall &&
+      this.ntnOtaReadyAt > 0 &&
+      (Date.now() - this.ntnOtaReadyAt) < 55000
+    );
+    const session = readyStillFresh ? this.ntnOtaSession : new BtNtnOtaSession(this.spp);
+    let st;
+    try {
+      st = await session.helloStatus();
+    } catch (err) {
+      this.ntnOtaStatus = null;
+      this.ntnOtaSession = null;
+      this.ntnOtaReadyForInstall = false;
+      this.ntnOtaReadyAt = 0;
+      this.renderNtnOtaPanel();
+      this.syncControls();
+      throw err;
+    }
+    this.ntnOtaSession = session;
     this.ntnOtaStatus = st;
+    if (!readyStillFresh || st.state !== NTN_STATE.READY || st.busy) {
+      this.ntnOtaReadyForInstall = false;
+      this.ntnOtaReadyAt = 0;
+    }
     this.ntnOtaProgress = { done: st.done, total: st.total };
     if (st.state >= NTN_STATE.INSTALLING && st.state <= NTN_STATE.VERIFYING && !st.busy) {
       this.ntnOtaBanner = {
         kind: "warn",
-        text: `检测到上次 NTN 安装中断（${formatNupgState(st.state)}），可直接点击【2. 确认安装到模组】继续恢复。`
+        text: `检测到上次 NTN 安装中断（${formatNupgState(st.state)}），已建立新会话，可直接点击【2. 确认安装到模组】继续恢复。`
       };
     } else if (st.busy) {
       this.ntnOtaBanner = {
         kind: "info",
-        text: `设备正在执行后台任务：${formatNupgPhase(st.phase)}（${st.done}/${st.total} B），请稍候再查。`
+        text: `设备正在执行后台任务：${formatNupgPhase(st.phase)}（${st.done}/${st.total} B），期间禁止中止或重复安装，请稍候再查。`
+      };
+    } else if (st.state === NTN_STATE.READY && !this.ntnOtaReadyForInstall) {
+      this.ntnOtaBanner = {
+        kind: "info",
+        text: "设备 NOR 存在已校验缓存 (READY)。为保证本次会话安全，请点击【1. 上传并校验缓存】执行同清单复检后再确认安装。"
       };
     } else {
       this.ntnOtaBanner = {
@@ -2793,8 +2830,9 @@ export class BluetoothPageController {
         text: `已查询 NTN 升级状态：${formatNupgState(st.state)}${st.error ? `（${formatNupgError(st.error)}）` : ""}`
       };
     }
-    this.appendBtLog(`[NTN-OTA] HELLO state=${st.state} busy=${st.busy} phase=${st.phase} err=${st.error} ${st.done}/${st.total}`);
+    this.appendBtLog(`[NTN-OTA] HELLO session=${session.session} seq=${session.sequence} state=${st.state} busy=${st.busy} phase=${st.phase} err=${st.error} ${st.done}/${st.total}`);
     this.renderNtnOtaPanel();
+    this.syncControls();
     return st;
   }
 
@@ -2803,8 +2841,13 @@ export class BluetoothPageController {
     if (!this.mcuCap?.bt_ntn_ota) throw new Error("当前设备固件不支持蓝牙 NTN 升级 (bt_ntn_ota=false)");
     if (!this.ntnOtaPkg) throw new Error("请先选择同版本的 E31 与 DSP 固件文件 (.bin)");
     if (this.ntnOtaBusy || this.mcuOtaBusy) throw new Error("当前已有升级任务进行中");
+    if (this.ntnOtaStatus?.busy) throw new Error("设备当前正在执行后台 NTN 任务，请先查询等待完成后再试");
 
     await this.ensureMode0ForNtnOta();
+    const targetUid = await queryDeviceUidViaLegacyAt(this.spp);
+    if (!targetUid) {
+      throw new Error("未能读取到设备合法 24 位非零 UID，无法绑定目标板身份，已阻止 NTN 蓝牙升级");
+    }
 
     const sessionToken = this.sppSessionToken;
     const sessionEpoch = this.spp.epoch;
@@ -2812,6 +2855,11 @@ export class BluetoothPageController {
     this.ntnOtaInstalling = false;
     this.ntnOtaAbortRequested = false;
     this.ntnOtaReadyForInstall = false;
+    this.ntnOtaReadyAt = 0;
+    this.pendingNtnOtaVerify = {
+      expectedUid: targetUid,
+      expectedVersion: this.ntnOtaPkg.version
+    };
     this.ntnOtaProgress = { done: 0, total: this.ntnOtaPkg.rawLength };
     const session = new BtNtnOtaSession(this.spp);
     this.ntnOtaSession = session;
@@ -2835,9 +2883,11 @@ export class BluetoothPageController {
       });
       this.ntnOtaStatus = res.status;
       this.ntnOtaReadyForInstall = res.status.state === NTN_STATE.READY;
+      this.ntnOtaReadyAt = this.ntnOtaReadyForInstall ? Date.now() : 0;
       return res;
     } catch (err) {
       this.ntnOtaReadyForInstall = false;
+      this.ntnOtaReadyAt = 0;
       this.ntnOtaBanner = { kind: err?.cancelled ? "warn" : "error", text: String(err?.message ?? err) };
       throw err;
     } finally {
@@ -2852,6 +2902,7 @@ export class BluetoothPageController {
     if (!this.spp.isConnected()) throw new Error("蓝牙 SPP 尚未连接");
     if (!this.mcuCap?.bt_ntn_ota) throw new Error("当前设备固件不支持蓝牙 NTN 升级 (bt_ntn_ota=false)");
     if (this.ntnOtaBusy || this.mcuOtaBusy) throw new Error("当前已有升级任务进行中");
+    if (this.ntnOtaStatus?.busy) throw new Error("设备后台任务运行中，禁止重复发起安装");
     const recoverable = this.ntnOtaStatus &&
       this.ntnOtaStatus.state >= NTN_STATE.INSTALLING &&
       this.ntnOtaStatus.state <= NTN_STATE.VERIFYING &&
@@ -2859,15 +2910,41 @@ export class BluetoothPageController {
     if (!this.ntnOtaReadyForInstall && !recoverable) {
       throw new Error("请先完成【1. 上传并校验缓存】直至设备进入 READY 状态后再启动安装");
     }
+    if (this.ntnOtaReadyForInstall && !recoverable &&
+        this.ntnOtaReadyAt > 0 && (Date.now() - this.ntnOtaReadyAt) >= 55000) {
+      this.ntnOtaReadyForInstall = false;
+      this.ntnOtaReadyAt = 0;
+      this.ntnOtaSession = null;
+      this.ntnOtaBanner = {
+        kind: "warn",
+        text: "READY 会话已接近或超过 60 秒空闲上限，请重新点击【1. 上传并校验缓存】复检缓存后再确认安装。"
+      };
+      this.renderNtnOtaPanel();
+      this.syncControls();
+      throw new Error(this.ntnOtaBanner.text);
+    }
 
     const ok = await this.confirmDialog?.(
       `确认向 ST1000 NTN 模组烧录已校验缓存？\n` +
-      `目标版本：${this.ntnOtaPkg?.version || "恢复安装"}\n` +
+      `目标版本：${this.ntnOtaPkg?.version || this.pendingNtnOtaVerify?.expectedVersion || "恢复安装"}\n` +
       `烧录期间请保持终端供电稳定；一旦开始安装，蓝牙断连不会中止设备端烧录。`
     );
     if (!ok) return null;
 
     await this.ensureMode0ForNtnOta();
+    const currentUid = await queryDeviceUidViaLegacyAt(this.spp);
+    if (!currentUid) {
+      throw new Error("未能读取到设备合法 24 位非零 UID，已阻止发起 NTN 安装");
+    }
+    if (this.pendingNtnOtaVerify?.expectedUid && this.pendingNtnOtaVerify.expectedUid !== currentUid) {
+      throw new Error(
+        `当前连接设备 UID (${currentUid}) 与缓存阶段目标板 (${this.pendingNtnOtaVerify.expectedUid}) 不一致，已阻止安装`
+      );
+    }
+    this.pendingNtnOtaVerify = {
+      expectedUid: currentUid,
+      expectedVersion: this.pendingNtnOtaVerify?.expectedVersion || this.ntnOtaPkg?.version || ""
+    };
 
     this.ntnOtaBusy = true;
     this.ntnOtaInstalling = true;
@@ -2891,22 +2968,30 @@ export class BluetoothPageController {
       });
       this.ntnOtaStatus = finalStatus;
       this.ntnOtaReadyForInstall = false;
+      this.ntnOtaReadyAt = 0;
       this.ntnOtaInstalling = false;
-      this.ntnOtaBanner = { kind: "info", text: "NTN 模组烧录返回 COMPLETE，正在核验 AT+CGMR 与 MCU 本地通信…" };
+      this.ntnOtaBanner = { kind: "info", text: "NTN 模组烧录返回 COMPLETE，正在核验同板 UID、AT+CGMR 与 MCU 本地通信…" };
       this.renderNtnOtaPanel();
       const verify = await verifyBtNtnAfterInstall({
         spp: this.spp,
-        expectedVersion: this.ntnOtaPkg?.version || ""
+        expectedUid: this.pendingNtnOtaVerify?.expectedUid || "",
+        expectedVersion: this.pendingNtnOtaVerify?.expectedVersion || this.ntnOtaPkg?.version || "",
+        ntnStatus: finalStatus
       });
+      if (verify.ok) {
+        this.pendingNtnOtaVerify = null;
+      }
       this.ntnOtaBanner = {
-        kind: verify.ok ? "ok" : "error",
+        kind: verify.ok ? "ok" : (verify.insufficientConditions ? "warn" : "error"),
         text: verify.ok
-          ? `NTN 蓝牙升级完成并核验通过！${verify.reason}`
-          : `NTN 安装结束但版本核验未通过：${verify.reason}`
+          ? verify.reason
+          : `NTN 安装结束但核验未通过：${verify.reason}`
       };
-      this.appendBtLog(`[NTN-OTA] INSTALL COMPLETE verify=${verify.ok} ver="${verify.actualVersion}"`);
+      this.appendBtLog(`[NTN-OTA] INSTALL COMPLETE verify=${verify.ok} uid=${verify.actualUid} ver="${verify.actualVersion}"`);
       return { finalStatus, verify };
     } catch (err) {
+      this.ntnOtaReadyForInstall = false;
+      this.ntnOtaReadyAt = 0;
       this.ntnOtaBanner = { kind: "error", text: String(err?.message ?? err) };
       throw err;
     } finally {
@@ -2919,8 +3004,8 @@ export class BluetoothPageController {
 
   async abortBluetoothNtnOta() {
     if (!this.spp.isConnected()) throw new Error("蓝牙 SPP 尚未连接");
-    if (this.ntnOtaInstalling) {
-      throw new Error("NTN 模组已进入 BootROM 烧录阶段，禁止中途取消安装");
+    if (this.ntnOtaInstalling || this.ntnOtaStatus?.busy) {
+      throw new Error("设备当前处于后台校验/烧录阶段，禁止中途取消安装");
     }
     if (this.ntnOtaBusy) {
       this.ntnOtaAbortRequested = true;
@@ -2929,24 +3014,58 @@ export class BluetoothPageController {
       return null;
     }
     const session = this.ntnOtaSession || new BtNtnOtaSession(this.spp);
-    const st = await session.abort();
-    this.ntnOtaStatus = st;
-    this.ntnOtaSession = null;
-    this.ntnOtaReadyForInstall = false;
-    this.ntnOtaBanner = { kind: "ok", text: "已向设备发送 NUPG ABORT 并关闭上传会话。" };
-    this.renderNtnOtaPanel();
-    return st;
+    if (session.sequence === 0) {
+      const helloSt = await session.helloStatus();
+      this.ntnOtaSession = session;
+      this.ntnOtaStatus = helloSt;
+      if (helloSt.busy) {
+        this.renderNtnOtaPanel();
+        this.syncControls();
+        throw new Error(`设备正在执行后台任务（${formatNupgPhase(helloSt.phase)}），禁止中止`);
+      }
+    }
+    try {
+      const st = await session.abort();
+      this.ntnOtaStatus = st;
+      this.ntnOtaSession = null;
+      this.ntnOtaReadyForInstall = false;
+      this.ntnOtaReadyAt = 0;
+      this.ntnOtaBanner = { kind: "ok", text: "已向设备发送 NUPG ABORT 并关闭上传会话。" };
+      this.renderNtnOtaPanel();
+      this.syncControls();
+      return st;
+    } catch (err) {
+      if (err?.status) {
+        this.ntnOtaStatus = err.status;
+      }
+      this.ntnOtaBanner = { kind: "error", text: `中止请求被设备拒绝：${String(err?.message ?? err)}` };
+      this.renderNtnOtaPanel();
+      this.syncControls();
+      throw err;
+    }
   }
 
   async verifyBluetoothNtnVersion() {
     if (!this.spp.isConnected()) throw new Error("请先连接蓝牙终端再核验 NTN 模组版本");
+    if (this.mcuCap?.bt_ntn_ota && !this.ntnOtaStatus) {
+      await this.refreshNtnOtaStatus().catch(() => {});
+    }
     const res = await verifyBtNtnAfterInstall({
       spp: this.spp,
-      expectedVersion: this.ntnOtaPkg?.version || ""
+      expectedUid: this.pendingNtnOtaVerify?.expectedUid || "",
+      expectedVersion: this.pendingNtnOtaVerify?.expectedVersion || this.ntnOtaPkg?.version || "",
+      ntnStatus: this.ntnOtaStatus
     });
-    this.ntnOtaBanner = { kind: res.ok ? "ok" : "error", text: res.reason };
-    this.appendBtLog(`[NTN-OTA] VERIFY ok=${res.ok} localAt=${res.localAtOk} ver="${res.actualVersion}"`);
+    if (res.ok) {
+      this.pendingNtnOtaVerify = null;
+    }
+    this.ntnOtaBanner = {
+      kind: res.ok ? "ok" : (res.insufficientConditions ? "warn" : "error"),
+      text: res.reason
+    };
+    this.appendBtLog(`[NTN-OTA] VERIFY ok=${res.ok} localAt=${res.localAtOk} uid=${res.actualUid} ver="${res.actualVersion}"`);
     this.renderNtnOtaPanel();
+    this.syncControls();
     return res;
   }
 
@@ -4311,6 +4430,7 @@ export class BluetoothPageController {
     );
 
     const ntnCapSupported = Boolean(this.mcuCap?.bt_ntn_ota);
+    const ntnDeviceBusy = Boolean(this.ntnOtaStatus?.busy);
     const ntnRecoverable = Boolean(
       this.ntnOtaStatus &&
       this.ntnOtaStatus.state >= NTN_STATE.INSTALLING &&
@@ -4320,14 +4440,14 @@ export class BluetoothPageController {
     setDisabled("btNtnOtaE31Input", this.ntnOtaBusy || bleSessionBusy);
     setDisabled("btNtnOtaDspInput", this.ntnOtaBusy || bleSessionBusy);
     setDisabled("btNtnOtaRefreshBtn", bizLocked || !ntnCapSupported);
-    setDisabled("btNtnOtaStageBtn", bizLocked || !ntnCapSupported || !this.ntnOtaPkg);
+    setDisabled("btNtnOtaStageBtn", bizLocked || !ntnCapSupported || !this.ntnOtaPkg || ntnDeviceBusy);
     setDisabled(
       "btNtnOtaInstallBtn",
-      bizLocked || !ntnCapSupported || (!this.ntnOtaReadyForInstall && !ntnRecoverable)
+      bizLocked || !ntnCapSupported || ntnDeviceBusy || (!this.ntnOtaReadyForInstall && !ntnRecoverable)
     );
     setDisabled(
       "btNtnOtaAbortBtn",
-      !sppConn || bleSessionBusy || this.ntnOtaInstalling || (!this.ntnOtaBusy && !ntnCapSupported)
+      !sppConn || bleSessionBusy || this.ntnOtaInstalling || ntnDeviceBusy || (!this.ntnOtaBusy && !ntnCapSupported)
     );
     setDisabled("btNtnOtaVerifyBtn", bizLocked);
   }

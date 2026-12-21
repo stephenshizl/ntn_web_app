@@ -216,9 +216,15 @@ test("BtNtnOtaSession uploads raw E31+DSP over CTRL2 0x0D/0x0E with lost ACK ret
   assert.equal(installStatus.state, NTN_STATE.COMPLETE);
   assert.equal(installStarts, 1);
 
-  const ver = await verifyBtNtnAfterInstall({ spp, expectedVersion: pkg.version });
+  const ver = await verifyBtNtnAfterInstall({
+    spp,
+    expectedUid: "112233445566778899AABBCC",
+    expectedVersion: pkg.version,
+    ntnStatus: installStatus
+  });
   assert.equal(ver.ok, true);
   assert.equal(ver.localAtOk, true);
+  assert.equal(ver.actualUid, "112233445566778899AABBCC");
   assert.match(ver.actualVersion, /V00_R005_CA035/);
   await spp.drainAndDisconnect("done");
 });
@@ -280,16 +286,133 @@ test("BtNtnOtaSession reuses verified NOR cache on REUSE hit and aborts on low v
   }
 });
 
-test("verifyBtNtnAfterInstall rejects mismatched AT+CGMR version", async () => {
-  const port = createFakeNtnSppPort(
-    () => null,
-    null,
-    () => ({ ok: true, error: 0, text: "V00_R005_CA034\r\nOK\r\n" })
-  );
+test("verifyBtNtnAfterInstall enforces same-board UID, non-empty CGMR, COMPLETE(error=0), and rejects wrong board or missing conditions (R5)", async () => {
+  const completeStatus = { state: NTN_STATE.COMPLETE, error: 0, busy: false };
+  const targetUid = "112233445566778899AABBCC";
+
+  // 1. Mismatched version on same board -> fail
+  {
+    const port = createFakeNtnSppPort(() => null, null, () => ({ ok: true, error: 0, text: "V00_R005_CA034\r\nOK\r\n" }));
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus });
+    assert.equal(ver.ok, false);
+    assert.match(ver.reason, /版本不匹配/);
+    await spp.drainAndDisconnect("done");
+  }
+
+  // 2. Different board UID with SAME target version -> MUST fail (uidMismatch)
+  {
+    const port = createFakeNtnSppPort(
+      () => null,
+      cmd => cmd === "AT+MCUVER?" ? '+MCUVER:{"fw":"1.0.0","ctrl":2,"uid":"BBBBBBBBBBBBBBBBBBBBBBBB"}\r\nOK\r\n' : "OK\r\n",
+      () => ({ ok: true, error: 0, text: "V00_R005_CA035\r\nOK\r\n" })
+    );
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus });
+    assert.equal(ver.ok, false);
+    assert.equal(ver.uidMismatch, true);
+    assert.equal(ver.actualUid, "BBBBBBBBBBBBBBBBBBBBBBBB");
+    await spp.drainAndDisconnect("done");
+  }
+
+  // 3. Empty/missing UID from device -> MUST fail
+  {
+    const port = createFakeNtnSppPort(
+      () => null,
+      cmd => cmd === "AT+MCUVER?" ? '+MCUVER:{"fw":"1.0.0","ctrl":2}\r\nOK\r\n'
+        : (cmd === "AT+MCUBTIDENT?" ? '+MCUBTIDENT:{"terminal_sn":"SN1"}\r\nOK\r\n' : "OK\r\n"),
+      () => ({ ok: true, error: 0, text: "V00_R005_CA035\r\nOK\r\n" })
+    );
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus });
+    assert.equal(ver.ok, false);
+    assert.equal(ver.uidMismatch, true);
+    assert.equal(ver.actualUid, "");
+    await spp.drainAndDisconnect("done");
+  }
+
+  // 4. Empty AT+CGMR version (only OK) -> MUST fail even when expectedVersion is empty
+  {
+    const port = createFakeNtnSppPort(() => null, null, () => ({ ok: true, error: 0, text: "OK\r\n" }));
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus });
+    assert.equal(ver.ok, false);
+    assert.equal(ver.actualVersion, "");
+    await spp.drainAndDisconnect("done");
+  }
+
+  // 5. Not COMPLETE (e.g. READY or null status) or missing expectedUid/expectedVersion -> insufficientConditions=true, ok=false
+  {
+    const port = createFakeNtnSppPort(() => null, null, () => ({ ok: true, error: 0, text: "V00_R005_CA035\r\nOK\r\n" }));
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+    const notComp = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: { state: NTN_STATE.READY, error: 0, busy: false } });
+    assert.equal(notComp.ok, false);
+    assert.equal(notComp.insufficientConditions, true);
+    assert.equal(notComp.notCompleted, true);
+    assert.equal(notComp.actualVersion, "V00_R005_CA035");
+
+    const noTask = await verifyBtNtnAfterInstall({ spp, expectedUid: "", expectedVersion: "", ntnStatus: null });
+    assert.equal(noTask.ok, false);
+    assert.equal(noTask.insufficientConditions, true);
+    assert.equal(noTask.localAtOk, true);
+    assert.equal(noTask.actualVersion, "V00_R005_CA035");
+    await spp.drainAndDisconnect("done");
+  }
+});
+
+test("BtNtnOtaSession recovery install auto-attaches HELLO seq=1 and rejects ABORT during running INSTALL (R4)", async () => {
+  const seen = [];
+  let activeSession = 0;
+  let state = NTN_STATE.INSTALLING;
+  let busy = 0;
+  let polls = 0;
+  const port = createFakeNtnSppPort(wire => {
+    const req = decodeNupgFrame(wire);
+    seen.push({ type: req.type, session: req.session, seq: req.sequence });
+    if (req.type === BT_NUPG_CMD.HELLO && req.sequence === 1) {
+      activeSession = req.session;
+      return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy, phase: 3 });
+    }
+    if (req.session !== activeSession) {
+      return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, type: 0x81, state, busy, error: 2 });
+    }
+    if (req.type === BT_NUPG_CMD.INSTALL) {
+      busy = 1;
+      state = NTN_STATE.INSTALLING;
+      return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy, phase: 3 });
+    }
+    if (req.type === BT_NUPG_CMD.ABORT && busy) {
+      return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, type: 0x81, state, busy, error: 2 });
+    }
+    if (req.type === BT_NUPG_CMD.HELLO && busy) {
+      polls += 1;
+      if (polls >= 2) {
+        busy = 0;
+        state = NTN_STATE.COMPLETE;
+      }
+      return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy, phase: 8 });
+    }
+    return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy });
+  });
   const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
   await spp.connectStandardSpp();
-  const ver = await verifyBtNtnAfterInstall({ spp, expectedVersion: "V00_R005_CA035" });
-  assert.equal(ver.ok, false);
-  assert.match(ver.reason, /版本不匹配/);
+  const session = new BtNtnOtaSession(spp, { pollIntervalMs: 5, sleepFn: async () => {} });
+  const doneSt = await session.install();
+  assert.equal(doneSt.state, NTN_STATE.COMPLETE);
+  assert.equal(seen[0].type, BT_NUPG_CMD.HELLO);
+  assert.equal(seen[0].seq, 1);
+  assert.equal(seen[1].type, BT_NUPG_CMD.INSTALL);
+  assert.equal(seen[1].seq, 2);
+  assert.equal(seen[0].session, seen[1].session);
+
+  // Verify ABORT while device busy returns UPG_BUSY=2 error (never falsely ACKed)
+  busy = 1;
+  state = NTN_STATE.INSTALLING;
+  await assert.rejects(() => session.abort(), /UPG_BUSY=2/);
   await spp.drainAndDisconnect("done");
 });

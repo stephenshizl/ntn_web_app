@@ -4,6 +4,8 @@
 import { decodeNupgFrame, encodeNupgFrame, NUPG_MAX_PAYLOAD } from "./ntn-upgrade-wire.js";
 import { NTN_STATE, prepareNtnPackage } from "./ntn-upgrade.js";
 import { hasCtrl2LocalOk } from "./bt-spp-client.js";
+import { extractPrefixedJson } from "./ctrl2-codec.js";
+import { normalizeValidUid24, queryDeviceUidViaLegacyAt } from "./bt-mcu-ota.js";
 
 export const BT_NUPG_CMD = Object.freeze({
   HELLO: 0x01,
@@ -305,6 +307,13 @@ export class BtNtnOtaSession {
   }
 
   async install({ onStage = () => {}, onProgress = () => {} } = {}) {
+    if (this.sequence === 0) {
+      onStage("hello", "正在建立 NTN 蓝牙升级会话 (HELLO seq=1)…");
+      const st = await this.helloStatus();
+      if (st.busy) {
+        throw new Error(`设备当前正在执行后台任务（${formatNupgPhase(st.phase)}），请等待完成`);
+      }
+    }
     onStage("install", "正在通知 MCU 启动 ST1000 BootROM 烧录安装（安装启动后请勿断电）…");
     await this.request(BT_NUPG_CMD.INSTALL, new Uint8Array(0), {
       timeoutMs: 20000,
@@ -323,47 +332,150 @@ export class BtNtnOtaSession {
   }
 }
 
-export async function verifyBtNtnAfterInstall({ spp, expectedVersion = "" } = {}) {
+export async function verifyBtNtnAfterInstall({
+  spp,
+  expectedUid = "",
+  expectedVersion = "",
+  ntnStatus = null
+} = {}) {
   if (!spp || !spp.isConnected()) {
     throw new Error("请先连接蓝牙终端再核验 NTN 模组版本");
   }
-  // 1. Verify local MCU AT communication is healthy
+  // 1. Verify local MCU AT communication is healthy and extract device 24-hex UID
   const verReply = await spp.sendLocal("AT+MCUVER?", { timeoutMs: 7000 });
   const localAtOk = hasCtrl2LocalOk(verReply);
   if (!localAtOk) {
     return {
       ok: false,
       localAtOk: false,
+      actualUid: "",
       actualVersion: "",
+      insufficientConditions: false,
+      uidMismatch: false,
+      notCompleted: false,
       reason: "MCU 本地 AT 通信复核未返回 OK"
     };
   }
+  let actualUid = "";
+  if (verReply.includes("+MCUVER:")) {
+    try {
+      actualUid = normalizeValidUid24(extractPrefixedJson(verReply, "+MCUVER:")?.uid);
+    } catch {
+      actualUid = "";
+    }
+  }
+  if (!actualUid) {
+    actualUid = await queryDeviceUidViaLegacyAt(spp);
+  }
+
   // 2. Query NTN module AT+CGMR through CTRL2 0x03/0x04/0x07
   const ntnRes = await spp.sendNtn("AT+CGMR", { timeoutMs: 15000 });
   const raw = String(ntnRes?.fragments ?? "").trim();
   const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  const versionLine = lines.find(l => l !== "OK" && !l.startsWith("AT")) || raw;
-  const target = String(expectedVersion ?? "").trim();
+  const versionLine = lines.find(l => l.toUpperCase() !== "OK" && !l.toUpperCase().startsWith("AT")) || "";
   if (!ntnRes?.ok) {
     return {
       ok: false,
       localAtOk: true,
+      actualUid,
       actualVersion: versionLine,
+      insufficientConditions: false,
+      uidMismatch: false,
+      notCompleted: false,
       reason: `查询 NTN 模组 AT+CGMR 失败（error=${ntnRes?.error ?? "?"}，返回：${raw || "空"}）`
     };
   }
-  if (target && !raw.toUpperCase().includes(target.toUpperCase())) {
+  if (!versionLine) {
     return {
       ok: false,
       localAtOk: true,
+      actualUid,
+      actualVersion: "",
+      insufficientConditions: false,
+      uidMismatch: false,
+      notCompleted: false,
+      reason: "NTN 模组 AT+CGMR 未返回有效版本字符串，无法判定核验通过"
+    };
+  }
+
+  const targetUid = normalizeValidUid24(expectedUid);
+  const targetVer = String(expectedVersion ?? "").trim();
+  const statusComplete = Boolean(
+    ntnStatus && ntnStatus.state === NTN_STATE.COMPLETE && ntnStatus.error === 0 && !ntnStatus.busy
+  );
+
+  // 3. Require target UID, target version, and device COMPLETE/error=0 to pass upgrade verification.
+  if (!targetUid || !targetVer || !statusComplete) {
+    const missing = [];
+    if (!targetUid) missing.push("升级前记录的 24 位目标板 UID");
+    if (!targetVer) missing.push("目标 NTN 固件版本");
+    if (!statusComplete) {
+      missing.push(
+        ntnStatus
+          ? `设备安装状态未达 COMPLETE(error=0)（当前 ${formatNupgState(ntnStatus.state)}，busy=${ntnStatus.busy ? "是" : "否"}，err=${ntnStatus.error}）`
+          : "设备 COMPLETE(error=0) 安装状态"
+      );
+    }
+    return {
+      ok: false,
+      localAtOk: true,
+      actualUid,
       actualVersion: versionLine,
-      reason: `NTN 模组版本不匹配（期望包含 ${target}，实际返回：${versionLine || "空"}）`
+      insufficientConditions: true,
+      uidMismatch: false,
+      notCompleted: !statusComplete,
+      reason:
+        `核验条件不足，不能判定本次升级成功（缺少：${missing.join("、")}）。` +
+        `当前独立查询结果：MCU AT=OK，UID=${actualUid || "缺失"}，AT+CGMR=${versionLine}`
+    };
+  }
+
+  if (!actualUid) {
+    return {
+      ok: false,
+      localAtOk: true,
+      actualUid: "",
+      actualVersion: versionLine,
+      insufficientConditions: false,
+      uidMismatch: true,
+      notCompleted: false,
+      reason: `当前设备未返回合法 24 位非零 UID，无法确认是否同一块目标板（AT+CGMR=${versionLine}）`
+    };
+  }
+  if (actualUid !== targetUid) {
+    return {
+      ok: false,
+      localAtOk: true,
+      actualUid,
+      actualVersion: versionLine,
+      insufficientConditions: false,
+      uidMismatch: true,
+      notCompleted: false,
+      reason:
+        `设备身份不匹配（目标板 UID=${targetUid}，当前连接 UID=${actualUid}），` +
+        `禁止将其他设备的模组版本（${versionLine}）判定为本次升级成功`
+    };
+  }
+  if (!versionLine.toUpperCase().includes(targetVer.toUpperCase())) {
+    return {
+      ok: false,
+      localAtOk: true,
+      actualUid,
+      actualVersion: versionLine,
+      insufficientConditions: false,
+      uidMismatch: false,
+      notCompleted: false,
+      reason: `NTN 模组版本不匹配（期望包含 ${targetVer}，实际返回：${versionLine}）`
     };
   }
   return {
     ok: true,
     localAtOk: true,
+    actualUid,
     actualVersion: versionLine,
-    reason: `NTN 模组版本与 MCU 本地 AT 核验通过（AT+CGMR: ${versionLine}）`
+    insufficientConditions: false,
+    uidMismatch: false,
+    notCompleted: false,
+    reason: `NTN 模组升级核验通过！同板 UID=${actualUid}，COMPLETE(error=0)，AT+CGMR=${versionLine}`
   };
 }
