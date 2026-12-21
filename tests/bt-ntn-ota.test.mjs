@@ -220,7 +220,8 @@ test("BtNtnOtaSession uploads raw E31+DSP over CTRL2 0x0D/0x0E with lost ACK ret
     spp,
     expectedUid: "112233445566778899AABBCC",
     expectedVersion: pkg.version,
-    ntnStatus: installStatus
+    ntnStatus: installStatus,
+    installRequested: true
   });
   assert.equal(ver.ok, true);
   assert.equal(ver.localAtOk, true);
@@ -295,7 +296,7 @@ test("verifyBtNtnAfterInstall enforces same-board UID, non-empty CGMR, COMPLETE(
     const port = createFakeNtnSppPort(() => null, null, () => ({ ok: true, error: 0, text: "V00_R005_CA034\r\nOK\r\n" }));
     const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
     await spp.connectStandardSpp();
-    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus });
+    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus, installRequested: true });
     assert.equal(ver.ok, false);
     assert.match(ver.reason, /版本不匹配/);
     await spp.drainAndDisconnect("done");
@@ -310,7 +311,7 @@ test("verifyBtNtnAfterInstall enforces same-board UID, non-empty CGMR, COMPLETE(
     );
     const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
     await spp.connectStandardSpp();
-    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus });
+    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus, installRequested: true });
     assert.equal(ver.ok, false);
     assert.equal(ver.uidMismatch, true);
     assert.equal(ver.actualUid, "BBBBBBBBBBBBBBBBBBBBBBBB");
@@ -327,7 +328,7 @@ test("verifyBtNtnAfterInstall enforces same-board UID, non-empty CGMR, COMPLETE(
     );
     const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
     await spp.connectStandardSpp();
-    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus });
+    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus, installRequested: true });
     assert.equal(ver.ok, false);
     assert.equal(ver.uidMismatch, true);
     assert.equal(ver.actualUid, "");
@@ -339,30 +340,103 @@ test("verifyBtNtnAfterInstall enforces same-board UID, non-empty CGMR, COMPLETE(
     const port = createFakeNtnSppPort(() => null, null, () => ({ ok: true, error: 0, text: "OK\r\n" }));
     const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
     await spp.connectStandardSpp();
-    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus });
+    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus, installRequested: true });
     assert.equal(ver.ok, false);
     assert.equal(ver.actualVersion, "");
     await spp.drainAndDisconnect("done");
   }
 
-  // 5. Not COMPLETE (e.g. READY or null status) or missing expectedUid/expectedVersion -> insufficientConditions=true, ok=false
+  // 5. Not COMPLETE, installRequested=false (stage-only / failed upload on same version), or missing task context -> insufficientConditions=true, ok=false
   {
     const port = createFakeNtnSppPort(() => null, null, () => ({ ok: true, error: 0, text: "V00_R005_CA035\r\nOK\r\n" }));
     const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
     await spp.connectStandardSpp();
-    const notComp = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: { state: NTN_STATE.READY, error: 0, busy: false } });
+    const notComp = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: { state: NTN_STATE.READY, error: 0, busy: false }, installRequested: true });
     assert.equal(notComp.ok, false);
     assert.equal(notComp.insufficientConditions, true);
     assert.equal(notComp.notCompleted, true);
     assert.equal(notComp.actualVersion, "V00_R005_CA035");
 
-    const noTask = await verifyBtNtnAfterInstall({ spp, expectedUid: "", expectedVersion: "", ntnStatus: null });
+    const stageOnly = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus, installRequested: false });
+    assert.equal(stageOnly.ok, false);
+    assert.equal(stageOnly.insufficientConditions, true);
+    assert.equal(stageOnly.installNotRequested, true);
+
+    const noTask = await verifyBtNtnAfterInstall({ spp, expectedUid: "", expectedVersion: "", ntnStatus: null, installRequested: false });
     assert.equal(noTask.ok, false);
     assert.equal(noTask.insufficientConditions, true);
     assert.equal(noTask.localAtOk, true);
     assert.equal(noTask.actualVersion, "V00_R005_CA035");
     await spp.drainAndDisconnect("done");
   }
+});
+
+test("BluetoothPageController verifyBluetoothNtnVersion always queries live status and handles lost INSTALL reply (S3)", async () => {
+  const { BluetoothPageController } = await import("../src/bt-page.js");
+  let liveState = 1; // NTN_STAGE_RECEIVING
+  let failHello = false;
+  let helloCount = 0;
+
+  const port = createFakeNtnSppPort(
+    wire => {
+      const req = decodeNupgFrame(wire);
+      if (req.type === BT_NUPG_CMD.HELLO) {
+        helloCount += 1;
+        if (failHello) return null;
+        return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state: liveState, busy: 0, error: 0 });
+      }
+      return null;
+    },
+    null,
+    () => ({ ok: true, error: 0, text: "V00_R005_CA035\r\nOK\r\n" })
+  );
+  const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+  await spp.connectStandardSpp();
+
+  const ctrl = new BluetoothPageController({
+    doc: { getElementById: () => null },
+    win: { isSecureContext: true }
+  });
+  ctrl.spp = spp;
+  ctrl.mcuCap = { bt_ntn_ota: true };
+  ctrl.pendingNtnOtaVerify = {
+    expectedUid: "112233445566778899AABBCC",
+    expectedVersion: "V00_R005_CA035",
+    installRequested: true
+  };
+  // Case A: Cached COMPLETE in memory, but device live state is RECEIVING -> MUST query live & fail!
+  ctrl.ntnOtaStatus = { state: NTN_STATE.COMPLETE, error: 0, busy: false };
+  const rA = await ctrl.verifyBluetoothNtnVersion();
+  assert.equal(helloCount, 1);
+  assert.equal(rA.ok, false);
+  assert.equal(rA.notCompleted, true);
+  assert.equal(ctrl.ntnOtaStatus.state, 1);
+
+  // Case B: Live status query fails (timeout/lost) -> MUST report statusUnknown & never trust cached COMPLETE!
+  ctrl.ntnOtaStatus = { state: NTN_STATE.COMPLETE, error: 0, busy: false };
+  failHello = true;
+  const origRefresh = ctrl.refreshNtnOtaStatus.bind(ctrl);
+  ctrl.refreshNtnOtaStatus = async () => { throw new Error("timeout"); };
+  const rB = await ctrl.verifyBluetoothNtnVersion();
+  assert.equal(rB.ok, false);
+  assert.equal(rB.statusUnknown, true);
+  assert.equal(ctrl.ntnOtaStatus, null);
+
+  // Case C: Same-version stage-only (installRequested=false) even when device live state is historical COMPLETE -> MUST fail!
+  ctrl.refreshNtnOtaStatus = origRefresh;
+  failHello = false;
+  liveState = NTN_STATE.COMPLETE;
+  ctrl.pendingNtnOtaVerify.installRequested = false;
+  const rC = await ctrl.verifyBluetoothNtnVersion();
+  assert.equal(rC.ok, false);
+  assert.equal(rC.installNotRequested, true);
+
+  // Case D: INSTALL was sent (reply lost / reconnected), live state is now COMPLETE + same UID + matching CGMR -> PASS!
+  ctrl.pendingNtnOtaVerify.installRequested = true;
+  const rD = await ctrl.verifyBluetoothNtnVersion();
+  assert.equal(rD.ok, true);
+  assert.equal(ctrl.pendingNtnOtaVerify, null);
+  await spp.drainAndDisconnect("done");
 });
 
 test("BtNtnOtaSession recovery install auto-attaches HELLO seq=1 and rejects ABORT during running INSTALL (R4)", async () => {

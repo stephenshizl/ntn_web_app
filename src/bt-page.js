@@ -2858,7 +2858,8 @@ export class BluetoothPageController {
     this.ntnOtaReadyAt = 0;
     this.pendingNtnOtaVerify = {
       expectedUid: targetUid,
-      expectedVersion: this.ntnOtaPkg.version
+      expectedVersion: this.ntnOtaPkg.version,
+      installRequested: false
     };
     this.ntnOtaProgress = { done: 0, total: this.ntnOtaPkg.rawLength };
     const session = new BtNtnOtaSession(this.spp);
@@ -2943,7 +2944,8 @@ export class BluetoothPageController {
     }
     this.pendingNtnOtaVerify = {
       expectedUid: currentUid,
-      expectedVersion: this.pendingNtnOtaVerify?.expectedVersion || this.ntnOtaPkg?.version || ""
+      expectedVersion: this.pendingNtnOtaVerify?.expectedVersion || this.ntnOtaPkg?.version || "",
+      installRequested: false
     };
 
     this.ntnOtaBusy = true;
@@ -2953,8 +2955,17 @@ export class BluetoothPageController {
     this.syncControls();
     this.renderNtnOtaPanel();
 
+    let installAcked = false;
     try {
       const finalStatus = await session.install({
+        onInstallSent: () => {
+          if (this.pendingNtnOtaVerify) {
+            this.pendingNtnOtaVerify.installRequested = true;
+          }
+        },
+        onInstallAcked: () => {
+          installAcked = true;
+        },
         onStage: (stage, message) => {
           this.ntnOtaBanner = { kind: "info", text: message };
           this.appendBtLog(`[NTN-OTA:${stage}] ${message}`);
@@ -2976,7 +2987,8 @@ export class BluetoothPageController {
         spp: this.spp,
         expectedUid: this.pendingNtnOtaVerify?.expectedUid || "",
         expectedVersion: this.pendingNtnOtaVerify?.expectedVersion || this.ntnOtaPkg?.version || "",
-        ntnStatus: finalStatus
+        ntnStatus: finalStatus,
+        installRequested: true
       });
       if (verify.ok) {
         this.pendingNtnOtaVerify = null;
@@ -2990,6 +3002,11 @@ export class BluetoothPageController {
       this.appendBtLog(`[NTN-OTA] INSTALL COMPLETE verify=${verify.ok} uid=${verify.actualUid} ver="${verify.actualVersion}"`);
       return { finalStatus, verify };
     } catch (err) {
+      /* If device explicitly rejected NUPG_INSTALL with NUPG_ERROR before starting, clear installRequested;
+       * if reply was lost / timed out / disconnected, keep installRequested=true so reconnect can re-verify. */
+      if (!installAcked && err?.code != null && this.pendingNtnOtaVerify) {
+        this.pendingNtnOtaVerify.installRequested = false;
+      }
       this.ntnOtaReadyForInstall = false;
       this.ntnOtaReadyAt = 0;
       this.ntnOtaBanner = { kind: "error", text: String(err?.message ?? err) };
@@ -3047,14 +3064,36 @@ export class BluetoothPageController {
 
   async verifyBluetoothNtnVersion() {
     if (!this.spp.isConnected()) throw new Error("请先连接蓝牙终端再核验 NTN 模组版本");
-    if (this.mcuCap?.bt_ntn_ota && !this.ntnOtaStatus) {
-      await this.refreshNtnOtaStatus().catch(() => {});
+    /* Always query LIVE device NUPG status on manual verify; never trust a historical COMPLETE cache. */
+    let liveStatus = null;
+    if (this.mcuCap?.bt_ntn_ota) {
+      try {
+        liveStatus = await this.refreshNtnOtaStatus();
+      } catch (err) {
+        this.ntnOtaStatus = null;
+        const reason = `无法获取设备当前 NTN 升级状态（状态未知），不能判定本次升级成功：${String(err?.message ?? err)}`;
+        this.ntnOtaBanner = { kind: "error", text: reason };
+        this.appendBtLog(`[NTN-OTA] VERIFY status_unknown err=${String(err?.message ?? err)}`);
+        this.renderNtnOtaPanel();
+        this.syncControls();
+        return {
+          ok: false,
+          localAtOk: false,
+          actualUid: "",
+          actualVersion: "",
+          statusUnknown: true,
+          insufficientConditions: true,
+          notCompleted: true,
+          reason
+        };
+      }
     }
     const res = await verifyBtNtnAfterInstall({
       spp: this.spp,
       expectedUid: this.pendingNtnOtaVerify?.expectedUid || "",
       expectedVersion: this.pendingNtnOtaVerify?.expectedVersion || this.ntnOtaPkg?.version || "",
-      ntnStatus: this.ntnOtaStatus
+      ntnStatus: liveStatus,
+      installRequested: Boolean(this.pendingNtnOtaVerify?.installRequested)
     });
     if (res.ok) {
       this.pendingNtnOtaVerify = null;

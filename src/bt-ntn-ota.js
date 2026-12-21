@@ -306,7 +306,7 @@ export class BtNtnOtaSession {
     return { reused: false, status: finalStatus };
   }
 
-  async install({ onStage = () => {}, onProgress = () => {} } = {}) {
+  async install({ onStage = () => {}, onProgress = () => {}, onInstallSent = () => {}, onInstallAcked = () => {} } = {}) {
     if (this.sequence === 0) {
       onStage("hello", "正在建立 NTN 蓝牙升级会话 (HELLO seq=1)…");
       const st = await this.helloStatus();
@@ -315,10 +315,12 @@ export class BtNtnOtaSession {
       }
     }
     onStage("install", "正在通知 MCU 启动 ST1000 BootROM 烧录安装（安装启动后请勿断电）…");
+    onInstallSent();
     await this.request(BT_NUPG_CMD.INSTALL, new Uint8Array(0), {
       timeoutMs: 20000,
       label: "NUPG_INSTALL"
     });
+    onInstallAcked();
     const finalStatus = await this.waitJob(st => {
       onStage("installing", `模组烧录中：${formatNupgPhase(st.phase)}（${st.done} / ${st.total} B）…`);
       onProgress(st);
@@ -336,7 +338,8 @@ export async function verifyBtNtnAfterInstall({
   spp,
   expectedUid = "",
   expectedVersion = "",
-  ntnStatus = null
+  ntnStatus = null,
+  installRequested = false
 } = {}) {
   if (!spp || !spp.isConnected()) {
     throw new Error("请先连接蓝牙终端再核验 NTN 模组版本");
@@ -403,17 +406,19 @@ export async function verifyBtNtnAfterInstall({
   const statusComplete = Boolean(
     ntnStatus && ntnStatus.state === NTN_STATE.COMPLETE && ntnStatus.error === 0 && !ntnStatus.busy
   );
+  const hasInstall = Boolean(installRequested);
 
-  // 3. Require target UID, target version, and device COMPLETE/error=0 to pass upgrade verification.
-  if (!targetUid || !targetVer || !statusComplete) {
+  // 3. Require current-task installRequested, target UID, target version, and live COMPLETE/error=0.
+  if (!hasInstall || !targetUid || !targetVer || !statusComplete) {
     const missing = [];
+    if (!hasInstall) missing.push("本次任务尚未发起安装（或安装被取消/拒绝）");
     if (!targetUid) missing.push("升级前记录的 24 位目标板 UID");
     if (!targetVer) missing.push("目标 NTN 固件版本");
     if (!statusComplete) {
       missing.push(
         ntnStatus
-          ? `设备安装状态未达 COMPLETE(error=0)（当前 ${formatNupgState(ntnStatus.state)}，busy=${ntnStatus.busy ? "是" : "否"}，err=${ntnStatus.error}）`
-          : "设备 COMPLETE(error=0) 安装状态"
+          ? `设备当前安装状态未达 COMPLETE(error=0)（当前 ${formatNupgState(ntnStatus.state)}，busy=${ntnStatus.busy ? "是" : "否"}，err=${ntnStatus.error}）`
+          : "设备实时 COMPLETE(error=0) 安装状态"
       );
     }
     return {
@@ -422,6 +427,7 @@ export async function verifyBtNtnAfterInstall({
       actualUid,
       actualVersion: versionLine,
       insufficientConditions: true,
+      installNotRequested: !hasInstall,
       uidMismatch: false,
       notCompleted: !statusComplete,
       reason:
