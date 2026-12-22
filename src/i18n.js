@@ -1673,6 +1673,13 @@ const W1_W2_I18N = {
     ru: "Локальная служба сканирования не активна (это не означает, что терминал оффлайн). Нажмите прямое подключение Bluetooth выше.",
     es: "El servicio auxiliar de escaneo local no está activo (no significa que el terminal esté desconectado). Pulse Conexión directa Bluetooth arriba.",
     ar: "خدمة الفحص المحلية غير مفعلة في هذه البيئة (لا يعني ذلك أن الجهاز غير متصل). اضغط الاتصال المباشر بالبلوتوث أعلاه."
+  },
+  "点击“选择并连接串口”。Ubuntu/Linux 若未见端口或打开失败，可运行 ./diag-unix-serial.sh 检查 dialout 权限与浏览器沙箱。": {
+    en: "Click Select and connect. On Ubuntu/Linux, if no port appears or opening fails, run ./diag-unix-serial.sh to check dialout permissions and browser sandboxing.",
+    fr: "Cliquez sur Sélectionner et connecter. Sous Ubuntu/Linux, si aucun port n'apparaît ou si l'ouverture échoue, exécutez ./diag-unix-serial.sh pour vérifier le groupe dialout et le bac à sable du navigateur.",
+    ru: "Нажмите «Выбрать и подключить». На Ubuntu/Linux, если порт не виден или не открывается, запустите ./diag-unix-serial.sh для проверки прав dialout и песочницы браузера.",
+    es: "Pulse Seleccionar y conectar. En Ubuntu/Linux, si no aparece ningún puerto o falla la apertura, ejecute ./diag-unix-serial.sh para comprobar permisos dialout y el entorno aislado del navegador.",
+    ar: "اضغط تحديد واتصال. على Ubuntu/Linux إذا لم يظهر المنفذ أو فشل الفتح، شغّل ./diag-unix-serial.sh للتحقق من صلاحيات dialout وعزل المتصفح."
   }
 };
 

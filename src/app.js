@@ -1604,6 +1604,8 @@ async function upgradeMcu(recovery) {
     }
   }
   let previousBuild = null;
+  const prevLineErrorRecovery = Boolean(client.lineErrorRecovery);
+  client.setLineErrorRecovery?.(true);
   try {
     if (!recovery) {
       status.textContent = "读取设备升级能力";
@@ -1734,6 +1736,7 @@ async function upgradeMcu(recovery) {
     status.textContent = error.message;
     throw error;
   } finally {
+    client.setLineErrorRecovery?.(prevLineErrorRecovery);
     otaReopening = false;
     otaInput.close();
     otaInput = null;

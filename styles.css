@@ -71,10 +71,11 @@ button.ghost { background: transparent; }
 .config-card { display: grid; align-content: start; gap: 11px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: #fbfdfe; }
 .config-card button { margin-top: auto; }.two-cols, .three-cols { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }.three-cols { grid-template-columns: repeat(3, minmax(0,1fr)); }
 .firmware-list { display: grid; gap: 9px; }
-.firmware-row { display: grid; grid-template-columns: minmax(115px, .42fr) minmax(0, 1fr); gap: 12px; align-items: center; padding: 10px; border: 1px solid var(--line); border-radius: 12px; }
+.firmware-row { display: grid; grid-template-columns: minmax(115px, .42fr) minmax(0, 1fr); gap: 12px; align-items: center; padding: 10px; border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
 .firmware-choice { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 14px; }
 .firmware-choice input { width: auto; }
-.firmware-file input { min-width: 0; padding: 7px; }
+.firmware-file { min-width: 0; overflow: hidden; }
+.firmware-file input { min-width: 0; max-width: 100%; padding: 7px; }
 .ntn-progress { display: grid; gap: 5px; margin-top: 14px; }
 .ntn-progress strong { font-size: 13px; }
 .ntn-progress progress { width: 100%; }
@@ -126,8 +127,8 @@ footer { padding: 0 24px 30px; text-align: center; color: var(--muted); font-siz
 .guide-content h3 { font-size: 17px; margin: 22px 0 6px; }
 .guide-content p { margin: 0; }
 .guide-content p + p { margin-top: 8px; }
-.file-picker-proxy { display: inline-flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 10px; background: white; cursor: pointer; box-sizing: border-box; }
+.file-picker-proxy { display: inline-flex; align-items: center; gap: 10px; width: 100%; max-width: 100%; min-width: 0; min-height: 36px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 10px; background: white; cursor: pointer; box-sizing: border-box; overflow: hidden; }
 .file-picker-proxy.disabled { opacity: 0.55; cursor: not-allowed; }
-.file-picker-btn { display: inline-flex; align-items: center; padding: 3px 10px; border: 1px solid #b8c6d1; border-radius: 6px; background: #f3f6f9; color: var(--text); font-size: 13px; white-space: nowrap; }
-.file-picker-name { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-picker-btn { display: inline-flex; align-items: center; padding: 3px 10px; border: 1px solid #b8c6d1; border-radius: 6px; background: #f3f6f9; color: var(--text); font-size: 13px; white-space: nowrap; flex: 0 0 auto; }
+.file-picker-name { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 input[type="file"].i18n-file-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; pointer-events: none; }

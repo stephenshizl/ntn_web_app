@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import http from "node:http";
@@ -66,8 +66,18 @@ function getFreePort() {
   });
 }
 
+function resolvePythonCommand() {
+  for (const candidate of ["python3", "python"]) {
+    try {
+      execFileSync(candidate, ["-c", "import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)"], { stdio: "ignore" });
+      return candidate;
+    } catch { /* try next */ }
+  }
+  return "python";
+}
+
 function startOutOfRepoServer(kind, cwd, port) {
-  const cmd = kind === "node" ? process.execPath : "python";
+  const cmd = kind === "node" ? process.execPath : resolvePythonCommand();
   const args = kind === "node"
     ? ["serve.mjs"]
     : ["start_server.py", "--port", String(port), "--no-browser"];
