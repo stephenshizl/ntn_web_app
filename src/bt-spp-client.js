@@ -128,6 +128,9 @@ export class BtSppClient extends EventTarget {
     this.pendingRaw = null;
     this.pendingOta = null;
     this.pendingNtnOta = null;
+    this.pendingNtnOtaMap = new Map();
+    this._txBusy = false;
+    this._txQueue = [];
     this.handshakeCancel = null;
     this.terminalIdentity = null;
     this.terminalVersion = null;
@@ -168,7 +171,8 @@ export class BtSppClient extends EventTarget {
       this.pendingNtn ||
       this.pendingRaw ||
       this.pendingOta ||
-      this.pendingNtnOta
+      this.pendingNtnOta ||
+      this.pendingNtnOtaMap.size > 0
     );
   }
 
@@ -566,16 +570,26 @@ export class BtSppClient extends EventTarget {
   }
 
   async writeRawFrame(bytes, meta = {}, expectedEpoch = this.epoch) {
-    if (expectedEpoch !== this.epoch || !this.port?.writable || this.closing) {
-      throw new Error("蓝牙 SPP 未就绪或已关闭");
+    if (this._txBusy) {
+      await new Promise(resolve => this._txQueue.push(resolve));
     }
-    const writer = this.port.writable.getWriter();
+    this._txBusy = true;
     try {
-      await writer.write(bytes);
-      this.guardCounters.txBytes += bytes?.byteLength ?? bytes?.length ?? 0;
-      this.emit("frameTx", { bytes, ...meta });
+      if (expectedEpoch !== this.epoch || !this.port?.writable || this.closing) {
+        throw new Error("蓝牙 SPP 未就绪或已关闭");
+      }
+      const writer = this.port.writable.getWriter();
+      try {
+        await writer.write(bytes);
+        this.guardCounters.txBytes += bytes?.byteLength ?? bytes?.length ?? 0;
+        this.emit("frameTx", { bytes, ...meta });
+      } finally {
+        writer.releaseLock();
+      }
     } finally {
-      writer.releaseLock();
+      this._txBusy = false;
+      const next = this._txQueue.shift();
+      if (next) next();
     }
   }
 
@@ -803,12 +817,17 @@ export class BtSppClient extends EventTarget {
     });
   }
 
-  async sendNtnOtaFrame(nupgBytes, { timeoutMs = SPP_OTA_TIMEOUT_MS, label = "NTN_OTA" } = {}) {
+  async sendNtnOtaFrame(nupgBytes, { timeoutMs = SPP_OTA_TIMEOUT_MS, label = "NTN_OTA", maxInFlight = 1 } = {}) {
     if (!this.isConnected()) {
       throw new Error("蓝牙 SPP 尚未建立有效连接");
     }
-    if (this.pendingNtnOta) {
-      throw new Error("上一条 NTN 蓝牙升级请求仍在等待设备响应，请勿并发发送");
+    const activeCount = (this.pendingNtnOta ? 1 : 0) + this.pendingNtnOtaMap.size;
+    if (maxInFlight <= 1) {
+      if (activeCount > 0) {
+        throw new Error("上一条 NTN 蓝牙升级请求仍在等待设备响应，请勿并发发送");
+      }
+    } else if (this.pendingNtnOta || this.pendingNtnOtaMap.size >= maxInFlight) {
+      throw new Error(`NTN 蓝牙升级在途窗口已满 (${activeCount}/${maxInFlight})`);
     }
     if (
       !(nupgBytes instanceof Uint8Array) ||
@@ -822,10 +841,17 @@ export class BtSppClient extends EventTarget {
     const frame = encodeCtrl2Frame(CTRL2_TYPE.NTN_OTA_REQ, requestId, nupgBytes);
 
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const clearEntry = () => {
         if (this.pendingNtnOta === entry) {
           this.pendingNtnOta = null;
         }
+        if (this.pendingNtnOtaMap.get(requestId) === entry) {
+          this.pendingNtnOtaMap.delete(requestId);
+        }
+      };
+
+      const timer = setTimeout(() => {
+        clearEntry();
         const err = new Error(`NTN 蓝牙升级请求 (${label}) 等待设备响应超时`);
         err.code = "NTN_OTA_TIMEOUT";
         err.retryable = true;
@@ -838,16 +864,20 @@ export class BtSppClient extends EventTarget {
         requestId,
         resolve: payload => {
           clearTimeout(timer);
-          if (this.pendingNtnOta === entry) this.pendingNtnOta = null;
+          clearEntry();
           resolve({ payload, requestId });
         },
         reject: err => {
           clearTimeout(timer);
-          if (this.pendingNtnOta === entry) this.pendingNtnOta = null;
+          clearEntry();
           reject(err);
         }
       };
-      this.pendingNtnOta = entry;
+      if (maxInFlight <= 1) {
+        this.pendingNtnOta = entry;
+      } else {
+        this.pendingNtnOtaMap.set(requestId, entry);
+      }
       this.writeRawFrame(frame, {
         type: CTRL2_TYPE.NTN_OTA_REQ,
         typeName: "NTN_OTA_REQ",
@@ -966,7 +996,10 @@ export class BtSppClient extends EventTarget {
     }
 
     if (frame.type === CTRL2_TYPE.NTN_OTA_RESP) {
-      if (this.pendingNtnOta && this.pendingNtnOta.epoch === epoch && this.pendingNtnOta.requestId === frame.requestId) {
+      const queued = this.pendingNtnOtaMap.get(frame.requestId);
+      if (queued && queued.epoch === epoch) {
+        queued.resolve(frame.payload);
+      } else if (this.pendingNtnOta && this.pendingNtnOta.epoch === epoch && this.pendingNtnOta.requestId === frame.requestId) {
         this.pendingNtnOta.resolve(frame.payload);
       } else {
         this.emit("lateFrame", { ...frame, typeName, reason: "unmatched_ntn_ota_resp" });
@@ -1111,6 +1144,12 @@ export class BtSppClient extends EventTarget {
     }
     if (this.pendingNtnOta) {
       this.pendingNtnOta.reject(error);
+    }
+    if (this.pendingNtnOtaMap.size > 0) {
+      for (const entry of [...this.pendingNtnOtaMap.values()]) {
+        entry.reject(error);
+      }
+      this.pendingNtnOtaMap.clear();
     }
   }
 

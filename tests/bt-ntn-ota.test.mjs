@@ -104,22 +104,52 @@ function createFakeNtnSppPort(onNupgWire, onLocal, onNtnAt) {
   };
 }
 
-test("prepareBtNtnPackage validates E31+DSP raw profile=0x23 and rejects mismatch/bad header", async () => {
+test("prepareBtNtnPackage supports E31/DSP/BOOT/NV combinations with deflate compression and rejects invalid inputs", async () => {
   const files = makeNtnFiles("V00_R005_CA035", 2400, 600);
-  const pkg = await prepareBtNtnPackage(files);
+  const pkg = await prepareBtNtnPackage(files, { compress: false });
   assert.equal(pkg.profile, BT_NUPG_PROFILE_E31_DSP);
   assert.equal(pkg.compressed, false);
   assert.equal(pkg.rawLength, 3000);
   assert.equal(pkg.manifest.length, 176);
   assert.equal(pkg.version, "V00_R005_CA035");
+  assert.equal(pkg.componentsLabel, "E31+DSP");
+  assert.equal(pkg.hasVersionComponent, true);
 
-  await assert.rejects(() => prepareBtNtnPackage({ E31: files.E31 }), /同时选择/);
+  // Single E31 allowed now
+  const e31Only = await prepareBtNtnPackage({ E31: files.E31 }, { compress: false });
+  assert.equal(e31Only.baseProfile, 0x21);
+  assert.equal(e31Only.componentsLabel, "E31");
+
+  // BOOT-only allowed (no version string required)
+  const bootFile = {
+    name: "shark_ntn_second_boot_test.bin",
+    size: 2048,
+    async arrayBuffer() { return new Uint8Array(2048).fill(0x5a).buffer; }
+  };
+  const bootOnly = await prepareBtNtnPackage({ BOOT: bootFile });
+  assert.equal(bootOnly.baseProfile, 0x24);
+  assert.equal(bootOnly.compressed, true);
+  assert.equal(bootOnly.profile, 0x64);
+  assert.ok(bootOnly.image.length < bootOnly.rawLength);
+  assert.equal(bootOnly.version, "");
+  assert.equal(bootOnly.hasVersionComponent, false);
+
+  // Deflate auto-enabled for compressible E31+DSP
+  const defPkg = await prepareBtNtnPackage(files);
+  assert.equal(defPkg.baseProfile, 0x23);
+  assert.equal(defPkg.profile, 0x63);
+  assert.equal(defPkg.compressed, true);
+  assert.ok(defPkg.rawImage instanceof Uint8Array);
+  assert.ok(defPkg.image.length < defPkg.rawLength);
+
+  // Empty selection & version mismatch still rejected
+  await assert.rejects(() => prepareBtNtnPackage({}), /至少选择一项/);
   const other = makeNtnFiles("V00_R005_CA036", 2400, 600);
   await assert.rejects(() => prepareBtNtnPackage({ E31: files.E31, DSP: other.DSP }), /同一版本/);
 });
 
 test("BtNtnOtaSession uploads raw E31+DSP over CTRL2 0x0D/0x0E with lost ACK retry, HASH->READY, INSTALL->COMPLETE, and CGMR verify", async () => {
-  const pkg = await prepareBtNtnPackage(makeNtnFiles("V00_R005_CA035", 2400, 600));
+  const pkg = await prepareBtNtnPackage(makeNtnFiles("V00_R005_CA035", 2400, 600), { compress: false });
   const stored = new Uint8Array(pkg.rawLength);
   let state = 0;
   let busy = 0;
@@ -205,7 +235,7 @@ test("BtNtnOtaSession uploads raw E31+DSP over CTRL2 0x0D/0x0E with lost ACK ret
 
   const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
   await spp.connectStandardSpp();
-  const session = new BtNtnOtaSession(spp, { requestTimeoutMs: 60, pollIntervalMs: 5, sleepFn: async () => {} });
+  const session = new BtNtnOtaSession(spp, { requestTimeoutMs: 60, pollIntervalMs: 5, windowSize: 1, sleepFn: async () => {} });
   const stageRes = await session.stagePackage(pkg);
   assert.equal(stageRes.reused, false);
   assert.equal(stageRes.status.state, NTN_STATE.READY);
@@ -227,6 +257,111 @@ test("BtNtnOtaSession uploads raw E31+DSP over CTRL2 0x0D/0x0E with lost ACK ret
   assert.equal(ver.localAtOk, true);
   assert.equal(ver.actualUid, "112233445566778899AABBCC");
   assert.match(ver.actualVersion, /V00_R005_CA035/);
+  await spp.drainAndDisconnect("done");
+});
+
+test("BtNtnOtaSession falls back from deflate to raw on UPG_NOMEM(15) and pipelines 2-frame window with lost ACK recovery", async () => {
+  const files = makeNtnFiles("V00_R005_CA035", 3200, 600);
+  const pkg = await prepareBtNtnPackage(files, { compress: true });
+  assert.equal(pkg.compressed, true);
+  assert.equal(pkg.profile, 0x63);
+
+  const stored = new Uint8Array(pkg.rawLength);
+  let state = 0;
+  let busy = 0;
+  let phase = 0;
+  let done = 0;
+  let lastDataSeq = 0;
+  let beginCount = 0;
+  let droppedOnce = false;
+  let maxObservedInFlight = 0;
+  let activeInFlight = 0;
+  const history = new Map();
+
+  const port = createFakeNtnSppPort(wire => {
+    const req = decodeNupgFrame(wire);
+    if (history.has(req.sequence)) {
+      return history.get(req.sequence);
+    }
+    let type = 0x80;
+    let error = 0;
+    if (req.type === BT_NUPG_CMD.HELLO) {
+      if (busy && phase === 2) {
+        busy = 0;
+        state = NTN_STATE.READY;
+        done = pkg.rawLength;
+      }
+    } else if (req.type === BT_NUPG_CMD.REUSE) {
+      type = 0x81;
+      error = 4;
+    } else if (req.type === BT_NUPG_CMD.BEGIN) {
+      beginCount += 1;
+      if (beginCount === 1) {
+        assert.equal(req.payload[0], 0x63);
+        type = 0x81;
+        error = 15; // UPG_NOMEM -> must auto-fallback to raw 0x23!
+      } else {
+        assert.equal(req.payload[0], 0x23);
+        state = 1;
+        phase = 2;
+        done = 0;
+      }
+    } else if (req.type === BT_NUPG_CMD.DATA) {
+      activeInFlight += 1;
+      maxObservedInFlight = Math.max(maxObservedInFlight, activeInFlight);
+      const off = new DataView(req.payload.buffer, req.payload.byteOffset).getUint32(0, false);
+      const data = req.payload.subarray(4);
+      assert.equal(off, done);
+      assert.ok(data.length <= 900);
+      stored.set(data, off);
+      done += data.length;
+      lastDataSeq = req.sequence & 0xffff;
+      activeInFlight -= 1;
+    } else if (req.type === BT_NUPG_CMD.FINISH) {
+      assert.equal(done, pkg.rawLength);
+      busy = 1;
+      phase = 2;
+    }
+    const reply = encodeNupgStatusReply({
+      session: req.session,
+      sequence: req.sequence,
+      type,
+      state,
+      busy,
+      phase,
+      error,
+      dataSeq: lastDataSeq,
+      done,
+      total: pkg.rawLength
+    });
+    history.set(req.sequence, reply);
+    if (req.type === BT_NUPG_CMD.DATA && !droppedOnce) {
+      droppedOnce = true;
+      return null;
+    }
+    return reply;
+  });
+
+  const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+  await spp.connectStandardSpp();
+  const session = new BtNtnOtaSession(spp, { requestTimeoutMs: 60, pollIntervalMs: 5, windowSize: 2, sleepFn: async () => {} });
+  const stageRes = await session.stagePackage(pkg);
+  assert.equal(beginCount, 2, "压缩 BEGIN 返回 UPG_NOMEM 后应自动回退原始模式");
+  assert.equal(stageRes.compressed, false);
+  assert.equal(stageRes.status.state, NTN_STATE.READY);
+  assert.equal(droppedOnce, true);
+  assert.deepEqual(stored, pkg.rawImage);
+
+  // BOOT/NV-only post-install verify allows empty expectedVersion when requireVersion=false
+  const verNoVer = await verifyBtNtnAfterInstall({
+    spp,
+    expectedUid: "112233445566778899AABBCC",
+    expectedVersion: "",
+    requireVersion: false,
+    ntnStatus: { state: NTN_STATE.COMPLETE, error: 0, busy: false },
+    installRequested: true
+  });
+  assert.equal(verNoVer.ok, true);
   await spp.drainAndDisconnect("done");
 });
 
@@ -335,14 +470,28 @@ test("verifyBtNtnAfterInstall enforces same-board UID, non-empty CGMR, COMPLETE(
     await spp.drainAndDisconnect("done");
   }
 
-  // 4. Empty AT+CGMR version (only OK) -> MUST fail even when expectedVersion is empty
+  // 4. Empty AT+CGMR version (only OK, or empty key labels) -> MUST fail even when expectedVersion is empty
   {
-    const port = createFakeNtnSppPort(() => null, null, () => ({ ok: true, error: 0, text: "OK\r\n" }));
+    const port = createFakeNtnSppPort(() => null, null, () => ({ ok: true, error: 0, text: "AT+CGMR\rfirmware:\r\nhardware:\r\nrfe:\r\n\r\nOK\r\n" }));
     const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
     await spp.connectStandardSpp();
     const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus, installRequested: true });
     assert.equal(ver.ok, false);
     assert.equal(ver.actualVersion, "");
+    await spp.drainAndDisconnect("done");
+  }
+
+  // 4b. Echoed AT+CGMR with bare CR or glued prefix before firmware: -> MUST extract firmware:V00_R005_CA035, never "hardware:"
+  for (const sample of [
+    "AT+CGMR\rfirmware:V00_R005_CA035\r\nhardware:\r\nrfe:\r\n\r\nOK\r\n",
+    "AT+CGMRfirmware:V00_R005_CA035\r\nhardware:\r\nrfe:\r\n\r\nOK\r\n"
+  ]) {
+    const port = createFakeNtnSppPort(() => null, null, () => ({ ok: true, error: 0, text: sample }));
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+    const ver = await verifyBtNtnAfterInstall({ spp, expectedUid: targetUid, expectedVersion: "V00_R005_CA035", ntnStatus: completeStatus, installRequested: true });
+    assert.equal(ver.ok, true);
+    assert.equal(ver.actualVersion, "firmware:V00_R005_CA035");
     await spp.drainAndDisconnect("done");
   }
 

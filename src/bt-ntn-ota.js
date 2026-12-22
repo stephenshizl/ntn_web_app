@@ -18,7 +18,10 @@ export const BT_NUPG_CMD = Object.freeze({
   REUSE: 0x0c
 });
 
-export const BT_NUPG_DATA_CHUNK = NUPG_MAX_PAYLOAD - 4; // 1020 bytes raw data per NUPG frame
+export const BT_NUPG_DATA_CHUNK = NUPG_MAX_PAYLOAD - 4; // 1020 bytes max per NUPG frame
+/* 2 frames x (900 data + 4 off + 22 NUPG + 10 CTRL2) = 1872 B < AC6323A BT_BRIDGE_POOL_BYTES (2048 B). */
+export const BT_NUPG_WINDOW_SIZE = 2;
+export const BT_NUPG_WINDOW_CHUNK = 900;
 export const BT_NUPG_PROFILE_E31_DSP = 0x23;
 
 const NUPG_ERRORS = [
@@ -103,19 +106,39 @@ function makeNupgDeviceError(code, status = null) {
   return err;
 }
 
-export async function prepareBtNtnPackage({ E31, DSP } = {}) {
-  if (!E31 || !DSP) {
-    throw new Error("首版蓝牙 NTN 升级需同时选择配套的同版本 E31 与 DSP 固件文件 (.bin)");
+export function formatNupgProfileComponents(profile) {
+  const mask = Number(profile) & 0x0f;
+  const parts = [];
+  if (mask & 0x01) parts.push("E31");
+  if (mask & 0x02) parts.push("DSP");
+  if (mask & 0x04) parts.push("BOOT");
+  if (mask & 0x08) parts.push("NV");
+  return parts.join("+") || "无";
+}
+
+export async function prepareBtNtnPackage(selection = {}, { compress = true } = {}) {
+  const clean = {
+    E31: selection?.E31 ?? null,
+    DSP: selection?.DSP ?? null,
+    BOOT: selection?.BOOT ?? null,
+    NV: selection?.NV ?? null
+  };
+  if (!clean.E31 && !clean.DSP && !clean.BOOT && !clean.NV) {
+    throw new Error("请至少选择一项 NTN 固件组件（E31 / DSP / 二级 Boot / NV）");
   }
-  // Reuse official ntn-upgrade.js manifest/SHA-256 validator in raw uncompressed mode (profile=0x23).
-  const pkg = await prepareNtnPackage({ E31, DSP }, 4, { compress: false });
-  if (pkg.profile !== BT_NUPG_PROFILE_E31_DSP || pkg.compressed) {
-    throw new Error(`蓝牙 NTN 首版仅支持原始未压缩 E31+DSP 组合 (profile=0x23)，当前 profile=0x${pkg.profile.toString(16)}`);
-  }
+  const rawPkg = await prepareNtnPackage(clean, 4, { compress: false });
+  const compressedPkg = compress ? await prepareNtnPackage(clean, 4, { compress: true }) : rawPkg;
+  const useCompressed = Boolean(compressedPkg.compressed && compressedPkg.image.length < rawPkg.image.length);
   return {
-    ...pkg,
-    e31Name: E31.name || "E31.bin",
-    dspName: DSP.name || "DSP.bin"
+    ...(useCompressed ? compressedPkg : rawPkg),
+    rawImage: rawPkg.image,
+    rawProfile: rawPkg.baseProfile,
+    e31Name: clean.E31?.name || "",
+    dspName: clean.DSP?.name || "",
+    bootName: clean.BOOT?.name || "",
+    nvName: clean.NV?.name || "",
+    componentsLabel: formatNupgProfileComponents(rawPkg.baseProfile),
+    hasVersionComponent: Boolean((rawPkg.baseProfile & 0x03) !== 0)
   };
 }
 
@@ -125,6 +148,7 @@ export class BtNtnOtaSession {
     requestTimeoutMs = 15000,
     maxRetries = 3,
     pollIntervalMs = 600,
+    windowSize = BT_NUPG_WINDOW_SIZE,
     sleepFn = ms => new Promise(resolve => setTimeout(resolve, ms))
   } = {}) {
     this.spp = spp;
@@ -136,8 +160,25 @@ export class BtNtnOtaSession {
     this.requestTimeoutMs = requestTimeoutMs;
     this.maxRetries = maxRetries;
     this.pollIntervalMs = pollIntervalMs;
+    this.windowSize = Math.max(1, Math.min(2, Number(windowSize) || 1));
     this.sleepFn = sleepFn;
     this.lastStatus = null;
+  }
+
+  _decodeStatusReply(sequence, respWire) {
+    const decoded = decodeNupgFrame(respWire);
+    if (decoded.session !== this.session || decoded.sequence !== sequence) {
+      throw new Error(`NUPG 响应会话或序号不匹配 (期望 ${this.session}/${sequence}，收到 ${decoded.session}/${decoded.sequence})`);
+    }
+    const status = parseNupgStatusPayload(decoded);
+    this.lastStatus = status;
+    if (decoded.type === 0x81) {
+      throw makeNupgDeviceError(status.error, status);
+    }
+    if (decoded.type !== 0x80) {
+      throw new Error(`收到未知 NUPG 响应类型 0x${decoded.type.toString(16)}`);
+    }
+    return status;
   }
 
   async exchange(sequence, type, payload = new Uint8Array(0), { timeoutMs = this.requestTimeoutMs, label = "NUPG" } = {}) {
@@ -158,19 +199,7 @@ export class BtNtnOtaSession {
           timeoutMs,
           label: `${label}#${sequence}`
         });
-        const decoded = decodeNupgFrame(respWire);
-        if (decoded.session !== this.session || decoded.sequence !== sequence) {
-          throw new Error(`NUPG 响应会话或序号不匹配 (期望 ${this.session}/${sequence}，收到 ${decoded.session}/${decoded.sequence})`);
-        }
-        const status = parseNupgStatusPayload(decoded);
-        this.lastStatus = status;
-        if (decoded.type === 0x81) {
-          throw makeNupgDeviceError(status.error, status);
-        }
-        if (decoded.type !== 0x80) {
-          throw new Error(`收到未知 NUPG 响应类型 0x${decoded.type.toString(16)}`);
-        }
-        return status;
+        return this._decodeStatusReply(sequence, respWire);
       } catch (err) {
         lastErr = err;
         if (err?.retryable && attempt + 1 < attempts && this.spp.isConnected()) {
@@ -257,40 +286,140 @@ export class BtNtnOtaSession {
     }
 
     onStage("begin", "正在写入清单并准备 NOR 缓存区…");
-    const beginPayload = new Uint8Array(1 + pkg.manifest.length);
-    beginPayload[0] = pkg.profile;
-    beginPayload.set(pkg.manifest, 1);
-    await this.request(BT_NUPG_CMD.BEGIN, beginPayload, {
-      timeoutMs: 25000,
-      label: "NUPG_BEGIN"
-    });
+    let activeImage = pkg.image;
+    let activeCompressed = Boolean(pkg.compressed);
+    let activeProfile = pkg.profile;
+    const sendBegin = async (profile, manifest) => {
+      const beginPayload = new Uint8Array(1 + manifest.length);
+      beginPayload[0] = profile;
+      beginPayload.set(manifest, 1);
+      await this.request(BT_NUPG_CMD.BEGIN, beginPayload, {
+        timeoutMs: 25000,
+        label: "NUPG_BEGIN"
+      });
+    };
 
-    const total = pkg.image.length;
-    onStage("transfer", `开始上传 E31+DSP 原始镜像（共 ${total} B，1020 B/帧，单在途）…`);
-    for (let offset = 0; offset < total; offset += BT_NUPG_DATA_CHUNK) {
-      if (shouldAbort()) {
-        try {
-          await this.abort();
-        } catch {
-          // Best-effort abort.
-        }
-        const cancelErr = new Error("已按用户请求中止 NTN 固件上传");
-        cancelErr.cancelled = true;
-        throw cancelErr;
+    try {
+      await sendBegin(activeProfile, pkg.manifest);
+    } catch (err) {
+      /* Auto-fallback to uncompressed raw upload if MCU lacks heap (UPG_NOMEM=15)
+       * or runs older firmware that rejects deflate over Bluetooth (UPG_REQUEST=1). */
+      if (activeCompressed && pkg.rawImage instanceof Uint8Array && (err?.code === 15 || err?.code === 1)) {
+        activeImage = pkg.rawImage;
+        activeCompressed = false;
+        activeProfile = pkg.rawProfile ?? pkg.baseProfile ?? (pkg.profile & ~0x40);
+        onStage("begin", `设备暂未启用压缩接收（err=${err.code}），已自动回退为原始镜像传输…`);
+        await sendBegin(activeProfile, pkg.manifest);
+      } else {
+        throw err;
       }
-      const part = pkg.image.subarray(offset, Math.min(total, offset + BT_NUPG_DATA_CHUNK));
+    }
+
+    const total = activeImage.length;
+    const rawTotal = pkg.rawLength || total;
+    const compLabel = pkg.componentsLabel || formatNupgProfileComponents(activeProfile);
+    const useWindow = this.windowSize > 1;
+    const chunkSize = useWindow ? BT_NUPG_WINDOW_CHUNK : BT_NUPG_DATA_CHUNK;
+    const modeNote = `${activeCompressed ? `deflate压缩 ${total}/${rawTotal} B` : `原始 ${total} B`} · ${chunkSize} B/帧 · ${useWindow ? `${this.windowSize} 帧窗口` : "单在途"}`;
+    onStage("transfer", `开始上传 ${compLabel}（${modeNote}）…`);
+
+    const makeDataPayload = (offset, part) => {
       const payload = new Uint8Array(4 + part.length);
       new DataView(payload.buffer).setUint32(0, offset, false);
       payload.set(part, 4);
-      const st = await this.request(BT_NUPG_CMD.DATA, payload, {
-        timeoutMs: this.requestTimeoutMs,
-        label: `NUPG_DATA@${offset}`
-      });
-      const expectedNext = offset + part.length;
-      if (st.done !== expectedNext) {
-        throw new Error(`设备确认的 NTN 缓存偏移异常（期望 ${expectedNext} B，实际 ${st.done} B）`);
+      return payload;
+    };
+
+    if (!useWindow) {
+      for (let offset = 0; offset < total; offset += chunkSize) {
+        if (shouldAbort()) {
+          try { await this.abort(); } catch { /* best-effort */ }
+          const cancelErr = new Error("已按用户请求中止 NTN 固件上传");
+          cancelErr.cancelled = true;
+          throw cancelErr;
+        }
+        const part = activeImage.subarray(offset, Math.min(total, offset + chunkSize));
+        const payload = makeDataPayload(offset, part);
+        const st = await this.request(BT_NUPG_CMD.DATA, payload, {
+          timeoutMs: this.requestTimeoutMs,
+          label: `NUPG_DATA@${offset}`
+        });
+        const expectedNext = offset + part.length;
+        if (!activeCompressed && st.done !== expectedNext) {
+          throw new Error(`设备确认的 NTN 缓存偏移异常（期望 ${expectedNext} B，实际 ${st.done} B）`);
+        }
+        onProgress(activeCompressed ? { ...st, wireDone: expectedNext, wireTotal: total } : st);
       }
-      onProgress(st);
+    } else {
+      let nextOffset = 0;
+      const inFlight = [];
+      const waitSettled = async () => {
+        if (inFlight.length === 0) return;
+        await Promise.allSettled(inFlight.map(item => item.promise));
+      };
+      while (nextOffset < total || inFlight.length > 0) {
+        if (shouldAbort()) {
+          await waitSettled();
+          try { await this.abort(); } catch { /* best-effort */ }
+          const cancelErr = new Error("已按用户请求中止 NTN 固件上传");
+          cancelErr.cancelled = true;
+          throw cancelErr;
+        }
+        while (nextOffset < total && inFlight.length < this.windowSize) {
+          const part = activeImage.subarray(nextOffset, Math.min(total, nextOffset + chunkSize));
+          const payload = makeDataPayload(nextOffset, part);
+          const seq = ++this.sequence;
+          const expectedNext = nextOffset + part.length;
+          const wire = encodeNupgFrame({
+            type: BT_NUPG_CMD.DATA,
+            session: this.session,
+            sequence: seq,
+            payload
+          });
+          const promise = this.spp.sendNtnOtaFrame(wire, {
+            timeoutMs: this.requestTimeoutMs,
+            label: `NUPG_DATA@${nextOffset}#${seq}`,
+            maxInFlight: this.windowSize
+          }).then(({ payload: respWire }) => this._decodeStatusReply(seq, respWire));
+          inFlight.push({ seq, offset: nextOffset, payload, expectedNext, promise });
+          nextOffset = expectedNext;
+        }
+
+        const head = inFlight.shift();
+        try {
+          const st = await head.promise;
+          if (!activeCompressed && st.done !== head.expectedNext) {
+            await waitSettled();
+            throw new Error(`设备确认的 NTN 缓存偏移异常（期望 ${head.expectedNext} B，实际 ${st.done} B）`);
+          }
+          onProgress(activeCompressed ? { ...st, wireDone: head.expectedNext, wireTotal: total } : st);
+        } catch (err) {
+          if (!err?.retryable && err?.code !== 1) {
+            await waitSettled();
+            throw err;
+          }
+          /* Wait for any sibling frame in flight to settle, then replay deterministically in sequence order. */
+          await waitSettled();
+          const replayList = [head, ...inFlight.splice(0)];
+          const stAfter = await this.helloStatus();
+          const committedSeq = Number(stAfter.dataSeq) & 0xffff;
+          for (const item of replayList) {
+            const itemSeq16 = item.seq & 0xffff;
+            if (itemSeq16 === committedSeq || (((committedSeq - itemSeq16) & 0xffff) > 0 && ((committedSeq - itemSeq16) & 0xffff) < 0x8000)) {
+              onProgress(activeCompressed ? { ...stAfter, wireDone: item.expectedNext, wireTotal: total } : stAfter);
+              continue;
+            }
+            const st = await this.exchange(item.seq, BT_NUPG_CMD.DATA, item.payload, {
+              timeoutMs: this.requestTimeoutMs,
+              label: `NUPG_DATA_REPLAY@${item.offset}`
+            });
+            if (!activeCompressed && st.done !== item.expectedNext) {
+              throw new Error(`设备确认的 NTN 缓存偏移异常（期望 ${item.expectedNext} B，实际 ${st.done} B）`);
+            }
+            onProgress(activeCompressed ? { ...st, wireDone: item.expectedNext, wireTotal: total } : st);
+          }
+        }
+      }
     }
 
     onStage("hash", "上传完成，设备正在执行后台全量 SHA-256 读回校验…");
@@ -302,8 +431,8 @@ export class BtNtnOtaSession {
     if (finalStatus.state !== NTN_STATE.READY) {
       throw new Error(`缓存校验后未进入 READY 状态（当前 ${formatNupgState(finalStatus.state)}）`);
     }
-    onStage("ready", `上传并校验完成 (READY)，共 ${total} B，请确认后点击【2. 确认安装到模组】。`);
-    return { reused: false, status: finalStatus };
+    onStage("ready", `上传并校验完成 (READY)，${compLabel} 共 ${rawTotal} B，请确认后点击【2. 确认安装到模组】。`);
+    return { reused: false, compressed: activeCompressed, wireBytes: total, status: finalStatus };
   }
 
   async install({ onStage = () => {}, onProgress = () => {}, onInstallSent = () => {}, onInstallAcked = () => {} } = {}) {
@@ -334,10 +463,23 @@ export class BtNtnOtaSession {
   }
 }
 
+export function extractCgmrVersionLine(rawText) {
+  const raw = String(rawText ?? "").trim();
+  if (!raw) return "";
+  const fwMatch = raw.match(/firmware[ \t]*:[ \t]*\S+/i);
+  if (fwMatch) return fwMatch[0].replace(/\s+/g, "");
+  const lines = raw.split(/[\r\n]+/).map(s => s.trim()).filter(Boolean);
+  return lines.find(l => {
+    const upper = l.toUpperCase();
+    return upper !== "OK" && !upper.startsWith("AT") && !/^[a-z0-9_]+\s*:$/i.test(l);
+  }) || "";
+}
+
 export async function verifyBtNtnAfterInstall({
   spp,
   expectedUid = "",
   expectedVersion = "",
+  requireVersion = true,
   ntnStatus = null,
   installRequested = false
 } = {}) {
@@ -374,8 +516,7 @@ export async function verifyBtNtnAfterInstall({
   // 2. Query NTN module AT+CGMR through CTRL2 0x03/0x04/0x07
   const ntnRes = await spp.sendNtn("AT+CGMR", { timeoutMs: 15000 });
   const raw = String(ntnRes?.fragments ?? "").trim();
-  const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  const versionLine = lines.find(l => l.toUpperCase() !== "OK" && !l.toUpperCase().startsWith("AT")) || "";
+  const versionLine = extractCgmrVersionLine(raw);
   if (!ntnRes?.ok) {
     return {
       ok: false,
@@ -408,12 +549,12 @@ export async function verifyBtNtnAfterInstall({
   );
   const hasInstall = Boolean(installRequested);
 
-  // 3. Require current-task installRequested, target UID, target version, and live COMPLETE/error=0.
-  if (!hasInstall || !targetUid || !targetVer || !statusComplete) {
+  // 3. Require current-task installRequested, target UID, live COMPLETE/error=0, and target version when E31/DSP included.
+  if (!hasInstall || !targetUid || (requireVersion && !targetVer) || !statusComplete) {
     const missing = [];
     if (!hasInstall) missing.push("本次任务尚未发起安装（或安装被取消/拒绝）");
     if (!targetUid) missing.push("升级前记录的 24 位目标板 UID");
-    if (!targetVer) missing.push("目标 NTN 固件版本");
+    if (requireVersion && !targetVer) missing.push("目标 NTN 固件版本");
     if (!statusComplete) {
       missing.push(
         ntnStatus
@@ -462,7 +603,7 @@ export async function verifyBtNtnAfterInstall({
         `禁止将其他设备的模组版本（${versionLine}）判定为本次升级成功`
     };
   }
-  if (!versionLine.toUpperCase().includes(targetVer.toUpperCase())) {
+  if (requireVersion && targetVer && !versionLine.toUpperCase().includes(targetVer.toUpperCase())) {
     return {
       ok: false,
       localAtOk: true,

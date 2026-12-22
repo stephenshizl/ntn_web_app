@@ -454,13 +454,19 @@ export function buildBluetoothConsoleMarkup() {
           <span id="btNtnOtaBadge" class="bt-pill">未连接</span>
         </div>
       </div>
-      <p id="btNtnOtaNotice" class="connection-message info" role="status">连接业务蓝牙后自动核对 AT+MCUCAP? (bt_ntn_ota)。复用现有 NOR 缓存、SHA-256 读回校验、BootROM 安装器与 AT+CGMR 判版；首版支持同版本 E31 + DSP 原始镜像（profile=0x23），升级前需处于模式 0（AT 透传模式）。</p>
+      <p id="btNtnOtaNotice" class="connection-message info" role="status">连接业务蓝牙后自动核对 AT+MCUCAP? (bt_ntn_ota)。复用现有 NOR 缓存、SHA-256 读回校验、BootROM 安装器与 AT+CGMR 判版；支持任意勾选 E31 / DSP / 二级 Boot / NV，并默认开启 deflate 压缩 + 2 帧窗口加速（零额外 MCU RAM/Flash），升级前需处于模式 0（AT 透传模式）。</p>
       <div class="toolbar">
-        <label style="min-width:240px;flex:1">选择 E31 固件 (.bin)
+        <label style="min-width:220px;flex:1">E31 主固件 (.bin，可选)
           <input id="btNtnOtaE31Input" type="file" accept=".bin">
         </label>
-        <label style="min-width:240px;flex:1">选择 DSP 固件 (.bin)
+        <label style="min-width:220px;flex:1">DSP 固件 (.bin，可选)
           <input id="btNtnOtaDspInput" type="file" accept=".bin">
+        </label>
+        <label style="min-width:220px;flex:1">二级 Boot (.bin，可选)
+          <input id="btNtnOtaBootInput" type="file" accept=".bin">
+        </label>
+        <label style="min-width:220px;flex:1">NV 参数 (.xml / .bin，可选)
+          <input id="btNtnOtaNvInput" type="file" accept=".xml,.bin">
         </label>
       </div>
       <div class="toolbar" style="margin-top:6px">
@@ -470,7 +476,7 @@ export function buildBluetoothConsoleMarkup() {
         <button id="btNtnOtaAbortBtn" type="button" class="ghost" disabled>中止上传</button>
         <button id="btNtnOtaVerifyBtn" type="button" disabled>核验模组版本 (AT+CGMR)</button>
       </div>
-      <p id="btNtnOtaFileSummary" class="hint">尚未选择配套的 E31 与 DSP 固件文件（要求两者版本一致，总大小不超过 3,129,344 B）。</p>
+      <p id="btNtnOtaFileSummary" class="hint">尚未选择 NTN 固件文件（至少选择一项 E31 / DSP / 二级 Boot / NV，总大小不超过 3,129,344 B）。</p>
       <div class="toolbar compact" style="align-items:center;gap:12px">
         <progress id="btNtnOtaProgress" max="100" value="0" style="flex:1;height:14px"></progress>
         <span id="btNtnOtaProgressText" class="muted" style="min-width:150px;text-align:right">0% (0 / 0 B)</span>
@@ -643,7 +649,7 @@ export class BluetoothPageController {
     this.mcuOtaStatusBanner = { kind: "info", text: "" };
     this.mcuOtaProgress = { sent: 0, total: 0 };
     this.pendingMcuOtaVerify = null;
-    this.ntnOtaFiles = { E31: null, DSP: null };
+    this.ntnOtaFiles = { E31: null, DSP: null, BOOT: null, NV: null };
     this.ntnOtaPkg = null;
     this.ntnOtaSession = null;
     this.ntnOtaStatus = null;
@@ -1961,23 +1967,29 @@ export class BluetoothPageController {
       this.ntnOtaFiles[key] = file;
       this.ntnOtaPkg = null;
       this.ntnOtaReadyForInstall = false;
-      if (this.ntnOtaFiles.E31 && this.ntnOtaFiles.DSP) {
+      const hasAny = Boolean(this.ntnOtaFiles.E31 || this.ntnOtaFiles.DSP || this.ntnOtaFiles.BOOT || this.ntnOtaFiles.NV);
+      if (hasAny) {
         this.ntnOtaPkg = await prepareBtNtnPackage(this.ntnOtaFiles);
+        const ratio = this.ntnOtaPkg.compressed && this.ntnOtaPkg.rawLength > 0
+          ? `deflate 压缩至 ${this.ntnOtaPkg.image.length} B (${((this.ntnOtaPkg.image.length * 100) / this.ntnOtaPkg.rawLength).toFixed(1)}%)`
+          : `原始 ${this.ntnOtaPkg.rawLength} B`;
         this.ntnOtaBanner = {
           kind: "ok",
-          text: `已校验 E31 + DSP 配套固件：版本 ${this.ntnOtaPkg.version}，原始总大小 ${this.ntnOtaPkg.rawLength} B (profile=0x23)。`
+          text: `已校验 ${this.ntnOtaPkg.componentsLabel} 固件：${this.ntnOtaPkg.version ? `版本 ${this.ntnOtaPkg.version}，` : ""}原始总大小 ${this.ntnOtaPkg.rawLength} B，${ratio} (profile=0x${this.ntnOtaPkg.profile.toString(16)})。`
         };
         this.appendBtLog(
-          `[NTN-OTA] 已加载 E31+DSP version=${this.ntnOtaPkg.version} size=${this.ntnOtaPkg.rawLength} profile=0x${this.ntnOtaPkg.profile.toString(16)}`
+          `[NTN-OTA] 已加载 ${this.ntnOtaPkg.componentsLabel} version=${this.ntnOtaPkg.version || "—"} raw=${this.ntnOtaPkg.rawLength} wire=${this.ntnOtaPkg.image.length} profile=0x${this.ntnOtaPkg.profile.toString(16)}`
         );
       } else {
-        this.ntnOtaBanner = { kind: "info", text: "请同时选择配套的同版本 E31 与 DSP 固件文件 (.bin)。" };
+        this.ntnOtaBanner = { kind: "info", text: "请至少选择一项 NTN 固件文件（E31 / DSP / 二级 Boot / NV）。" };
       }
       this.renderNtnOtaPanel();
     }, "btNtnOtaNotice");
 
     this.byId("btNtnOtaE31Input")?.addEventListener("change", onNtnFilePicked("E31"));
     this.byId("btNtnOtaDspInput")?.addEventListener("change", onNtnFilePicked("DSP"));
+    this.byId("btNtnOtaBootInput")?.addEventListener("change", onNtnFilePicked("BOOT"));
+    this.byId("btNtnOtaNvInput")?.addEventListener("change", onNtnFilePicked("NV"));
 
     this.byId("btNtnOtaRefreshBtn")?.addEventListener("click", () => this.runUiAction(async () => {
       this.guardNoWiredConflict("查询 NTN 蓝牙升级状态");
@@ -2697,15 +2709,29 @@ export class BluetoothPageController {
 
     if (fileSummary) {
       if (this.ntnOtaPkg) {
+        const compNames = [
+          this.ntnOtaPkg.e31Name ? `E31=${this.ntnOtaPkg.e31Name}` : "",
+          this.ntnOtaPkg.dspName ? `DSP=${this.ntnOtaPkg.dspName}` : "",
+          this.ntnOtaPkg.bootName ? `BOOT=${this.ntnOtaPkg.bootName}` : "",
+          this.ntnOtaPkg.nvName ? `NV=${this.ntnOtaPkg.nvName}` : ""
+        ].filter(Boolean).join(" · ");
+        const xfer = this.ntnOtaPkg.compressed && this.ntnOtaPkg.rawLength > 0
+          ? `deflate 压缩 ${this.ntnOtaPkg.image.length} B (${((this.ntnOtaPkg.image.length * 100) / this.ntnOtaPkg.rawLength).toFixed(1)}%)`
+          : "原始未压缩";
         fileSummary.textContent =
-          `已选配套固件：E31=${this.ntnOtaPkg.e31Name} + DSP=${this.ntnOtaPkg.dspName} · ` +
-          `目标版本 ${this.ntnOtaPkg.version} · 总大小 ${this.ntnOtaPkg.rawLength} B · profile=0x23 (原始未压缩)`;
+          `已选组件 [${this.ntnOtaPkg.componentsLabel}]：${compNames} · ` +
+          `${this.ntnOtaPkg.version ? `目标版本 ${this.ntnOtaPkg.version} · ` : ""}` +
+          `总大小 ${this.ntnOtaPkg.rawLength} B · profile=0x${this.ntnOtaPkg.profile.toString(16)} (${xfer})`;
       } else {
         const picked = [
-          this.ntnOtaFiles.E31 ? `E31=${this.ntnOtaFiles.E31.name}` : "未选 E31",
-          this.ntnOtaFiles.DSP ? `DSP=${this.ntnOtaFiles.DSP.name}` : "未选 DSP"
-        ].join(" · ");
-        fileSummary.textContent = `当前选择：${picked}（首版需同时选择同版本 E31 与 DSP .bin 文件）。`;
+          this.ntnOtaFiles.E31 ? `E31=${this.ntnOtaFiles.E31.name}` : "",
+          this.ntnOtaFiles.DSP ? `DSP=${this.ntnOtaFiles.DSP.name}` : "",
+          this.ntnOtaFiles.BOOT ? `BOOT=${this.ntnOtaFiles.BOOT.name}` : "",
+          this.ntnOtaFiles.NV ? `NV=${this.ntnOtaFiles.NV.name}` : ""
+        ].filter(Boolean).join(" · ");
+        fileSummary.textContent = picked
+          ? `当前选择：${picked}`
+          : "尚未选择 NTN 固件文件（至少选择一项 E31 / DSP / 二级 Boot / NV，总大小不超过 3,129,344 B）。";
       }
     }
 
@@ -2747,13 +2773,13 @@ export class BluetoothPageController {
         notice.textContent = this.ntnOtaBanner.text;
         notice.className = `connection-message ${this.ntnOtaBanner.kind || "info"}`;
       } else if (!connected) {
-        notice.textContent = t("连接业务蓝牙后自动核对 AT+MCUCAP? (bt_ntn_ota)。首版支持同版本 E31 + DSP 原始镜像（profile=0x23），升级前需处于模式 0（AT 透传模式）。");
+        notice.textContent = t("连接业务蓝牙后自动核对 AT+MCUCAP? (bt_ntn_ota)。支持任意勾选 E31 / DSP / 二级 Boot / NV，默认开启 deflate 压缩 + 2 帧窗口加速，升级前需处于模式 0（AT 透传模式）。");
         notice.className = "connection-message info";
       } else if (this.mcuCap && !capSupported) {
         notice.textContent = t("当前设备固件 AT+MCUCAP? 未声明 bt_ntn_ota=true，已禁用蓝牙 NTN 升级入口（可继续使用有线 RS232 升级）。");
         notice.className = "connection-message warn";
       } else {
-        notice.textContent = t("当前设备支持经典蓝牙 SPP 升级 NTN 模组（CTRL2 0x0D/0x0E · NUPG v1）。请确认处于模式 0 后选择 E31 + DSP 固件。");
+        notice.textContent = t("当前设备支持经典蓝牙 SPP 升级 NTN 模组（CTRL2 0x0D/0x0E · NUPG v1）。请确认处于模式 0 后选择 E31 / DSP / 二级 Boot / NV 固件。");
         notice.className = "connection-message ok";
       }
     }
@@ -2847,7 +2873,7 @@ export class BluetoothPageController {
   async stageBluetoothNtnOta() {
     if (!this.spp.isConnected()) throw new Error("蓝牙 SPP 尚未连接");
     if (!this.mcuCap?.bt_ntn_ota) throw new Error("当前设备固件不支持蓝牙 NTN 升级 (bt_ntn_ota=false)");
-    if (!this.ntnOtaPkg) throw new Error("请先选择同版本的 E31 与 DSP 固件文件 (.bin)");
+    if (!this.ntnOtaPkg) throw new Error("请先至少选择一项 NTN 固件文件（E31 / DSP / 二级 Boot / NV）");
     if (this.ntnOtaBusy || this.mcuOtaBusy) throw new Error("当前已有升级任务进行中");
     if (this.ntnOtaStatus?.busy) throw new Error("设备当前正在执行后台 NTN 任务，请先查询等待完成后再试");
 
@@ -2867,6 +2893,7 @@ export class BluetoothPageController {
     this.pendingNtnOtaVerify = {
       expectedUid: targetUid,
       expectedVersion: this.ntnOtaPkg.version,
+      requireVersion: Boolean(this.ntnOtaPkg.hasVersionComponent ?? ((this.ntnOtaPkg.baseProfile & 0x03) !== 0)),
       installRequested: false
     };
     this.ntnOtaProgress = { done: 0, total: this.ntnOtaPkg.rawLength };
@@ -2953,6 +2980,7 @@ export class BluetoothPageController {
     this.pendingNtnOtaVerify = {
       expectedUid: currentUid,
       expectedVersion: this.pendingNtnOtaVerify?.expectedVersion || this.ntnOtaPkg?.version || "",
+      requireVersion: this.pendingNtnOtaVerify?.requireVersion ?? Boolean(this.ntnOtaPkg ? (this.ntnOtaPkg.baseProfile & 0x03) !== 0 : true),
       installRequested: false
     };
 
@@ -2995,6 +3023,7 @@ export class BluetoothPageController {
         spp: this.spp,
         expectedUid: this.pendingNtnOtaVerify?.expectedUid || "",
         expectedVersion: this.pendingNtnOtaVerify?.expectedVersion || this.ntnOtaPkg?.version || "",
+        requireVersion: this.pendingNtnOtaVerify?.requireVersion ?? true,
         ntnStatus: finalStatus,
         installRequested: true
       });
@@ -3100,6 +3129,7 @@ export class BluetoothPageController {
       spp: this.spp,
       expectedUid: this.pendingNtnOtaVerify?.expectedUid || "",
       expectedVersion: this.pendingNtnOtaVerify?.expectedVersion || this.ntnOtaPkg?.version || "",
+      requireVersion: this.pendingNtnOtaVerify?.requireVersion ?? Boolean(this.ntnOtaPkg ? (this.ntnOtaPkg.baseProfile & 0x03) !== 0 : true),
       ntnStatus: liveStatus,
       installRequested: Boolean(this.pendingNtnOtaVerify?.installRequested)
     });
@@ -4592,6 +4622,8 @@ export class BluetoothPageController {
     );
     setDisabled("btNtnOtaE31Input", this.ntnOtaBusy || bleSessionBusy);
     setDisabled("btNtnOtaDspInput", this.ntnOtaBusy || bleSessionBusy);
+    setDisabled("btNtnOtaBootInput", this.ntnOtaBusy || bleSessionBusy);
+    setDisabled("btNtnOtaNvInput", this.ntnOtaBusy || bleSessionBusy);
     setDisabled("btNtnOtaRefreshBtn", bizLocked || !ntnCapSupported);
     setDisabled("btNtnOtaStageBtn", bizLocked || !ntnCapSupported || !this.ntnOtaPkg || ntnDeviceBusy);
     setDisabled(
