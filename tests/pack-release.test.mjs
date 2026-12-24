@@ -223,7 +223,7 @@ test("双目标白名单打包裁剪与仓库外干净目录双启动路径 (Nod
     assert.ok(staticRes.files.includes("styles.css"));
     assert.ok(staticRes.files.includes("src/app.js"));
     assert.ok(staticRes.files.includes("src/build-profile.js"));
-    for (const excluded of ["serve.mjs", "start_server.py", "start.bat", "start.ps1", "start.sh", "diag-unix-serial.sh", "winrt-bt-scan.ps1", "package.json", "src/factory-test.js", "station-gate.mjs", "station_gate.py"]) {
+    for (const excluded of ["serve.mjs", "start_server.py", "start.bat", "start.ps1", "start.sh", "diag-unix-serial.sh", "linux_bt_ble.py", "winrt-bt-scan.ps1", "package.json", "src/factory-test.js", "station-gate.mjs", "station_gate.py"]) {
       assert.ok(!staticRes.files.includes(excluded), `静态 HTTPS 发布包禁止包含 ${excluded}`);
     }
     await import(pathToFileURL(join(customerRes.outDir, "src", "baud-probe.js")).href);

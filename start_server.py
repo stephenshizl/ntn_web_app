@@ -14,6 +14,7 @@ import json
 import pathlib
 import queue
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -24,10 +25,19 @@ import webbrowser
 _BT_SCAN_LOCK = threading.Lock()
 
 
+def _linux_has_bt_adapter() -> bool:
+    bt_dir = pathlib.Path("/sys/class/bluetooth")
+    try:
+        return bt_dir.is_dir() and any(p.name.startswith("hci") for p in bt_dir.iterdir())
+    except OSError:
+        return False
+
+
 class HostBleGattBridge:
     def __init__(self, root: pathlib.Path) -> None:
         self.root = root
         self.scan_script = root / "winrt-bt-scan.ps1"
+        self.linux_script = root / "linux_bt_ble.py"
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
         self._ready_event = threading.Event()
@@ -40,11 +50,34 @@ class HostBleGattBridge:
         self._event_queues: dict[str, list[dict]] = {}
 
     def is_supported(self) -> bool:
-        return sys.platform == "win32" and self.scan_script.is_file()
+        if sys.platform == "win32":
+            return self.scan_script.is_file()
+        if sys.platform.startswith("linux"):
+            return (
+                self.linux_script.is_file()
+                and hasattr(socket, "AF_BLUETOOTH")
+                and hasattr(socket, "BTPROTO_L2CAP")
+                and _linux_has_bt_adapter()
+            )
+        return False
+
+    def _worker_cmd(self) -> list[str]:
+        if sys.platform == "win32":
+            return [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(self.scan_script),
+                "-GattWorker",
+            ]
+        return [sys.executable, "-u", str(self.linux_script), "--gatt-worker"]
 
     def _ensure_worker(self) -> None:
         if not self.is_supported():
-            raise RuntimeError("当前系统不支持本机 WinRT BLE 直连桥接")
+            raise RuntimeError("当前系统不支持本机 BLE 直连桥接")
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 ready = True
@@ -54,16 +87,7 @@ class HostBleGattBridge:
                 self._ready_error = ""
                 creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 self._proc = subprocess.Popen(
-                    [
-                        "powershell.exe",
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-File",
-                        str(self.scan_script),
-                        "-GattWorker",
-                    ],
+                    self._worker_cmd(),
                     cwd=str(self.root),
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
@@ -79,7 +103,7 @@ class HostBleGattBridge:
         if not ready:
             if not self._ready_event.wait(15.0):
                 self.shutdown()
-                raise RuntimeError("WinRT BLE 桥接进程启动超时")
+                raise RuntimeError("BLE 桥接进程启动超时")
             if self._ready_error:
                 err = self._ready_error
                 self.shutdown()
@@ -328,29 +352,40 @@ def list_host_bt_spp_ports() -> dict:
 
 def run_host_bt_scan(root: pathlib.Path, duration_ms: int = 3000) -> dict:
     clamped = max(800, min(4800, int(duration_ms or 3000)))
-    scan_script = root / "winrt-bt-scan.ps1"
-    if sys.platform != "win32" or not scan_script.is_file():
+    if sys.platform == "win32":
+        scan_script = root / "winrt-bt-scan.ps1"
+        if not scan_script.is_file():
+            return {"supported": False, "platform": sys.platform, "error": "host_scan_unavailable", "devices": []}
+        cmd = [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(scan_script),
+            "-DurationMs",
+            str(clamped),
+        ]
+        timeout_s = 10
+    elif sys.platform.startswith("linux"):
+        linux_script = root / "linux_bt_ble.py"
+        if not linux_script.is_file() or not _linux_has_bt_adapter():
+            return {"supported": False, "platform": sys.platform, "error": "host_scan_unavailable", "devices": []}
+        cmd = [sys.executable, str(linux_script), "--scan-ms", str(clamped)]
+        timeout_s = 12
+    else:
         return {"supported": False, "platform": sys.platform, "error": "host_scan_unavailable", "devices": []}
     with _BT_SCAN_LOCK:
         try:
             proc = subprocess.run(
-                [
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(scan_script),
-                    "-DurationMs",
-                    str(clamped),
-                ],
+                cmd,
                 cwd=str(root),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=10,
+                timeout=timeout_s,
             )
             raw = (proc.stdout or "").strip()
             if raw:

@@ -661,6 +661,7 @@ export class BluetoothPageController {
     this.pendingNtnOtaVerify = null;
     this.ntnOtaBanner = { kind: "info", text: "" };
     this.ntnOtaProgress = { done: 0, total: 0 };
+    this.lastBleStateEvent = null;
   }
 
   getRuntimeEnv() {
@@ -844,6 +845,18 @@ export class BluetoothPageController {
     }
     this.updatePlatformSpecificSppUi();
     this.renderBleDiscoveryPanel();
+    if (this.lastBleStateEvent) {
+      this.renderBleStateEvent(this.lastBleStateEvent);
+    } else {
+      const bleBadge = this.byId("btBleBadge");
+      if (bleBadge && bleBadge.textContent?.trim()) bleBadge.textContent = t(bleBadge.textContent.trim());
+      const authVal = this.byId("btMileAuthVal");
+      if (authVal && authVal.textContent?.trim()) authVal.textContent = t(authVal.textContent.trim());
+      const verVal = this.byId("btMileVerifyVal");
+      if (verVal && verVal.textContent?.trim()) verVal.textContent = t(verVal.textContent.trim());
+      const bleStatus = this.byId("btBleStatus");
+      if (bleStatus && bleStatus.textContent?.trim()) bleStatus.textContent = t(bleStatus.textContent.trim());
+    }
     const connected = this.spp.isConnected();
     if (connected && this.lastRuntimeStat) {
       this.renderRuntimeStatDisplay(this.lastRuntimeStat);
@@ -1140,21 +1153,21 @@ export class BluetoothPageController {
           const verifiedName = authenticated?.deviceName || cand.authenticatedName || "";
           const fullTitle = (cand.isWiredMatch && wiredName) || cand.classicName ||
             cand.advertisedName || verifiedName || cand.name;
-          const nameSource = cand.isWiredMatch && wiredName ? "名称来自串口回读"
-            : cand.classicName ? "名称来自 Windows 蓝牙"
-            : cand.advertisedName ? "名称来自 BLE 广播"
-            : verifiedName ? "名称来自已认证的浏览器设备" : "";
+          const nameSource = cand.isWiredMatch && wiredName ? t("名称来自串口回读")
+            : cand.classicName ? t("名称来自 Windows 蓝牙")
+            : cand.advertisedName ? t("名称来自 BLE 广播")
+            : verifiedName ? t("名称来自已认证的浏览器设备") : "";
           const canHostDirect = Boolean(this.ble?.hostBleSupported && cand.mac);
           const details = [
-            cand.mac ? `MAC: ${cand.mac}` : "MAC: 浏览器未暴露",
-            cand.rssi !== null && cand.rssi !== undefined && cand.rssi > -127 ? `信号: ${cand.rssi} dBm` : "",
-            cand.hasBleAdv ? "本次收到 BLE 广播" : "本次未收到 BLE 广播",
+            cand.mac ? `MAC: ${cand.mac}` : t("MAC: 浏览器未暴露"),
+            cand.rssi !== null && cand.rssi !== undefined && cand.rssi > -127 ? t(`信号: ${cand.rssi} dBm`) : "",
+            cand.hasBleAdv ? t("本次收到 BLE 广播") : t("本次未收到 BLE 广播"),
             nameSource,
-            authenticated ? "当前已认证连接" : (canHostDirect ? "本机 BLE 自动直连（免弹窗）" : (cand.browserAuthorized ? "浏览器已有授权" : "需要浏览器确认"))
+            authenticated ? t("当前已认证连接") : (canHostDirect ? t("本机 BLE 自动直连（免弹窗）") : (cand.browserAuthorized ? t("浏览器已有授权") : t("需要浏览器确认")))
           ].filter(Boolean).join(" · ");
           const roleText = cand.isWiredMatch
-            ? `★ 电脑连接设备的蓝牙（${wiredName || cand.mac}）`
-            : (w.connected ? "其他Ntn蓝牙" : cand.roleLabel);
+            ? t(`★ 电脑连接设备的蓝牙（${wiredName || cand.mac}）`)
+            : (w.connected ? t("其他Ntn蓝牙") : t(cand.roleLabel));
           return `
             <label class="bt-candidate-item ${cand.isWiredMatch ? "wired-match" : ""} ${checked ? "selected" : ""}" data-key="${escapeHtml(cand.candidateKey)}">
               <span class="bt-candidate-main">
@@ -1188,7 +1201,7 @@ export class BluetoothPageController {
     }
     this.scanningBle = true;
     const summaryEl = this.byId("btBleScanSummary");
-    if (summaryEl) summaryEl.textContent = "正在扫描附近 NTN 蓝牙设备并与当前串口核对…";
+    if (summaryEl) summaryEl.textContent = t("正在扫描附近 NTN 蓝牙设备并与当前串口核对…");
     this.syncControls();
 
     try {
@@ -1345,132 +1358,138 @@ export class BluetoothPageController {
     );
   }
 
+  renderBleStateEvent(st) {
+    if (!st) return;
+    const statusEl = this.byId("btBleStatus");
+    if (statusEl && st.message) statusEl.textContent = t(st.message);
+    const progEl = this.byId("btBleProgress");
+    if (progEl && typeof st.progress === "number") progEl.value = st.progress;
+
+    const isVerifyFail = typeof st.phase === "string" && st.phase.startsWith("verify_");
+
+    const badge = this.byId("btBleBadge");
+    if (badge) {
+      if (st.phase === "verified_complete") {
+        badge.textContent = t(`BLE 升级已验证 (v${st.verification?.newDisplayVersion ?? st.verification?.newVersion ?? ""})`);
+        badge.className = "bt-pill ok";
+      } else if (st.phase === "verified_unapproved_source") {
+        badge.textContent = t(`版本吻合·发布来源待确认 (v${st.verification?.newDisplayVersion ?? st.verification?.newVersion ?? ""})`);
+        badge.className = "bt-pill warn";
+      } else if (st.phase === "verified_same_version_reflash") {
+        badge.textContent = t(`同版本重刷已回读 (v${st.verification?.newDisplayVersion ?? st.verification?.newVersion ?? ""})`);
+        badge.className = "bt-pill warn";
+      } else if (st.phase === "pending_manual_target_verification") {
+        badge.textContent = t("待人工核验目标身份");
+        badge.className = "bt-pill warn";
+      } else if (isVerifyFail) {
+        badge.textContent = t("升级后回读核验未通过");
+        badge.className = "bt-pill error";
+      } else if (st.updating || st.phase === "awaiting_loader_gesture") {
+        badge.textContent = t(st.phase === "awaiting_loader_gesture" ? "等待连接 Loader (阶段2)" : "BLE 固件升级中");
+        badge.className = "bt-pill warn";
+      } else if (st.phase === "awaiting_post_reboot_verify") {
+        badge.textContent = t("待重连核验新版本");
+        badge.className = "bt-pill warn";
+      } else if (st.ready) {
+        badge.textContent = st.isMandatoryLoader
+          ? t("恢复引导器 (Loader) 已就绪")
+          : t(`BLE 已认证 (${st.deviceInfo?.displayVersion ?? st.deviceInfo?.versionName ?? "未知"})`);
+        badge.className = st.isMandatoryLoader ? "bt-pill warn" : "bt-pill ok";
+      } else if (st.phase === "error" || st.phase === "interrupted_recovery") {
+        badge.textContent = t("BLE 升级异常/待恢复");
+        badge.className = "bt-pill error";
+      } else {
+        badge.textContent = t("BLE 未连接");
+        badge.className = "bt-pill";
+      }
+    }
+
+    const authCard = this.byId("btMileAuthCard");
+    const authVal = this.byId("btMileAuthVal");
+    if (authVal) {
+      if (
+        st.authVerified ||
+        st.phase === "verified_complete" ||
+        st.phase === "verified_unapproved_source" ||
+        st.phase === "verified_same_version_reflash" ||
+        st.phase === "pending_manual_target_verification"
+      ) {
+        authCard?.classList.add("done");
+        authVal.textContent = t("✓ RCSP 设备双向认证通过");
+      } else if (st.phase === "idle" || (st.phase === "error" && !st.authVerified && !st.deviceInfo)) {
+        authCard?.classList.remove("done");
+        authVal.textContent = t("待连接验证");
+      }
+    }
+
+    const modeCard = this.byId("btMileModeCard");
+    const modeVal = this.byId("btMileModeVal");
+    if (modeVal) {
+      if (st.deviceInfo) {
+        modeCard?.classList.add("done");
+        const macNote = st.deviceInfo.edrAddr
+          ? ` · EDR ${st.deviceInfo.edrAddr}`
+          : (st.deviceInfo.bleAddr ? ` · BLE ${st.deviceInfo.bleAddr}` : "");
+        modeVal.textContent = st.deviceInfo.isMandatoryUpgrade
+          ? t(`单备份恢复引导器 (Mandatory Loader)${macNote}`)
+          : t(`正常应用态 ${st.deviceInfo.versionKnown ? `v${st.deviceInfo.displayVersion}` : "未知版本"}${macNote}`);
+      } else if (st.phase === "idle" || st.phase === "error") {
+        modeCard?.classList.remove("done");
+        modeVal.textContent = "—";
+      }
+    }
+
+    const verCard = this.byId("btMileVerifyCard");
+    const verVal = this.byId("btMileVerifyVal");
+    if (verVal) {
+      if (st.phase === "verified_complete" && st.verification) {
+        verCard?.classList.add("done");
+        const macLabel = st.verification.edrAddr || st.verification.bleAddr || "N/A";
+        verVal.textContent = t(`✓ 已回读新版本 v${st.verification.newDisplayVersion || st.verification.newVersion} (${macLabel})`);
+      } else if (st.phase === "verified_unapproved_source" && st.verification) {
+        verCard?.classList.remove("done");
+        const macLabel = st.verification.edrAddr || st.verification.bleAddr || "N/A";
+        verVal.textContent = t(`⚠ 身份与声明版本 v${st.verification.newDisplayVersion || st.verification.newVersion} 已核验 (${macLabel})，发布来源待确认（实验记录）`);
+      } else if (st.phase === "verified_same_version_reflash" && st.verification) {
+        verCard?.classList.remove("done");
+        const macLabel = st.verification.edrAddr || st.verification.bleAddr || "N/A";
+        verVal.textContent = t(`⚠ 同版本重刷 v${st.verification.newDisplayVersion || st.verification.newVersion} (${macLabel})`);
+      } else if (st.phase === "pending_manual_target_verification" && st.verification) {
+        verCard?.classList.remove("done");
+        const macLabel = st.verification.edrAddr || st.verification.bleAddr || "N/A";
+        verVal.textContent = t(`⚠ 版本 v${st.verification.newDisplayVersion || st.verification.newVersion} 符合预期 (${macLabel})，无同板地址证明，待人工核验`);
+      } else if (isVerifyFail) {
+        verCard?.classList.remove("done");
+        verVal.textContent = `✕ ${t(st.message || "回读核验未通过")}`;
+      } else if (st.phase === "awaiting_post_reboot_verify") {
+        verCard?.classList.remove("done");
+        verVal.textContent = t("等待点击【升级后重连核验新版本】");
+      } else if (st.phase === "file_loaded" || st.phase === "ready" || st.phase === "loader_ready" || st.phase === "idle") {
+        verCard?.classList.remove("done");
+        verVal.textContent = t("待升级后核验");
+      }
+    }
+
+    const relayBox = this.byId("btBleRelayBox");
+    const relayDesc = this.byId("btBleRelayDesc");
+    const loaderBtn = this.byId("btBleLoaderContinueBtn");
+    const postBtn = this.byId("btBlePostVerifyBtn");
+    const showLoader = st.phase === "awaiting_loader_gesture";
+    const showPost = st.phase === "awaiting_post_reboot_verify" ||
+      ((isVerifyFail || st.phase === "error") && Boolean(this.ble.activeRound?.sdkCompleted) && !this.ble.activeRound?.verification);
+    if (relayBox) relayBox.hidden = !(showLoader || showPost);
+    if (loaderBtn) loaderBtn.hidden = !showLoader;
+    if (postBtn) postBtn.hidden = !showPost;
+    if (relayDesc && (showLoader || showPost)) {
+      relayDesc.textContent = t(st.message);
+    }
+  }
+
   bindBleEvents() {
     this.ble.addEventListener("state", event => {
       const st = event.detail;
-      const statusEl = this.byId("btBleStatus");
-      if (statusEl && st.message) statusEl.textContent = st.message;
-      const progEl = this.byId("btBleProgress");
-      if (progEl && typeof st.progress === "number") progEl.value = st.progress;
-
-      const isVerifyFail = typeof st.phase === "string" && st.phase.startsWith("verify_");
-
-      const badge = this.byId("btBleBadge");
-      if (badge) {
-        if (st.phase === "verified_complete") {
-          badge.textContent = `BLE 升级已验证 (v${st.verification?.newDisplayVersion ?? st.verification?.newVersion ?? ""})`;
-          badge.className = "bt-pill ok";
-        } else if (st.phase === "verified_unapproved_source") {
-          badge.textContent = `版本吻合·发布来源待确认 (v${st.verification?.newDisplayVersion ?? st.verification?.newVersion ?? ""})`;
-          badge.className = "bt-pill warn";
-        } else if (st.phase === "verified_same_version_reflash") {
-          badge.textContent = `同版本重刷已回读 (v${st.verification?.newDisplayVersion ?? st.verification?.newVersion ?? ""})`;
-          badge.className = "bt-pill warn";
-        } else if (st.phase === "pending_manual_target_verification") {
-          badge.textContent = t("待人工核验目标身份");
-          badge.className = "bt-pill warn";
-        } else if (isVerifyFail) {
-          badge.textContent = t("升级后回读核验未通过");
-          badge.className = "bt-pill error";
-        } else if (st.updating || st.phase === "awaiting_loader_gesture") {
-          badge.textContent = t(st.phase === "awaiting_loader_gesture" ? "等待连接 Loader (阶段2)" : "BLE 固件升级中");
-          badge.className = "bt-pill warn";
-        } else if (st.phase === "awaiting_post_reboot_verify") {
-          badge.textContent = t("待重连核验新版本");
-          badge.className = "bt-pill warn";
-        } else if (st.ready) {
-          badge.textContent = st.isMandatoryLoader
-            ? t("恢复引导器 (Loader) 已就绪")
-            : t(`BLE 已认证 (${st.deviceInfo?.displayVersion ?? st.deviceInfo?.versionName ?? "未知"})`);
-          badge.className = st.isMandatoryLoader ? "bt-pill warn" : "bt-pill ok";
-        } else if (st.phase === "error" || st.phase === "interrupted_recovery") {
-          badge.textContent = t("BLE 升级异常/待恢复");
-          badge.className = "bt-pill error";
-        } else {
-          badge.textContent = t("BLE 未连接");
-          badge.className = "bt-pill";
-        }
-      }
-
-      const authCard = this.byId("btMileAuthCard");
-      const authVal = this.byId("btMileAuthVal");
-      if (authVal) {
-        if (
-          st.authVerified ||
-          st.phase === "verified_complete" ||
-          st.phase === "verified_unapproved_source" ||
-          st.phase === "verified_same_version_reflash" ||
-          st.phase === "pending_manual_target_verification"
-        ) {
-          authCard?.classList.add("done");
-          authVal.textContent = "✓ RCSP 设备双向认证通过";
-        } else if (st.phase === "idle" || (st.phase === "error" && !st.authVerified && !st.deviceInfo)) {
-          authCard?.classList.remove("done");
-          authVal.textContent = "待连接验证";
-        }
-      }
-
-      const modeCard = this.byId("btMileModeCard");
-      const modeVal = this.byId("btMileModeVal");
-      if (modeVal) {
-        if (st.deviceInfo) {
-          modeCard?.classList.add("done");
-          const macNote = st.deviceInfo.edrAddr
-            ? ` · EDR ${st.deviceInfo.edrAddr}`
-            : (st.deviceInfo.bleAddr ? ` · BLE ${st.deviceInfo.bleAddr}` : "");
-          modeVal.textContent = st.deviceInfo.isMandatoryUpgrade
-            ? `单备份恢复引导器 (Mandatory Loader)${macNote}`
-            : `正常应用态 ${st.deviceInfo.versionKnown ? `v${st.deviceInfo.displayVersion}` : "未知版本"}${macNote}`;
-        } else if (st.phase === "idle" || st.phase === "error") {
-          modeCard?.classList.remove("done");
-          modeVal.textContent = "—";
-        }
-      }
-
-      const verCard = this.byId("btMileVerifyCard");
-      const verVal = this.byId("btMileVerifyVal");
-      if (verVal) {
-        if (st.phase === "verified_complete" && st.verification) {
-          verCard?.classList.add("done");
-          const macLabel = st.verification.edrAddr || st.verification.bleAddr || "地址未上报";
-          verVal.textContent = `✓ 已回读新版本 v${st.verification.newDisplayVersion || st.verification.newVersion} (${macLabel})`;
-        } else if (st.phase === "verified_unapproved_source" && st.verification) {
-          verCard?.classList.remove("done");
-          const macLabel = st.verification.edrAddr || st.verification.bleAddr || "地址未上报";
-          verVal.textContent = `⚠ 身份与声明版本 v${st.verification.newDisplayVersion || st.verification.newVersion} 已核验 (${macLabel})，发布来源待确认（实验记录）`;
-        } else if (st.phase === "verified_same_version_reflash" && st.verification) {
-          verCard?.classList.remove("done");
-          const macLabel = st.verification.edrAddr || st.verification.bleAddr || "地址未上报";
-          verVal.textContent = `⚠ 同版本重刷 v${st.verification.newDisplayVersion || st.verification.newVersion} (${macLabel})`;
-        } else if (st.phase === "pending_manual_target_verification" && st.verification) {
-          verCard?.classList.remove("done");
-          const macLabel = st.verification.edrAddr || st.verification.bleAddr || "地址未上报";
-          verVal.textContent = `⚠ 版本 v${st.verification.newDisplayVersion || st.verification.newVersion} 符合预期 (${macLabel})，无同板地址证明，待人工核验`;
-        } else if (isVerifyFail) {
-          verCard?.classList.remove("done");
-          verVal.textContent = `✕ ${st.message || "回读核验未通过"}`;
-        } else if (st.phase === "awaiting_post_reboot_verify") {
-          verCard?.classList.remove("done");
-          verVal.textContent = "等待点击【升级后重连核验新版本】";
-        } else if (st.phase === "file_loaded" || st.phase === "ready" || st.phase === "loader_ready" || st.phase === "idle") {
-          verCard?.classList.remove("done");
-          verVal.textContent = "待升级后核验";
-        }
-      }
-
-      const relayBox = this.byId("btBleRelayBox");
-      const relayDesc = this.byId("btBleRelayDesc");
-      const loaderBtn = this.byId("btBleLoaderContinueBtn");
-      const postBtn = this.byId("btBlePostVerifyBtn");
-      const showLoader = st.phase === "awaiting_loader_gesture";
-      const showPost = st.phase === "awaiting_post_reboot_verify" ||
-        ((isVerifyFail || st.phase === "error") && Boolean(this.ble.activeRound?.sdkCompleted) && !this.ble.activeRound?.verification);
-      if (relayBox) relayBox.hidden = !(showLoader || showPost);
-      if (loaderBtn) loaderBtn.hidden = !showLoader;
-      if (postBtn) postBtn.hidden = !showPost;
-      if (relayDesc && (showLoader || showPost)) {
-        relayDesc.textContent = st.message;
-      }
+      this.lastBleStateEvent = st;
+      this.renderBleStateEvent(st);
 
       if (st.firmware) {
         this.renderBleFileSummary(st.firmware);
@@ -2353,8 +2372,9 @@ export class BluetoothPageController {
       if (detail) {
         if (prev) {
           const qText = prev.queueDepth === null ? `上限 ${prev.queueLimit} 槽` : `${prev.queueDepth}/${prev.queueLimit}`;
-          detail.textContent =
-            `当前数传输入源：待重新确认（上次读值：${prev.effective} epoch=${prev.srcEpoch} · 队列${qText} · 已入队 ${prev.btEnqueued} · 拒绝 ${prev.btRejectedTotal}）`;
+          detail.textContent = t(
+            `当前数传输入源：待重新确认（上次读值：${prev.effective} epoch=${prev.srcEpoch} · 队列${qText} · 已入队 ${prev.btEnqueued} · 拒绝 ${prev.btRejectedTotal}）`
+          );
         } else {
           detail.textContent = t("当前数传输入源：— · 桥同步：— · 蓝牙可发：— · 队列上限：—");
         }
@@ -2383,17 +2403,18 @@ export class BluetoothPageController {
       }
       if (detail) {
         const queueText = ds.queueDepth === null ? `上限 ${ds.queueLimit} 槽` : `${ds.queueDepth}/${ds.queueLimit}`;
-        detail.textContent =
+        detail.textContent = t(
           `当前数传输入源：${ds.effective} (epoch=${ds.srcEpoch}) · 桥同步：${ds.bridgeSync ? "已同步" : "未同步"} · ` +
           `蓝牙可发：${ds.btTxReady ? "是" : "否"} · 队列：${queueText} · 已入队：${ds.btEnqueued} · ` +
-          `拒绝：${ds.btRejectedTotal} (源=${ds.btRejSrc}/忙=${ds.btRejBusy}/满=${ds.btRejFull}) · 串口忽略：${ds.rs232Ignored} B`;
+          `拒绝：${ds.btRejectedTotal} (源=${ds.btRejSrc}/忙=${ds.btRejBusy}/满=${ds.btRejFull}) · 串口忽略：${ds.rs232Ignored} B`
+        );
       }
     }
 
     if (statusEl) {
       const st = this.rawSendStatus;
       if (st?.text) {
-        statusEl.textContent = st.text;
+        statusEl.textContent = t(st.text);
         statusEl.className = `connection-message ${st.kind === "ok" ? "ok" : st.kind === "error" ? "error" : st.kind === "warn" ? "warn" : "info"}`;
       } else {
         statusEl.textContent = t(capSupported && ds?.effective === "SPP" && ds?.btTxReady
@@ -2475,10 +2496,11 @@ export class BluetoothPageController {
 
     if (fileSummary) {
       if (this.mcuOtaPkg) {
-        fileSummary.textContent =
+        fileSummary.textContent = t(
           `已选固件：${this.mcuOtaPkg.fileName || "未命名"} (${this.mcuOtaPkg.sourceKind === "release_hex" ? "整机 HEX 提取" : "签名 BIN"}) · ` +
           `大小 ${this.mcuOtaPkg.size} B · layout=${this.mcuOtaPkg.layout} · boot_abi=${this.mcuOtaPkg.bootAbi} · ` +
-          `build=${this.mcuOtaPkg.build}`;
+          `build=${this.mcuOtaPkg.build}`
+        );
       } else {
         fileSummary.textContent = t("尚未选择 MCU 固件文件（支持 app.signed.bin 或整机 .hex，自动提取并校对 NTHC 描述符与 SHA-256）。");
       }
@@ -2516,7 +2538,7 @@ export class BluetoothPageController {
 
     if (notice) {
       if (this.mcuOtaStatusBanner?.text) {
-        notice.textContent = this.mcuOtaStatusBanner.text;
+        notice.textContent = t(this.mcuOtaStatusBanner.text);
         notice.className = `connection-message ${this.mcuOtaStatusBanner.kind || "info"}`;
       } else if (!connected) {
         notice.textContent = t("连接业务蓝牙后自动核对 AT+MCUCAP? (bt_mcu_ota)。复用现有签名固件 (.bin / 整机 .hex)、MCUboot ECDSA-P256 验签及冻版 BL2 试启动机制，并完整保留有线 RS232 (19200) 救援通道。");
@@ -2532,10 +2554,11 @@ export class BluetoothPageController {
 
     if (detail) {
       if (st) {
-        detail.textContent =
+        detail.textContent = t(
           `设备状态：${formatBtOtaState(st.state)} · confirmed=${st.confirmed ? "是" : "否"} · ` +
           `供电=${st.voltageOk ? "正常" : "欠压"} · 下载槽=${st.storageReady ? "就绪" : "异常"} · ` +
-          `layout=${st.layout}/abi=${st.bootAbi}/上限=${st.maxSize} B · 当前 build=${st.build || "—"} · UID=${st.uid || "—"}`;
+          `layout=${st.layout}/abi=${st.bootAbi}/上限=${st.maxSize} B · 当前 build=${st.build || "—"} · UID=${st.uid || "—"}`
+        );
       } else {
         detail.textContent = t("设备状态：—");
       }
@@ -2718,10 +2741,11 @@ export class BluetoothPageController {
         const xfer = this.ntnOtaPkg.compressed && this.ntnOtaPkg.rawLength > 0
           ? `deflate 压缩 ${this.ntnOtaPkg.image.length} B (${((this.ntnOtaPkg.image.length * 100) / this.ntnOtaPkg.rawLength).toFixed(1)}%)`
           : "原始未压缩";
-        fileSummary.textContent =
+        fileSummary.textContent = t(
           `已选组件 [${this.ntnOtaPkg.componentsLabel}]：${compNames} · ` +
           `${this.ntnOtaPkg.version ? `目标版本 ${this.ntnOtaPkg.version} · ` : ""}` +
-          `总大小 ${this.ntnOtaPkg.rawLength} B · profile=0x${this.ntnOtaPkg.profile.toString(16)} (${xfer})`;
+          `总大小 ${this.ntnOtaPkg.rawLength} B · profile=0x${this.ntnOtaPkg.profile.toString(16)} (${xfer})`
+        );
       } else {
         const picked = [
           this.ntnOtaFiles.E31 ? `E31=${this.ntnOtaFiles.E31.name}` : "",
@@ -2730,8 +2754,8 @@ export class BluetoothPageController {
           this.ntnOtaFiles.NV ? `NV=${this.ntnOtaFiles.NV.name}` : ""
         ].filter(Boolean).join(" · ");
         fileSummary.textContent = picked
-          ? `当前选择：${picked}`
-          : "尚未选择 NTN 固件文件（至少选择一项 E31 / DSP / 二级 Boot / NV，总大小不超过 3,129,344 B）。";
+          ? t(`当前选择：${picked}`)
+          : t("尚未选择 NTN 固件文件（至少选择一项 E31 / DSP / 二级 Boot / NV，总大小不超过 3,129,344 B）。");
       }
     }
 
@@ -2770,7 +2794,7 @@ export class BluetoothPageController {
 
     if (notice) {
       if (this.ntnOtaBanner?.text) {
-        notice.textContent = this.ntnOtaBanner.text;
+        notice.textContent = t(this.ntnOtaBanner.text);
         notice.className = `connection-message ${this.ntnOtaBanner.kind || "info"}`;
       } else if (!connected) {
         notice.textContent = t("连接业务蓝牙后自动核对 AT+MCUCAP? (bt_ntn_ota)。支持任意勾选 E31 / DSP / 二级 Boot / NV，默认开启 deflate 压缩 + 2 帧窗口加速，升级前需处于模式 0（AT 透传模式）。");
@@ -2786,9 +2810,10 @@ export class BluetoothPageController {
 
     if (detail) {
       if (st) {
-        detail.textContent =
+        detail.textContent = t(
           `模组缓存与安装状态：${formatNupgState(st.state)} · 阶段=${formatNupgPhase(st.phase)} · ` +
-          `后台忙=${st.busy ? "是" : "否"} · 进度=${st.done}/${st.total} B · 错误=${st.error === 0 ? "无" : formatNupgError(st.error)}`;
+          `后台忙=${st.busy ? "是" : "否"} · 进度=${st.done}/${st.total} B · 错误=${st.error === 0 ? "无" : formatNupgError(st.error)}`
+        );
       } else {
         detail.textContent = t("模组缓存与安装状态：—");
       }
@@ -4426,7 +4451,7 @@ export class BluetoothPageController {
     this.guardNoWiredConflict("蓝牙芯片连接");
     const statusEl = this.byId("btBleStatus");
     if (statusEl) {
-      statusEl.textContent = "正在自动识别并连接目标蓝牙芯片 (BLE 0xAE00)…";
+      statusEl.textContent = t("正在自动识别并连接目标蓝牙芯片 (BLE 0xAE00)…");
     }
     if (typeof this.ble?.probeHostBleBridge === "function" && !this.ble.hostBleProbed) {
       await this.ble.probeHostBleBridge();

@@ -61,6 +61,30 @@ test('language switching translates in place and preserves serial log and form v
   assert.equal(nodes[0].nodeValue,'إصدار البرنامج الثابت');
   assert.equal(nodes[3].nodeValue,'TX 原始HEX 00 FF');
 
+  // Confirm B1/B7b/B7c/B7d static and dynamic strings have zero CJK leakage in English mode
+  selector.value = 'en';
+  selector.change();
+  const dynEnSamples = [
+    '已断开蓝牙 BLE 升级通道',
+    '等待选择 BLE 蓝牙芯片或导入 .ufw 固件。',
+    '✓ RCSP 设备双向认证通过',
+    '待连接验证',
+    '待升级后核验',
+    '蓝牙芯片已认证就绪 · 当前固件版本：1.3.0.3',
+    '正常应用态 v1.3.0.3 · EDR A0:AE:AE:27:66:F0',
+    'BLE 升级已验证 (v1.3.0.3)',
+    '✓ 已回读新版本 v1.3.0.3 (A0:AE:AE:27:66:F0)',
+    '当前数传输入源：RS232 (epoch=1) · 桥同步：已同步 · 蓝牙可发：否 · 队列：上限 16 槽 · 已入队：0 · 拒绝：0 (源=0/忙=0/满=0) · 串口忽略：0 B',
+    '已选固件：app.signed.bin (签名 BIN) · 大小 302107 B · layout=1 · boot_abi=1 · build=Dec 21 2026',
+    '设备状态：IDLE · confirmed=是 · 供电=正常 · 下载槽=就绪 · layout=1/abi=1/上限=393216 B · 当前 build=Dec 21 2026 · UID=3547',
+    '已选组件 [E31+DSP+BOOT+NV]：E31=a.bin · 目标版本 CA035 · 总大小 2760724 B · profile=0x1 (deflate 压缩 1500000 B (54.3%))',
+    '模组缓存与安装状态：COMPLETE · 阶段=IDLE · 后台忙=否 · 进度=2760724/2760724 B · 错误=无'
+  ];
+  for (const sample of dynEnSamples) {
+    const out = context.t(sample);
+    assert.equal(/[\u4e00-\u9fff]/.test(out), false, `EN leak for "${sample}" -> "${out}"`);
+  }
+
   selector.value='zh';selector.change();
   assert.equal(document.documentElement.lang,'zh-CN');
   assert.equal(document.documentElement.dir,'ltr');

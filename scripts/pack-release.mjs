@@ -14,6 +14,7 @@ const ROOT_RUNTIME_FILES = [
   "start.ps1",
   "start.sh",
   "diag-unix-serial.sh",
+  "linux_bt_ble.py",
   "winrt-bt-scan.ps1"
 ];
 
@@ -28,6 +29,7 @@ const STATIC_FORBIDDEN_RUNTIME_FILES = [
   "start.ps1",
   "start.sh",
   "diag-unix-serial.sh",
+  "linux_bt_ble.py",
   "winrt-bt-scan.ps1",
   "package.json"
 ];

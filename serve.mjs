@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createServer } from "node:http";
 import { execFile, spawn } from "node:child_process";
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -49,8 +49,18 @@ const stationGate = existsSync(gatePath)
   : null;
 
 const scanScript = join(root, "winrt-bt-scan.ps1");
+const linuxBleScript = join(root, "linux_bt_ble.py");
+function hasLinuxBtAdapter() {
+  try {
+    return readdirSync("/sys/class/bluetooth").some(name => name.startsWith("hci"));
+  } catch {
+    return false;
+  }
+}
 function isHostWinRtSupported() {
-  return process.platform === "win32" && existsSync(scanScript);
+  if (process.platform === "win32") return existsSync(scanScript);
+  if (process.platform === "linux") return existsSync(linuxBleScript) && hasLinuxBtAdapter();
+  return false;
 }
 
 let inFlightBtScan = null;
@@ -62,10 +72,14 @@ function runHostBtScan(durationMs = 3000) {
       resolveScan({ supported: false, platform: process.platform, error: "host_scan_unavailable", devices: [] });
       return;
     }
+    const cmd = process.platform === "win32" ? "powershell.exe" : "python3";
+    const args = process.platform === "win32"
+      ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scanScript, "-DurationMs", String(clamped)]
+      : [linuxBleScript, "--scan-ms", String(clamped)];
     execFile(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scanScript, "-DurationMs", String(clamped)],
-      { cwd: root, timeout: 10000, windowsHide: true },
+      cmd,
+      args,
+      { cwd: root, timeout: 12000, windowsHide: true },
       (err, stdout) => {
         if (err && !stdout?.trim()) {
           resolveScan({ supported: false, platform: process.platform, error: String(err.message || err), devices: [] });
@@ -101,16 +115,20 @@ class HostBleGattBridge {
 
   ensureWorker() {
     if (!isHostWinRtSupported()) {
-      return Promise.reject(new Error("当前系统不支持本机 WinRT BLE 直连桥接"));
+      return Promise.reject(new Error("当前系统不支持本机 BLE 直连桥接"));
     }
     if (this.proc && this.readyPromise) {
       return this.readyPromise;
     }
     this.readyPromise = new Promise((resolveReady, rejectReady) => {
       let settled = false;
+      const cmd = process.platform === "win32" ? "powershell.exe" : "python3";
+      const args = process.platform === "win32"
+        ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scanScript, "-GattWorker"]
+        : ["-u", linuxBleScript, "--gatt-worker"];
       const child = spawn(
-        "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scanScript, "-GattWorker"],
+        cmd,
+        args,
         { cwd: root, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }
       );
       this.proc = child;

@@ -485,7 +485,113 @@ const zhToEn = {
   "未持久化至 Flash": "not persisted to Flash",
   "RS232 波特率": "RS232 baud rate",
   "已生效，Flash 持久化状态未知": "applied; Flash persistence status is unknown",
-  "(空响应)": "(empty reply)"
+  "(空响应)": "(empty reply)",
+  "已断开蓝牙 BLE 升级通道": "Bluetooth BLE update channel disconnected",
+  "等待选择 BLE 蓝牙芯片或导入 .ufw 固件。": "Select a BLE Bluetooth chip or import a .ufw firmware file.",
+  "✓ RCSP 设备双向认证通过": "✓ RCSP mutual authentication passed",
+  "等待点击【升级后重连核验新版本】": "Click Reconnect & Verify Version after reboot",
+  "UDP 目标服务器 (HOST & PORT)": "UDP target server (HOST & PORT)",
+  "未连接经典蓝牙 SPP。连接握手机制为只读查询 AT+MCUVER?（分阶段超时保护）。": "Classic Bluetooth SPP disconnected. Handshake performs a read-only AT+MCUVER? query with staged timeouts.",
+  "重要：浏览器无法直接搜索未配对的经典蓝牙。请先在系统蓝牙设置中完成目标终端的配对，再点击下方按钮连接。Windows 若已绑定虚拟串口且标准 SPP 无法打开，可改用【兼容模式：系统蓝牙传出 COM 口】。": "Important: Browsers cannot scan unpaired Classic Bluetooth devices. Pair the target terminal in system Bluetooth settings first, then click connect below. On Windows, use Outgoing COM compatibility mode if standard SPP cannot open a bound virtual COM port.",
+  "浏览器无法直接搜索未配对的经典蓝牙。请先在系统蓝牙设置中完成目标终端（如 NTN-Terminal-<IMEI>）的": "Browsers cannot scan unpaired Classic Bluetooth devices. First pair the target terminal (e.g. NTN-Terminal-<IMEI>) in system Bluetooth settings: ",
+  "配对": "pair",
+  "，再点击下方按钮连接。若弹窗显示“找不到任何兼容设备”，请确认已完成系统配对且浏览器拥有蓝牙权限。": ", then click connect below. If the chooser shows no compatible devices, confirm the terminal is paired and the browser has Bluetooth permission.",
+  "模式 1 蓝牙业务数传 (SPP · CTRL2 0x09/0x0A)": "Mode 1 Bluetooth Data Transfer (SPP · CTRL2 0x09/0x0A)",
+  "连接业务蓝牙后自动查询 AT+MCUCAP? 与 AT+MCUDATASRC? 能力状态。": "Automatically queries AT+MCUCAP? and AT+MCUDATASRC? after connecting business Bluetooth.",
+  "当前数传输入源：— · 桥同步：— · 蓝牙可发：— · 队列：—": "Data source: — · Bridge sync: — · BT TX ready: — · Queue: —",
+  "当前数传输入源：— · 桥同步：— · 蓝牙可发：— · 队列上限：—": "Data source: — · Bridge sync: — · BT TX ready: — · Queue limit: —",
+  "当前数传输入源：旧固件不支持": "Data source: unsupported by legacy firmware",
+  "切换至蓝牙 SPP 数传前请先停止有线 RS232 传感器发送；蓝牙断开后不会自动切回串口，重启后默认恢复 RS232。": "Stop wired RS232 sensor transmissions before switching to Bluetooth SPP. Disconnecting Bluetooth does not auto-revert to RS232; reboot restores RS232 by default.",
+  "刷新数传状态": "Refresh data source",
+  "串口 RS232 数传": "Wired RS232 source",
+  "蓝牙 SPP 数传 (RAM)": "Bluetooth SPP source (RAM)",
+  "输入格式": "Input format",
+  "文本 (UTF-8)": "Text (UTF-8)",
+  "HEX 十六进制": "HEX bytes",
+  "业务数传负载 (1–256 字节，仅当模式 1 且来源为 SPP 且就绪时可发)": "Payload (1–256 bytes, sendable only in Mode 1 when SPP source is active and ready)",
+  "输入文本或十六进制字节（如 01 02 03 04）": "Enter text or hex bytes (e.g. 01 02 03 04)",
+  "发送业务数据": "Send payload",
+  "清空下行记录": "Clear downlink",
+  "等待连接并切换至模式 1 蓝牙 SPP 数传。": "Connect and switch to Mode 1 Bluetooth SPP data source.",
+  "NTN 下行数据接收 (CTRL2 0x06 · NTN_DOWNLINK)": "NTN Downlink Receive (CTRL2 0x06 · NTN_DOWNLINK)",
+  "等待接收 NTN 下行数据…": "Waiting for NTN downlink data…",
+  "浏览器无法直接搜索未配对的经典蓝牙。请先在系统蓝牙设置中完成目标终端（如 NTN-Terminal-": "Browsers cannot scan unpaired Classic Bluetooth devices. First pair the target terminal (e.g. NTN-Terminal-",
+  "）的": ") in system Bluetooth settings: ",
+  "等待蓝牙连接…": "Waiting for Bluetooth connection…",
+  "等待蓝牙连接…\n": "Waiting for Bluetooth connection…\n",
+  "SPP 数传就绪": "SPP ready",
+  "SPP 未就绪": "SPP not ready",
+  "当前 RS232 数传": "Active: RS232",
+  "待重新确认": "Needs reconfirmation",
+  "待查询能力": "Pending capability check",
+  "已支持 (待查状态)": "Supported (status pending)",
+  "当前设备固件 AT+MCUCAP? 未声明 bt_data_src=true，已禁用模式 1 蓝牙数传入口。": "Device firmware AT+MCUCAP? does not report bt_data_src=true; Mode 1 Bluetooth data transfer is disabled.",
+  "当前数传来源尚未回读确认（发送已锁定），请点击【刷新数传状态】重新确认设备真实状态。": "Data source has not been confirmed by readback (sending locked). Click Refresh data source to recheck.",
+  "正在查询或等待查询 AT+MCUCAP? / AT+MCUDATASRC? 状态。": "Querying or waiting to query AT+MCUCAP? / AT+MCUDATASRC? status.",
+  "模式 1 蓝牙 SPP 数传已就绪，可发送 1–256 字节原始业务数据（单包在途，7 秒回执超时判定为结果未知，不自动重发）。": "Mode 1 Bluetooth SPP data transfer is ready (1–256 bytes, one frame in flight; 7 s ACK timeout is reported as unknown without auto-resend).",
+  "当前业务数传输入源为有线 RS232（开机默认）。如需通过蓝牙发数，请先停止串口仪表发送，再点击【蓝牙 SPP 数传 (RAM)】。": "Current data source is wired RS232 (boot default). Stop RS232 sensor transmissions first, then click Bluetooth SPP source (RAM).",
+  "已就绪：可输入文本或 HEX 发送 1–256 字节业务数据。": "Ready: enter text or HEX to send 1–256 bytes of payload.",
+  "仅当固件支持、处于模式 1 且有效来源为 SPP 且就绪时才允许发送。": "Sending is allowed only when supported, in Mode 1, with SPP selected and ready.",
+  "HEX 含非法字符": "Invalid HEX characters",
+  "超限": "Limit exceeded",
+  "MCU 主控固件蓝牙升级 (SPP · CTRL2 0x0B/0x0C)": "MCU Firmware Update via Bluetooth (SPP · CTRL2 0x0B/0x0C)",
+  "连接业务蓝牙后自动核对 AT+MCUCAP? (bt_mcu_ota)。复用现有签名固件 (.bin / 整机 .hex)、MCUboot ECDSA-P256 验签及冻版 BL2 试启动机制，并完整保留有线 RS232 (19200) 救援通道。": "Automatically verifies AT+MCUCAP? (bt_mcu_ota) after connecting business Bluetooth. Reuses signed images (.bin / full .hex), MCUboot ECDSA-P256 verification, frozen BL2 trial boot, and preserves wired RS232 (19200) recovery.",
+  "选择 MCU 签名固件 (.bin 或整机 .hex)": "Select signed MCU firmware (.bin or full .hex)",
+  "查询升级状态": "Query OTA status",
+  "开始蓝牙升级 MCU": "Start MCU BT update",
+  "中止 / 清理会话": "Abort / clear session",
+  "重连后核验新版本": "Verify version after reconnect",
+  "尚未选择 MCU 固件文件（支持 app.signed.bin 或整机 .hex，自动提取并校对 NTHC 描述符与 SHA-256）。": "No MCU firmware selected (supports app.signed.bin or full .hex; extracts and verifies NTHC descriptor and SHA-256).",
+  "设备状态：—": "Device status: —",
+  "等待重连核验": "Pending reconnect verify",
+  "升级进行中": "Update in progress",
+  "待核验新版本": "Pending version check",
+  "可发起升级": "Ready to update",
+  "前置条件未就绪": "Prerequisites not ready",
+  "当前设备固件 AT+MCUCAP? 未声明 bt_mcu_ota=true，已禁用蓝牙 MCU 升级入口（可继续使用有线 RS232 升级）。": "Device firmware AT+MCUCAP? does not report bt_mcu_ota=true; Bluetooth MCU update is disabled (wired RS232 update remains available).",
+  "当前设备支持经典蓝牙 SPP 升级 MCU 固件（CTRL2 0x0B/0x0C，512 B/帧）。请选择签名固件包后点击【开始蓝牙升级 MCU】。": "Device supports Classic Bluetooth SPP MCU updates (CTRL2 0x0B/0x0C, 512 B/frame). Select a signed image and click Start MCU BT update.",
+  "NTN 模组固件蓝牙升级 (SPP · CTRL2 0x0D/0x0E · NUPG v1)": "NTN Module Firmware Update via Bluetooth (SPP · CTRL2 0x0D/0x0E · NUPG v1)",
+  "连接业务蓝牙后自动核对 AT+MCUCAP? (bt_ntn_ota)。复用现有 NOR 缓存、SHA-256 读回校验、BootROM 安装器与 AT+CGMR 判版；支持任意勾选 E31 / DSP / 二级 Boot / NV，并默认开启 deflate 压缩 + 2 帧窗口加速（零额外 MCU RAM/Flash），升级前需处于模式 0（AT 透传模式）。": "Automatically verifies AT+MCUCAP? (bt_ntn_ota) after connecting business Bluetooth. Reuses NOR staging, SHA-256 readback check, BootROM installer, and AT+CGMR version check. Supports any subset of E31 / DSP / Secondary Boot / NV with deflate compression and 2-frame windowing (zero extra MCU RAM/Flash); requires Mode 0 (AT transparent).",
+  "连接业务蓝牙后自动核对 AT+MCUCAP? (bt_ntn_ota)。支持任意勾选 E31 / DSP / 二级 Boot / NV，默认开启 deflate 压缩 + 2 帧窗口加速，升级前需处于模式 0（AT 透传模式）。": "Automatically verifies AT+MCUCAP? (bt_ntn_ota) after connecting business Bluetooth. Supports any subset of E31 / DSP / Secondary Boot / NV with deflate compression and 2-frame windowing; requires Mode 0 (AT transparent).",
+  "E31 主固件 (.bin，可选)": "E31 main firmware (.bin, optional)",
+  "DSP 固件 (.bin，可选)": "DSP firmware (.bin, optional)",
+  "二级 Boot (.bin，可选)": "Secondary Boot (.bin, optional)",
+  "NV 参数 (.xml / .bin，可选)": "NV config (.xml / .bin, optional)",
+  "查询 NTN 升级状态": "Query NTN OTA status",
+  "1. 上传并校验缓存": "1. Upload & verify cache",
+  "2. 确认安装到模组": "2. Confirm & install",
+  "中止上传": "Abort upload",
+  "核验模组版本 (AT+CGMR)": "Verify module version (AT+CGMR)",
+  "尚未选择 NTN 固件文件（至少选择一项 E31 / DSP / 二级 Boot / NV，总大小不超过 3,129,344 B）。": "No NTN firmware selected (pick at least one of E31 / DSP / Secondary Boot / NV, max 3,129,344 B total).",
+  "模组缓存与安装状态：—": "Module cache & install status: —",
+  "模组烧录中": "Flashing module",
+  "缓存/校验中": "Uploading / verifying",
+  "缓存就绪可安装": "Cache ready to install",
+  "安装已完成": "Install complete",
+  "存在待恢复安装": "Pending recovery install",
+  "支持蓝牙 NTN 升级": "BT NTN update supported",
+  "当前设备固件 AT+MCUCAP? 未声明 bt_ntn_ota=true，已禁用蓝牙 NTN 升级入口（可继续使用有线 RS232 升级）。": "Device firmware AT+MCUCAP? does not report bt_ntn_ota=true; Bluetooth NTN update is disabled (wired RS232 update remains available).",
+  "当前设备支持经典蓝牙 SPP 升级 NTN 模组（CTRL2 0x0D/0x0E · NUPG v1）。请确认处于模式 0 后选择 E31 / DSP / 二级 Boot / NV 固件。": "Device supports Classic Bluetooth SPP NTN module updates (CTRL2 0x0D/0x0E · NUPG v1). Ensure Mode 0 and select E31 / DSP / Secondary Boot / NV files.",
+  "蓝牙已断开": "Bluetooth disconnected",
+  "蓝牙未连接，尚未读取终端设置。": "Bluetooth disconnected; terminal settings not yet read.",
+  "已连接有线串口，点击【读取当前串口设备蓝牙名】或直接扫描附近 NTN 蓝牙。": "Wired serial connected. Click Identify Wired Serial Bluetooth Name or scan nearby NTN devices.",
+  "回读核验未通过": "Readback verification failed",
+  "正在自动识别并连接目标蓝牙芯片 (BLE 0xAE00)…": "Auto-detecting and connecting target BLE chip (0xAE00)…",
+  "正在扫描附近 NTN 蓝牙设备并与当前串口核对…": "Scanning nearby NTN BLE devices and matching against wired serial…",
+  "待手动确认的 NTN 蓝牙": "NTN Bluetooth (confirm manually)",
+  "其他Ntn蓝牙": "Other NTN Bluetooth",
+  "未连接有线串口，无法自动寻找对应的蓝牙，请点击手动选择或确保目标终端已上电广播。": "Wired serial disconnected; cannot auto-match. Select manually or confirm the terminal is advertising.",
+  "名称来自串口回读": "Name from wired serial",
+  "名称来自 Windows 蓝牙": "Name from system Bluetooth",
+  "名称来自 BLE 广播": "Name from BLE advertisement",
+  "名称来自已认证的浏览器设备": "Name from authenticated browser device",
+  "MAC: 浏览器未暴露": "MAC: hidden by browser",
+  "本次收到 BLE 广播": "BLE advertisement received",
+  "本次未收到 BLE 广播": "No BLE advertisement received",
+  "当前已认证连接": "Authenticated connection",
+  "本机 BLE 自动直连（免弹窗）": "Host BLE direct (no popup)",
+  "浏览器已有授权": "Already authorized by browser",
+  "需要浏览器确认": "Requires browser confirmation"
 };
 
 const zhToFr = {
@@ -1792,7 +1898,8 @@ function applyLanguage() {
     const zh = toChinese(element.placeholder);
     element.placeholder = language === "zh" ? zh : t(zh);
   });
-  for (const logId of ["serialLog", "btCtrl2Log", "btLocalReplyBox", "btNtnReplyBox", "btSelfTestResult"]) {
+  const logPlaceholderIds = ["serialLog", "btCtrl2Log", "btLocalReplyBox", "btNtnReplyBox", "btSelfTestResult", "btRawDownlinkBox"];
+  for (const logId of logPlaceholderIds) {
     const el = document.getElementById?.(logId);
     if (!el || typeof el.textContent !== "string") continue;
     const trimmed = el.textContent.trim();
@@ -1802,7 +1909,8 @@ function applyLanguage() {
       zh === "等待蓝牙连接…" ||
       zh === "等待发送 MCU 本地指令…" ||
       zh === "等待发送 NTN 模组指令…" ||
-      zh === "尚未执行终端自检"
+      zh === "尚未执行终端自检" ||
+      zh === "等待接收 NTN 下行数据…"
     ) {
       el.textContent = language === "zh" ? zh : t(zh);
     }
@@ -1957,6 +2065,133 @@ export function t(zh) {
       ar: `تمت مصادقة BLE (${ver})`
     };
     return tpl[language] || tpl.en;
+  }
+  const bleReadyMatch = zh.match(/^蓝牙芯片已认证就绪 · 当前固件版本：(.+)$/);
+  if (bleReadyMatch) {
+    return `Bluetooth chip authenticated · Current firmware: ${bleReadyMatch[1]}`;
+  }
+  const bleAuthingMatch = zh.match(/^正在对 (.+) 执行 RCSP 设备双向认证…$/);
+  if (bleAuthingMatch) {
+    return `Running RCSP mutual authentication with ${bleAuthingMatch[1]}…`;
+  }
+  const bleConnDevMatch = zh.match(/^正在连接 BLE 设备 (.+)…$/);
+  if (bleConnDevMatch) {
+    return `Connecting to BLE device ${bleConnDevMatch[1]}…`;
+  }
+  const bleSigMatch = zh.match(/^信号: (-?\d+) dBm$/);
+  if (bleSigMatch) {
+    return `RSSI: ${bleSigMatch[1]} dBm`;
+  }
+  const bleScanFoundNoWired = zh.match(/^未连接有线串口，无法自动寻找对应的蓝牙；已发现 (\d+) 台 NTN 蓝牙，请人工确认选择目标。$/);
+  if (bleScanFoundNoWired) {
+    return `Wired serial disconnected; cannot auto-match. Found ${bleScanFoundNoWired[1]} NTN Bluetooth device(s); confirm target manually.`;
+  }
+  const bleMatchedWired = zh.match(/^已按地址匹配当前串口设备蓝牙【(.+)】，请确认连接后读取版本。$/);
+  if (bleMatchedWired) {
+    return `Matched wired serial Bluetooth [${bleMatchedWired[1]}] by address. Confirm connection to read version.`;
+  }
+  const bleRoleWired = zh.match(/^★ 电脑连接设备的蓝牙（(.+)）$/);
+  if (bleRoleWired) {
+    return `★ PC-connected device Bluetooth (${bleRoleWired[1]})`;
+  }
+  const singleBandOpt = zh.match(/^(\d+) bps \(单档\)$/);
+  if (singleBandOpt) {
+    return `${singleBandOpt[1]} bps (single)`;
+  }
+  const bleLoaderConnMatch = zh.match(/^已连接单备份恢复引导器 \((.+)\)，选择配套 \.ufw 后执行目标核验恢复升级$/);
+  if (bleLoaderConnMatch) {
+    return `Connected to recovery loader (${bleLoaderConnMatch[1]}). Select the matching .ufw package to recover.`;
+  }
+  const bleNormalModeMatch = zh.match(/^正常应用态 (.*)$/);
+  if (bleNormalModeMatch) {
+    return `Normal app mode ${bleNormalModeMatch[1].replace("未知版本", "unknown version")}`;
+  }
+  const bleLoaderModeMatch = zh.match(/^单备份恢复引导器 \(Mandatory Loader\)(.*)$/);
+  if (bleLoaderModeMatch) {
+    return `Single-bank Recovery Loader (Mandatory Loader)${bleLoaderModeMatch[1]}`;
+  }
+  const bleVerBadgeMatch = zh.match(/^BLE 升级已验证 \(v(.*)\)$/);
+  if (bleVerBadgeMatch) return `BLE update verified (v${bleVerBadgeMatch[1]})`;
+  const bleUnappBadgeMatch = zh.match(/^版本吻合·发布来源待确认 \(v(.*)\)$/);
+  if (bleUnappBadgeMatch) return `Version matches · unapproved source (v${bleUnappBadgeMatch[1]})`;
+  const bleSameBadgeMatch = zh.match(/^同版本重刷已回读 \(v(.*)\)$/);
+  if (bleSameBadgeMatch) return `Same-version reflash read back (v${bleSameBadgeMatch[1]})`;
+  const bleVerReadbackMatch = zh.match(/^✓ 已回读新版本 v(\S+) \((.+)\)$/);
+  if (bleVerReadbackMatch) return `✓ Verified new version v${bleVerReadbackMatch[1]} (${bleVerReadbackMatch[2]})`;
+  const bleVerUnappMatch = zh.match(/^⚠ 身份与声明版本 v(\S+) 已核验 \((.+)\)，发布来源待确认（实验记录）$/);
+  if (bleVerUnappMatch) return `⚠ Identity & declared version v${bleVerUnappMatch[1]} verified (${bleVerUnappMatch[2]}), source unapproved (lab record)`;
+  const bleVerSameMatch = zh.match(/^⚠ 同版本重刷 v(\S+) \((.+)\)$/);
+  if (bleVerSameMatch) return `⚠ Same-version reflash v${bleVerSameMatch[1]} (${bleVerSameMatch[2]})`;
+  const bleVerManualMatch = zh.match(/^⚠ 版本 v(\S+) 符合预期 \((.+)\)，无同板地址证明，待人工核验$/);
+  if (bleVerManualMatch) return `⚠ Version v${bleVerManualMatch[1]} matches (${bleVerManualMatch[2]}), no same-board MAC proof; verify manually`;
+  const sppNotReadyMatch = zh.match(/^当前来源为 SPP，但设备报告 bt_tx_ready=false（bridge_sync=(.+)，请确认工作模式为模式 1 且桥接已同步）。$/);
+  if (sppNotReadyMatch) {
+    return `Source is SPP, but device reports bt_tx_ready=false (bridge_sync=${sppNotReadyMatch[1]}; ensure Mode 1 and bridge sync).`;
+  }
+  if (zh.startsWith("当前数传输入源：")) {
+    return zh
+      .replace("· 蓝牙可发：是", "· BT TX ready: Yes")
+      .replace("· 蓝牙可发：否", "· BT TX ready: No")
+      .replace("当前数传输入源：", "Data source: ")
+      .replace("待重新确认（上次读值：", "needs reconfirmation (last reading: ")
+      .replace("· 桥同步：", "· Bridge sync: ")
+      .replace("已同步", "synced")
+      .replace("未同步", "unsynced")
+      .replace("· 队列上限：", "· Queue limit: ")
+      .replace("· 队列：", "· Queue: ")
+      .replace("队列上限 ", "Queue limit ")
+      .replace("上限 ", "limit ")
+      .replace(" 槽", " slots")
+      .replace("· 已入队：", "· Enqueued: ")
+      .replace("· 已入队 ", "· Enqueued ")
+      .replace("· 拒绝：", "· Rejected: ")
+      .replace("· 拒绝 ", "· Rejected ")
+      .replace("(源=", "(src=")
+      .replace("/忙=", "/busy=")
+      .replace("/满=", "/full=")
+      .replace("· 串口忽略：", "· RS232 ignored: ")
+      .replace("）", ")");
+  }
+  if (zh.startsWith("已选固件：")) {
+    return zh
+      .replace("已选固件：", "Selected firmware: ")
+      .replace("未命名", "unnamed")
+      .replace("整机 HEX 提取", "extracted from full HEX")
+      .replace("签名 BIN", "signed BIN")
+      .replace("· 大小 ", "· Size ");
+  }
+  if (zh.startsWith("设备状态：")) {
+    return zh
+      .replace("设备状态：", "Device status: ")
+      .replace("=是", "=yes")
+      .replace("=否", "=no")
+      .replace("供电=正常", "power=OK")
+      .replace("供电=欠压", "power=low")
+      .replace("下载槽=就绪", "slot=ready")
+      .replace("下载槽=异常", "slot=error")
+      .replace("/上限=", "/max=")
+      .replace("· 当前 build=", "· Current build=");
+  }
+  if (zh.startsWith("已选组件 [")) {
+    return zh
+      .replace("已选组件 [", "Selected components [")
+      .replace("目标版本 ", "Target version ")
+      .replace("总大小 ", "Total size ")
+      .replace("deflate 压缩 ", "deflate compressed ")
+      .replace("原始未压缩", "uncompressed");
+  }
+  if (zh.startsWith("当前选择：")) {
+    return zh.replace("当前选择：", "Selected: ");
+  }
+  if (zh.startsWith("模组缓存与安装状态：")) {
+    return zh
+      .replace("模组缓存与安装状态：", "Module cache & install status: ")
+      .replace("· 阶段=", "· Phase=")
+      .replace("· 后台忙=是", "· Busy=yes")
+      .replace("· 后台忙=否", "· Busy=no")
+      .replace("· 进度=", "· Progress=")
+      .replace("· 错误=无", "· Error=none")
+      .replace("· 错误=", "· Error=");
   }
   const kvZhMatch = zh.match(/^(外置 NOR|离线存储|配置|GNSS|NTN 入网|NTN 最近错误码): (.+)$/);
   if (kvZhMatch) {
