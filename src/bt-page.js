@@ -2116,13 +2116,13 @@ export class BluetoothPageController {
       if (errorTargetId) {
         const el = this.byId(errorTargetId);
         if (el) {
-          el.textContent = msg;
+          el.textContent = t(msg);
           if (el.classList?.contains("connection-message")) {
             el.className = "connection-message error";
           }
         }
       } else {
-        this.alertDialog?.(msg);
+        this.alertDialog?.(t(msg));
       }
     } finally {
       this.syncControls();
@@ -2593,11 +2593,13 @@ export class BluetoothPageController {
     if (this.mcuOtaBusy) throw new Error("MCU 蓝牙升级正在进行中");
 
     const ok = await this.confirmDialog?.(
-      `确认通过经典蓝牙 SPP 升级 MCU 主控固件？\n` +
-      `文件：${this.mcuOtaPkg.fileName}\n` +
-      `大小：${this.mcuOtaPkg.size} B\n` +
-      `目标构建：${this.mcuOtaPkg.build}\n` +
-      `升级过程将校验 SHA-256 与 ECDSA-P256 签名，并以试启动模式重启切换；若新版本未确认，冻版 BL2 将自动回退。`
+      t(
+        `确认通过经典蓝牙 SPP 升级 MCU 主控固件？\n` +
+        `文件：${this.mcuOtaPkg.fileName}\n` +
+        `大小：${this.mcuOtaPkg.size} B\n` +
+        `目标构建：${this.mcuOtaPkg.build}\n` +
+        `升级过程将校验 SHA-256 与 ECDSA-P256 签名，并以试启动模式重启切换；若新版本未确认，冻版 BL2 将自动回退。`
+      )
     );
     if (!ok) return null;
 
@@ -2986,9 +2988,11 @@ export class BluetoothPageController {
     }
 
     const ok = await this.confirmDialog?.(
-      `确认向 ST1000 NTN 模组烧录已校验缓存？\n` +
-      `目标版本：${this.ntnOtaPkg?.version || this.pendingNtnOtaVerify?.expectedVersion || "恢复安装"}\n` +
-      `烧录期间请保持终端供电稳定；一旦开始安装，蓝牙断连不会中止设备端烧录。`
+      t(
+        `确认向 ST1000 NTN 模组烧录已校验缓存？\n` +
+        `目标版本：${this.ntnOtaPkg?.version || this.pendingNtnOtaVerify?.expectedVersion || "恢复安装"}\n` +
+        `烧录期间请保持终端供电稳定；一旦开始安装，蓝牙断连不会中止设备端烧录。`
+      )
     );
     if (!ok) return null;
 

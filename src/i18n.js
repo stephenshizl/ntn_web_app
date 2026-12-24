@@ -591,7 +591,47 @@ const zhToEn = {
   "当前已认证连接": "Authenticated connection",
   "本机 BLE 自动直连（免弹窗）": "Host BLE direct (no popup)",
   "浏览器已有授权": "Already authorized by browser",
-  "需要浏览器确认": "Requires browser confirmation"
+  "需要浏览器确认": "Requires browser confirmation",
+  "正在查询设备升级状态与安全前置条件…": "Querying device update status and safety preconditions…",
+  "正在擦除外部 Flash 下载分区并建立升级会话…": "Erasing external Flash download slot and starting update session…",
+  "传输完成，设备正在执行全包 SHA-256、MCUboot ECDSA-P256 验签与试启动提交…": "Transfer complete. Verifying SHA-256, MCUboot ECDSA-P256 signature, and staging trial boot…",
+  "MCUboot 验签与试启动提交通过，正在通知设备重启进入 BL2 换槽…": "MCUboot verification passed. Triggering reboot for BL2 slot swap…",
+  "正在核对设备 UID 与 AT+MCUOTASTAT?（等待新固件自动确认）…": "Checking device UID and AT+MCUOTASTAT? (waiting for auto-confirm)…",
+  "已请求中止当前分片传输，等待当前帧返回后发送 ABORT…": "Abort requested; waiting for current chunk reply before sending ABORT…",
+  "已向设备发送 ABORT 并清理蓝牙升级会话。": "Sent ABORT and cleared the Bluetooth update session.",
+  "已按用户请求中止 MCU 蓝牙升级": "MCU Bluetooth update aborted by user.",
+  "蓝牙 SPP 尚未连接": "Bluetooth SPP is not connected.",
+  "蓝牙 SPP 尚未建立有效连接": "Bluetooth SPP has not established an active connection.",
+  "请先选择有效的 MCU 签名固件文件 (.bin 或 .hex)": "Select a valid signed MCU firmware file (.bin or .hex) first.",
+  "当前已有升级任务进行中": "Another update task is already in progress.",
+  "MCU 蓝牙升级正在进行中": "MCU Bluetooth update is already in progress.",
+  "请先重新连接重启完成后的蓝牙终端": "Reconnect the terminal over Bluetooth after reboot first.",
+  "请至少选择一项 NTN 固件文件（E31 / DSP / 二级 Boot / NV）。": "Select at least one NTN firmware file (E31 / DSP / Secondary Boot / NV).",
+  "请先至少选择一项 NTN 固件文件（E31 / DSP / 二级 Boot / NV）": "Select at least one NTN firmware file (E31 / DSP / Secondary Boot / NV) first.",
+  "设备 NOR 存在已校验缓存 (READY)。为保证本次会话安全，请点击【1. 上传并校验缓存】执行同清单复检后再确认安装。": "Verified cache (READY) found in NOR Flash. Click 1. Upload & verify cache to re-check before installing.",
+  "正在建立 NTN 蓝牙升级会话并查询缓存状态…": "Opening NTN Bluetooth update session and querying cache status…",
+  "正在建立 NTN 蓝牙升级会话 (HELLO seq=1)…": "Opening NTN Bluetooth update session (HELLO seq=1)…",
+  "正在核对设备 NOR 已有缓存是否与当前清单匹配…": "Checking whether existing NOR cache matches the selected package…",
+  "命中同清单缓存，设备正在执行全量 SHA-256 读回校验…": "Cache manifest matched; running full SHA-256 readback verification…",
+  "正在写入清单并准备 NOR 缓存区…": "Writing manifest and preparing NOR cache area…",
+  "上传完成，设备正在执行后台全量 SHA-256 读回校验…": "Upload complete; running full SHA-256 readback verification in background…",
+  "正在通知 MCU 启动 ST1000 BootROM 烧录安装（安装启动后请勿断电）…": "Starting ST1000 BootROM flash install (do not power off)…",
+  "NTN 模组烧录返回 COMPLETE，正在核验同板 UID、AT+CGMR 与 MCU 本地通信…": "NTN flash returned COMPLETE; verifying board UID, AT+CGMR, and MCU local AT…",
+  "已请求中止 NTN 固件上传，等待当前块应答后发送 ABORT…": "Abort requested; waiting for current chunk reply before sending ABORT…",
+  "已按用户请求中止 NTN 固件上传": "NTN firmware upload aborted by user.",
+  "已向设备发送 NUPG ABORT 并关闭上传会话。": "Sent NUPG ABORT and closed the upload session.",
+  "READY 会话已接近或超过 60 秒空闲上限，请重新点击【1. 上传并校验缓存】复检缓存后再确认安装。": "READY session is near or past the 60 s idle limit. Click 1. Upload & verify cache to re-check before installing.",
+  "请先完成【1. 上传并校验缓存】直至设备进入 READY 状态后再启动安装": "Complete step 1 (Upload & verify cache) until READY before starting install.",
+  "设备当前处于后台校验/烧录阶段，禁止中途取消安装": "Background verification/flashing is active; cancelling install is blocked.",
+  "设备后台任务运行中，禁止重复发起安装": "Background task is already running; duplicate install is blocked.",
+  "当前设备固件未声明支持蓝牙 MCU 升级 (bt_mcu_ota=false)": "Device firmware does not advertise Bluetooth MCU update support (bt_mcu_ota=false).",
+  "当前设备固件未声明支持蓝牙 NTN 升级 (bt_ntn_ota=false)": "Device firmware does not advertise Bluetooth NTN update support (bt_ntn_ota=false).",
+  "未能读取到设备合法 24 位非零 UID，无法绑定目标板身份，已阻止 NTN 蓝牙升级": "Failed to read a valid 24-hex non-zero device UID; NTN Bluetooth update blocked.",
+  "未能读取到设备合法 24 位非零 UID，已阻止发起 NTN 安装": "Failed to read a valid 24-hex non-zero device UID; NTN install blocked.",
+  "未能读取到合法的 24 位十六进制设备 UID，已阻止发起升级以防重启后无法防串板核验": "Failed to read a valid 24-hex device UID; update blocked to protect post-reboot verification.",
+  "新固件运行且已自动确认 (confirmed=true)": "New firmware is running and auto-confirmed (confirmed=true).",
+  "MCU 本地 AT 通信复核未返回 OK": "MCU local AT check did not return OK.",
+  "NTN 模组 AT+CGMR 未返回有效版本字符串，无法判定核验通过": "AT+CGMR did not return a valid version string."
 };
 
 const zhToFr = {
@@ -2023,6 +2063,52 @@ export function initI18n() {
   return language;
 }
 
+function translateOtaEnums(text) {
+  return String(text ?? "")
+    .replaceAll("空闲 (IDLE)", "Idle (IDLE)")
+    .replaceAll("接收写入中 (RECEIVING)", "Receiving (RECEIVING)")
+    .replaceAll("验签与提交中 (VERIFYING)", "Verifying & committing (VERIFYING)")
+    .replaceAll("已验签待重启 (READY_TO_REBOOT)", "Verified, ready to reboot (READY_TO_REBOOT)")
+    .replaceAll("即将重启切换 (REBOOTING)", "Rebooting to swap (REBOOTING)")
+    .replaceAll("上次失败 (FAILED)", "Last attempt failed (FAILED)")
+    .replaceAll("接收缓存中 (RECEIVING)", "Staging cache (RECEIVING)")
+    .replaceAll("缓存校验就绪 (READY)", "Cache ready (READY)")
+    .replaceAll("模组烧录中 (INSTALLING)", "Installing module (INSTALLING)")
+    .replaceAll("写入分区表 (TABLE)", "Writing partition table (TABLE)")
+    .replaceAll("重启核验版本中 (VERIFYING)", "Rebooting & verifying (VERIFYING)")
+    .replaceAll("安装完成 (COMPLETE)", "Install complete (COMPLETE)")
+    .replaceAll("缓存失效 (INVALID)", "Cache invalid (INVALID)")
+    .replaceAll("BootROM 探测", "BootROM probe")
+    .replaceAll("NOR 缓存/SHA-256 校验", "NOR cache / SHA-256 verify")
+    .replaceAll("写入 E31", "Write E31")
+    .replaceAll("写入 DSP", "Write DSP")
+    .replaceAll("写入二级 Boot", "Write secondary Boot")
+    .replaceAll("写入 NV", "Write NV")
+    .replaceAll("更新分区表", "Update partition table")
+    .replaceAll("重启核验 AT+CGMR", "Reboot & verify AT+CGMR")
+    .replaceAll("阶段=空闲", "Phase=Idle")
+    .replaceAll("Phase=空闲", "Phase=Idle")
+    .replaceAll("请求或缓存状态不匹配", "Request or cache state mismatch")
+    .replaceAll("设备忙、非模式 0 或存在冲突升级/恢复任务", "Device busy, not in Mode 0, or conflicting OTA task")
+    .replaceAll("外部 NOR 或供电状态/主槽确认不允许写入", "External NOR, power, or slot state disallows write")
+    .replaceAll("缓存 SHA-256 或清单不匹配", "Cache SHA-256 or manifest mismatch")
+    .replaceAll("USART3 正被占用", "USART3 is busy")
+    .replaceAll("ST1000 BootROM 握手失败", "ST1000 BootROM handshake failed")
+    .replaceAll("ST1000 分区表不匹配", "ST1000 partition table mismatch")
+    .replaceAll("Flash 页读回超时", "Flash page readback timed out")
+    .replaceAll("Flash 擦除失败", "Flash erase failed")
+    .replaceAll("Flash 写入失败", "Flash write failed")
+    .replaceAll("Flash 读回内容不匹配", "Flash readback mismatch")
+    .replaceAll("AT+CGMR 未确认预期 NTN 版本", "AT+CGMR did not confirm expected NTN version")
+    .replaceAll("分区表或 NV 备份校验失败", "Partition table or NV backup verify failed")
+    .replaceAll("固件版本与模组要求不匹配", "Firmware version mismatch")
+    .replaceAll("MCU 内存不足", "Insufficient MCU memory")
+    .replaceAll("未知状态", "Unknown state")
+    .replaceAll("状态 ", "State ")
+    .replaceAll("阶段 ", "Phase ")
+    .replaceAll("空闲", "Idle");
+}
+
 export function t(zh) {
   if (language === "zh") return zh;
   const dict = DICTS[language];
@@ -2161,7 +2247,7 @@ export function t(zh) {
       .replace("· 大小 ", "· Size ");
   }
   if (zh.startsWith("设备状态：")) {
-    return zh
+    return translateOtaEnums(zh
       .replace("设备状态：", "Device status: ")
       .replace("=是", "=yes")
       .replace("=否", "=no")
@@ -2170,7 +2256,7 @@ export function t(zh) {
       .replace("下载槽=就绪", "slot=ready")
       .replace("下载槽=异常", "slot=error")
       .replace("/上限=", "/max=")
-      .replace("· 当前 build=", "· Current build=");
+      .replace("· 当前 build=", "· Current build="));
   }
   if (zh.startsWith("已选组件 [")) {
     return zh
@@ -2184,14 +2270,137 @@ export function t(zh) {
     return zh.replace("当前选择：", "Selected: ");
   }
   if (zh.startsWith("模组缓存与安装状态：")) {
-    return zh
+    return translateOtaEnums(zh
       .replace("模组缓存与安装状态：", "Module cache & install status: ")
       .replace("· 阶段=", "· Phase=")
       .replace("· 后台忙=是", "· Busy=yes")
       .replace("· 后台忙=否", "· Busy=no")
       .replace("· 进度=", "· Progress=")
       .replace("· 错误=无", "· Error=none")
-      .replace("· 错误=", "· Error=");
+      .replace("· 错误=", "· Error="));
+  }
+  const mcuLoadedMatch = zh.match(/^已加载 MCU 固件包 (.+?)（(.+?)）$/);
+  if (mcuLoadedMatch) {
+    return `Loaded MCU firmware package ${mcuLoadedMatch[1]} (${mcuLoadedMatch[2]})`;
+  }
+  const mcuStatMatch = zh.match(/^已获取 MCU 蓝牙升级状态：(.+?)（当前 build=(.+?)）$/);
+  if (mcuStatMatch) {
+    return `Fetched MCU Bluetooth OTA status: ${translateOtaEnums(mcuStatMatch[1])} (current build=${mcuStatMatch[2]})`;
+  }
+  const mcuSessStartMatch = zh.match(/^会话 #(\d+) 已建立，开始分片写入 \((\d+) B\/帧\)…$/);
+  if (mcuSessStartMatch) {
+    return `Session #${mcuSessStartMatch[1]} opened; transferring chunks (${mcuSessStartMatch[2]} B/frame)…`;
+  }
+  const mcuRetryMatch = zh.match(/^偏移 (\d+) B 响应超时，正在执行第 (\d+\/\d+) 次幂等重传…$/);
+  if (mcuRetryMatch) {
+    return `Chunk offset ${mcuRetryMatch[1]} B timed out; retrying (${mcuRetryMatch[2]})…`;
+  }
+  const mcuRebootPendingMatch = zh.match(/^MCU 固件已验签并提交试启动重启（目标 build=(.+?)）。请等待设备完成 BL2 换槽并重启，然后重新连接蓝牙并点击【重连后核验新版本】。$/);
+  if (mcuRebootPendingMatch) {
+    return `MCU image verified and submitted for trial boot (target build=${mcuRebootPendingMatch[1]}). Wait for BL2 swap & reboot, reconnect Bluetooth, then click Verify version after reconnect.`;
+  }
+  const mcuRebootWaitMatch = zh.match(/^设备正在重启切换新固件（期望 build=(.+?)）。等待重启完成后请重新连接蓝牙 SPP，再点击【重连后核验新版本】。$/);
+  if (mcuRebootWaitMatch) {
+    return `Device is rebooting to switch firmware (expected build=${mcuRebootWaitMatch[1]}). Wait for boot, reconnect Bluetooth SPP, then click Verify version after reconnect.`;
+  }
+  const mcuVerifyPollMatch = zh.match(/^正在核验 \((\d+\/\d+)\)：build=(.+?)，confirmed=(.+?)…$/);
+  if (mcuVerifyPollMatch) {
+    return `Verifying (${mcuVerifyPollMatch[1]}): build=${mcuVerifyPollMatch[2]}, confirmed=${mcuVerifyPollMatch[3]}…`;
+  }
+  const mcuVerifyOkMatch = zh.match(/^MCU 蓝牙升级核验通过！UID=(.+?)，新固件 build=(.+?) 已运行并确认 \(confirmed=true\)。$/);
+  if (mcuVerifyOkMatch) {
+    return `MCU Bluetooth update verified! UID=${mcuVerifyOkMatch[1]}, build=${mcuVerifyOkMatch[2]} is running and confirmed (confirmed=true).`;
+  }
+  if (zh.startsWith("确认通过经典蓝牙 SPP 升级 MCU 主控固件？")) {
+    return zh
+      .replace("确认通过经典蓝牙 SPP 升级 MCU 主控固件？", "Start MCU firmware update over Classic Bluetooth SPP?")
+      .replace("文件：", "File: ")
+      .replace("大小：", "Size: ")
+      .replace("目标构建：", "Target build: ")
+      .replace("升级过程将校验 SHA-256 与 ECDSA-P256 签名，并以试启动模式重启切换；若新版本未确认，冻版 BL2 将自动回退。", "SHA-256 and ECDSA-P256 signatures are verified before rebooting into trial mode; unconfirmed images automatically roll back via BL2.");
+  }
+  if (zh.startsWith("已校验 ") && zh.includes(" 固件：")) {
+    return zh
+      .replace(/^已校验 /, "Validated ")
+      .replace(" 固件：", " firmware: ")
+      .replace("版本 ", "version ")
+      .replace("，原始总大小 ", ", raw size ")
+      .replace("，deflate 压缩至 ", ", deflate compressed to ")
+      .replace("，原始 ", ", raw ");
+  }
+  const ntnStatMatch = zh.match(/^已查询 NTN 升级状态：(.+)$/);
+  if (ntnStatMatch) {
+    return `Queried NTN OTA status: ${translateOtaEnums(ntnStatMatch[1]).replace("（", " (").replace("）", ")")}`;
+  }
+  const ntnResumeMatch = zh.match(/^检测到上次 NTN 安装中断（(.+?)），已建立新会话，可直接点击【2\. 确认安装到模组】继续恢复。$/);
+  if (ntnResumeMatch) {
+    return `Detected interrupted NTN install (${translateOtaEnums(ntnResumeMatch[1])}). New session ready; click 2. Confirm & install to resume.`;
+  }
+  const ntnBusyMatch = zh.match(/^设备正在执行后台任务：(.+?)（(.+?)），期间禁止中止或重复安装，请稍候再查。$/);
+  if (ntnBusyMatch) {
+    return `Background task running: ${translateOtaEnums(ntnBusyMatch[1])} (${ntnBusyMatch[2]}). Abort and duplicate install are blocked; query again shortly.`;
+  }
+  const ntnReuseOkMatch = zh.match(/^缓存复用校验通过 \(READY\)，共 (\d+) B，等待人工确认安装。$/);
+  if (ntnReuseOkMatch) {
+    return `Cache reuse check passed (READY), ${ntnReuseOkMatch[1]} B total. Waiting for manual confirmation to install.`;
+  }
+  const ntnNoCompressMatch = zh.match(/^设备暂未启用压缩接收（err=(.+?)），已自动回退为原始镜像传输…$/);
+  if (ntnNoCompressMatch) {
+    return `Compression not enabled on device (err=${ntnNoCompressMatch[1]}); falling back to uncompressed transfer…`;
+  }
+  const ntnTransferMatch = zh.match(/^开始上传 (.+?)（(.+?)）…$/);
+  if (ntnTransferMatch) {
+    const modeNote = ntnTransferMatch[2]
+      .replace("deflate压缩 ", "deflate ")
+      .replace("原始 ", "raw ")
+      .replace("B/帧", "B/frame")
+      .replace(" 帧窗口", "-frame window")
+      .replace("单在途", "single in-flight");
+    return `Uploading ${ntnTransferMatch[1]} (${modeNote})…`;
+  }
+  const ntnStageOkMatch = zh.match(/^上传并校验完成 \(READY\)，(.+?) 共 (\d+) B，请确认后点击【2\. 确认安装到模组】。$/);
+  if (ntnStageOkMatch) {
+    return `Upload & verification complete (READY): ${ntnStageOkMatch[1]}, ${ntnStageOkMatch[2]} B total. Click 2. Confirm & install.`;
+  }
+  const ntnFlashingMatch = zh.match(/^模组烧录中：(.+?)（(.+?)）…$/);
+  if (ntnFlashingMatch) {
+    return `Flashing module: ${translateOtaEnums(ntnFlashingMatch[1])} (${ntnFlashingMatch[2]})…`;
+  }
+  const ntnVerifyOkMatch = zh.match(/^NTN 模组升级核验通过！同板 UID=(.+?)，COMPLETE\(error=0\)，AT\+CGMR=(.+)$/);
+  if (ntnVerifyOkMatch) {
+    return `NTN module update verified! Board UID=${ntnVerifyOkMatch[1]}, COMPLETE(error=0), AT+CGMR=${ntnVerifyOkMatch[2]}`;
+  }
+  if (zh.startsWith("核验条件不足，不能判定本次升级成功（缺少：")) {
+    return translateOtaEnums(zh
+      .replace("核验条件不足，不能判定本次升级成功（缺少：", "Insufficient verification criteria; cannot mark this update successful (missing: ")
+      .replace("）。当前独立查询结果：", "). Live check: ")
+      .replace("本次任务尚未发起安装（或安装被取消/拒绝）", "install was not started or was cancelled/rejected")
+      .replace("升级前记录的 24 位目标板 UID", "pre-update 24-hex board UID")
+      .replace("目标 NTN 固件版本", "target NTN firmware version")
+      .replace("设备实时 COMPLETE(error=0) 安装状态", "live COMPLETE(error=0) status")
+      .replace("设备当前安装状态未达 COMPLETE(error=0)", "device status is not COMPLETE(error=0)")
+      .replace("、", ", ")
+      .replace("、", ", ")
+      .replace("、", ", ")
+      .replace("（当前 ", " (current ")
+      .replace("busy=是", "busy=yes")
+      .replace("busy=否", "busy=no")
+      .replace("缺失", "missing")
+      .replaceAll("，", ", ")
+      .replaceAll("）", ")"));
+  }
+  if (zh.startsWith("NTN 安装结束但核验未通过：")) {
+    return `NTN install finished but verification failed: ${t(zh.slice("NTN 安装结束但核验未通过：".length))}`;
+  }
+  if (zh.startsWith("中止请求被设备拒绝：")) {
+    return `Abort rejected by device: ${translateOtaEnums(zh.slice("中止请求被设备拒绝：".length))}`;
+  }
+  if (zh.startsWith("确认向 ST1000 NTN 模组烧录已校验缓存？")) {
+    return zh
+      .replace("确认向 ST1000 NTN 模组烧录已校验缓存？", "Flash the verified cache to the ST1000 NTN module?")
+      .replace("目标版本：", "Target version: ")
+      .replace("恢复安装", "recovery install")
+      .replace("烧录期间请保持终端供电稳定；一旦开始安装，蓝牙断连不会中止设备端烧录。", "Keep terminal power stable during flashing; Bluetooth disconnect will not cancel on-device flashing once started.");
   }
   const kvZhMatch = zh.match(/^(外置 NOR|离线存储|配置|GNSS|NTN 入网|NTN 最近错误码): (.+)$/);
   if (kvZhMatch) {

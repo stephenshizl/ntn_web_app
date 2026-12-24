@@ -78,7 +78,20 @@ test('language switching translates in place and preserves serial log and form v
     '已选固件：app.signed.bin (签名 BIN) · 大小 302107 B · layout=1 · boot_abi=1 · build=Dec 21 2026',
     '设备状态：IDLE · confirmed=是 · 供电=正常 · 下载槽=就绪 · layout=1/abi=1/上限=393216 B · 当前 build=Dec 21 2026 · UID=3547',
     '已选组件 [E31+DSP+BOOT+NV]：E31=a.bin · 目标版本 CA035 · 总大小 2760724 B · profile=0x1 (deflate 压缩 1500000 B (54.3%))',
-    '模组缓存与安装状态：COMPLETE · 阶段=IDLE · 后台忙=否 · 进度=2760724/2760724 B · 错误=无'
+    '模组缓存与安装状态：COMPLETE · 阶段=IDLE · 后台忙=否 · 进度=2760724/2760724 B · 错误=无',
+    '已获取 MCU 蓝牙升级状态：空闲 (IDLE)（当前 build=20261221000000022026122100000002）',
+    '已加载 MCU 固件包 app.signed.bin（302107 B，build=2026122100000002…，SHA-256=65097a45…）',
+    '会话 #1 已建立，开始分片写入 (512 B/帧)…',
+    'MCU 蓝牙升级核验通过！UID=35473931FF125045FFFF6014，新固件 build=20261221000000022026122100000002 已运行并确认 (confirmed=true)。',
+    '已校验 E31+DSP+BOOT+NV 固件：版本 V00_R005_CA034，原始总大小 2706924 B，deflate 压缩至 1566809 B (57.9%) (profile=0x6f)。',
+    '开始上传 E31+DSP+BOOT+NV（deflate压缩 1566809/2706924 B · 900 B/帧 · 2 帧窗口）…',
+    '上传并校验完成 (READY)，E31+DSP+BOOT+NV 共 2706924 B，请确认后点击【2. 确认安装到模组】。',
+    '模组烧录中：写入二级 Boot（2645230 / 2706924 B）…',
+    'NTN 模组升级核验通过！同板 UID=35473931FF125045FFFF6014，COMPLETE(error=0)，AT+CGMR=firmware:V00_R005_CA034',
+    '已查询 NTN 升级状态：安装完成 (COMPLETE)',
+    '模组缓存与安装状态：安装完成 (COMPLETE) · 阶段=重启核验 AT+CGMR · 后台忙=否 · 进度=2706924/2706924 B · 错误=无',
+    '核验条件不足，不能判定本次升级成功（缺少：本次任务尚未发起安装（或安装被取消/拒绝）、升级前记录的 24 位目标板 UID）。当前独立查询结果：MCU AT=OK，UID=35473931FF125045FFFF6014，AT+CGMR=firmware:V00_R005_CA034',
+    '确认向 ST1000 NTN 模组烧录已校验缓存？\n目标版本：V00_R005_CA034\n烧录期间请保持终端供电稳定；一旦开始安装，蓝牙断连不会中止设备端烧录。'
   ];
   for (const sample of dynEnSamples) {
     const out = context.t(sample);
