@@ -2023,6 +2023,103 @@ export function getUiLanguage() {
   return language;
 }
 
+const LANG_PICKER_OPTIONS = [
+  { code: "zh", label: "中文" },
+  { code: "en", label: "English" },
+  { code: "fr", label: "Français" },
+  { code: "ru", label: "Русский" },
+  { code: "es", label: "Español" },
+  { code: "ar", label: "العربية" }
+];
+
+const pickerSyncCallbacks = new Set();
+
+function enhanceSelectWithInPageMenu(selectEl, idPrefix) {
+  if (!selectEl || !selectEl.parentElement || typeof document?.createElement !== "function" || typeof document?.addEventListener !== "function") {
+    return;
+  }
+  if (selectEl.dataset?.inPageEnhanced === "1") return;
+  selectEl.dataset.inPageEnhanced = "1";
+  selectEl.classList.add("i18n-select-native");
+
+  const wrap = document.createElement("span");
+  wrap.className = "lang-picker-wrap";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = `${idPrefix}Btn`;
+  btn.className = "lang-picker-btn";
+  btn.setAttribute("aria-haspopup", "listbox");
+  btn.setAttribute("aria-expanded", "false");
+
+  const menu = document.createElement("div");
+  menu.id = `${idPrefix}Menu`;
+  menu.className = "lang-picker-menu";
+  menu.setAttribute("role", "listbox");
+  menu.hidden = true;
+
+  const sync = () => {
+    const cur = LANG_PICKER_OPTIONS.find(o => o.code === selectEl.value) ?? LANG_PICKER_OPTIONS[0];
+    btn.textContent = `${cur.label} ▾`;
+    for (const optBtn of menu.querySelectorAll("button[data-lang]")) {
+      optBtn.classList.toggle("active", optBtn.dataset.lang === cur.code);
+      optBtn.setAttribute("aria-selected", optBtn.dataset.lang === cur.code ? "true" : "false");
+    }
+  };
+
+  const closeMenu = () => {
+    menu.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+  };
+
+  for (const item of LANG_PICKER_OPTIONS) {
+    const optBtn = document.createElement("button");
+    optBtn.type = "button";
+    optBtn.className = "lang-picker-option";
+    optBtn.setAttribute("role", "option");
+    optBtn.dataset.lang = item.code;
+    optBtn.textContent = item.label;
+    optBtn.addEventListener("click", event => {
+      event.stopPropagation();
+      closeMenu();
+      if (selectEl.value !== item.code) {
+        selectEl.value = item.code;
+        if (typeof Event === "function") {
+          selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }
+      sync();
+    });
+    menu.appendChild(optBtn);
+  }
+
+  btn.addEventListener("click", event => {
+    event.stopPropagation();
+    const opening = menu.hidden;
+    for (const other of document.querySelectorAll(".lang-picker-menu")) {
+      if (other !== menu) other.hidden = true;
+    }
+    menu.hidden = !opening;
+    btn.setAttribute("aria-expanded", opening ? "true" : "false");
+  });
+
+  document.addEventListener("click", event => {
+    if (!menu.hidden && !wrap.contains(event.target)) {
+      closeMenu();
+    }
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !menu.hidden) {
+      closeMenu();
+    }
+  });
+
+  selectEl.addEventListener("change", sync);
+  wrap.append(btn, menu);
+  selectEl.insertAdjacentElement("afterend", wrap);
+  sync();
+  pickerSyncCallbacks.add(sync);
+}
+
 export function setUiLanguage(nextLang, { persist = true } = {}) {
   const normalized = normalizeUiLanguage(nextLang);
   if (!normalized) return language;
@@ -2036,6 +2133,9 @@ export function setUiLanguage(nextLang, { persist = true } = {}) {
     localStorage.setItem(storageKey, language);
   }
   applyLanguage();
+  for (const fn of pickerSyncCallbacks) {
+    try { fn(); } catch { }
+  }
   if (changed) {
     notifyLanguageChange(language);
   }
@@ -2054,10 +2154,18 @@ export function initI18n() {
       language = next;
       localStorage.setItem(storageKey, language);
       applyLanguage();
+      for (const fn of pickerSyncCallbacks) {
+        try { fn(); } catch { }
+      }
       if (changed) {
         notifyLanguageChange(language);
       }
     });
+    enhanceSelectWithInPageMenu(selector, "languagePicker");
+  }
+  const guideSelect = document.getElementById("userGuideLangSelect");
+  if (guideSelect) {
+    enhanceSelectWithInPageMenu(guideSelect, "userGuideLangPicker");
   }
   applyLanguage();
   return language;

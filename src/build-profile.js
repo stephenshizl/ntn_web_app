@@ -1,6 +1,63 @@
 // Copyright (c) 2026, youyoutech.
 // SPDX-License-Identifier: Apache-2.0
+import { registerExtraGuideSections } from "./user-guide.js";
+
 export const FACTORY_BUILD = true;
+
+const FACTORY_PASSWORD_GUIDE = {
+  zh: [{
+    heading: "10. 工程/工厂测试模式口令设置（Windows / Ubuntu / macOS）",
+    paragraphs: [
+      "工厂测试模块在未初始化本机口令文件（station-auth.local.json）前处于锁定保护状态，服务端会返回 403/503。口令至少 6 位字符，仅保存于本机，切勿提交到 Git 仓库。",
+      "Ubuntu / Linux（x86_64 与 Ubuntu Touch，无需 Node.js）：进入部署目录（例如 cd ~/.local/share/mkb-ntn/factory）后执行 python3 provision_station_auth.py，按提示输入两次口令即可生成配置；随后重启服务（systemctl --user restart mkb-ntn-web.service 或重新运行 ./start.sh）。",
+      "Windows：双击运行目录中的 setup-station-auth.bat（或在终端运行 python3 provision_station_auth.py / node provision-station-auth.mjs），按提示输入两次口令生成配置后重新启动 start.bat。",
+      "macOS（无需 Node.js）：进入部署目录执行 python3 provision_station_auth.py（或 node provision-station-auth.mjs），输入两次口令后重启 ./start.sh。"
+    ]
+  }],
+  en: [{
+    heading: "10. Factory / Engineering Station Password Setup (Windows / Ubuntu / macOS)",
+    paragraphs: [
+      "The factory test module stays locked (HTTP 403/503) until station-auth.local.json is provisioned locally. Use at least 6 characters; never commit this file to Git.",
+      "Ubuntu / Linux (x86_64 & Ubuntu Touch, NO Node.js required): cd into the deploy folder (e.g. cd ~/.local/share/mkb-ntn/factory) and run python3 provision_station_auth.py, enter the password twice, then restart the service (systemctl --user restart mkb-ntn-web.service or ./start.sh).",
+      "Windows: Run setup-station-auth.bat (or python3 provision_station_auth.py / node provision-station-auth.mjs), enter the password twice, then restart start.bat.",
+      "macOS (NO Node.js required): cd into the deploy folder and run python3 provision_station_auth.py (or node provision-station-auth.mjs), then restart ./start.sh."
+    ]
+  }],
+  fr: [{
+    heading: "10. Configuration du mot de passe usine (Windows / Ubuntu / macOS)",
+    paragraphs: [
+      "Le module de test usine reste verrouillé (403/503) tant que station-auth.local.json n'est pas initialisé (6 caractères minimum, fichier local uniquement).",
+      "Ubuntu / Linux (sans Node.js) : exécutez python3 provision_station_auth.py dans le dossier déployé (ex. ~/.local/share/mkb-ntn/factory), puis redémarrez le service ou ./start.sh.",
+      "Windows : lancez setup-station-auth.bat (ou python3 provision_station_auth.py / node provision-station-auth.mjs). macOS : exécutez python3 provision_station_auth.py puis redémarrez ./start.sh."
+    ]
+  }],
+  ru: [{
+    heading: "10. Настройка пароля инженерного/заводского режима (Windows / Ubuntu / macOS)",
+    paragraphs: [
+      "Заводской модуль заблокирован (403/503), пока не создан локальный файл station-auth.local.json (минимум 6 символов, не добавлять в Git).",
+      "Ubuntu / Linux (без Node.js): перейдите в каталог установки (например, ~/.local/share/mkb-ntn/factory) и выполните python3 provision_station_auth.py, затем перезапустите сервис или ./start.sh.",
+      "Windows: запустите setup-station-auth.bat (или python3 provision_station_auth.py / node provision-station-auth.mjs). macOS: выполните python3 provision_station_auth.py и перезапустите ./start.sh."
+    ]
+  }],
+  es: [{
+    heading: "10. Configuración de contraseña de modo fábrica (Windows / Ubuntu / macOS)",
+    paragraphs: [
+      "El módulo de pruebas de fábrica permanece bloqueado (403/503) hasta generar station-auth.local.json localmente (mínimo 6 caracteres, no subir a Git).",
+      "Ubuntu / Linux (sin Node.js): ejecute python3 provision_station_auth.py dentro de la carpeta desplegada (p. ej. ~/.local/share/mkb-ntn/factory) y reinicie el servicio o ./start.sh.",
+      "Windows: ejecute setup-station-auth.bat (o python3 provision_station_auth.py / node provision-station-auth.mjs). macOS: ejecute python3 provision_station_auth.py y reinicie ./start.sh."
+    ]
+  }],
+  ar: [{
+    heading: "10. إعداد كلمة مرور وضع المصنع/الهندسة (Windows / Ubuntu / macOS)",
+    paragraphs: [
+      "يبقى وضع الاختبار المصنعي مقفلاً (403/503) حتى إنشاء الملف المحلي station-auth.local.json (6 أحرف على الأقل ولا يُرفع إلى Git).",
+      "Ubuntu / Linux (بدون Node.js): انتقل إلى مجلد النشر (مثل ~/.local/share/mkb-ntn/factory) ونفّذ python3 provision_station_auth.py ثم أعد تشغيل الخدمة أو ./start.sh.",
+      "Windows: شغّل setup-station-auth.bat (أو python3 provision_station_auth.py / node provision-station-auth.mjs). macOS: نفّذ python3 provision_station_auth.py ثم أعد تشغيل ./start.sh."
+    ]
+  }]
+};
+
+registerExtraGuideSections(code => FACTORY_PASSWORD_GUIDE[code] ?? FACTORY_PASSWORD_GUIDE.en);
 
 const GATE_EN = {
   "🔒 工厂测试": "🔒 Factory Test",
@@ -15,7 +72,7 @@ const GATE_EN = {
   "剩余尝试次数": "Attempts left",
   "连续输错次数过多，已临时冻结": "Too many failed attempts; temporarily locked",
   "当前配置台正在执行升级或串口查询，请等待完成后再进入工厂测试。": "The console is busy with an update or serial query. Wait until it finishes before opening Factory Test.",
-  "本工位尚未配置授权口令 (缺少 station-auth.local.json)，请先运行工位初始化脚本。": "Station password is not provisioned (missing station-auth.local.json). Run the station setup script first.",
+  "本工位尚未配置授权口令 (缺少 station-auth.local.json)，请先运行工位初始化脚本。": "Station password is not provisioned (missing station-auth.local.json). Run setup-station-auth.bat (Windows) or python3 provision_station_auth.py (Ubuntu/macOS).",
   "工位尚未配置授权口令": "Station password is not provisioned",
   "加载工厂测试模块失败": "Failed to load factory test module"
 };
@@ -128,7 +185,12 @@ export function loadFactoryModule() {
         try {
           const st = await fetch("/api/station-auth/status", { cache: "no-store" }).then(r => r.json());
           if (!st.provisioned) {
-            showErrorState({ kind: "key", key: "本工位尚未配置授权口令 (缺少 station-auth.local.json)，请先运行工位初始化脚本。" });
+            showErrorState({
+              kind: "raw",
+              raw: getLang() === "en"
+                ? GATE_EN["本工位尚未配置授权口令 (缺少 station-auth.local.json)，请先运行工位初始化脚本。"]
+                : "本工位尚未配置授权口令 (缺少 station-auth.local.json)。Windows 运行 setup-station-auth.bat；Ubuntu/macOS 无需 Node，运行 python3 provision_station_auth.py。"
+            });
             dialog.querySelector("#fGateSubmit").disabled = true;
           } else if (st.locked) {
             showErrorState({ kind: "locked", remainingSeconds: st.remainingSeconds });

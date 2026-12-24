@@ -521,10 +521,20 @@ export function detectBrowserGuideLanguage(nav = typeof navigator !== "undefined
   return "en";
 }
 
+let extraGuideSectionsProvider = null;
+
+export function registerExtraGuideSections(provider) {
+  extraGuideSectionsProvider = typeof provider === "function" ? provider : null;
+}
+
 export function renderUserGuide(doc, langCode) {
   const code = normalizeGuideLang(langCode) || "zh";
   const content = USER_GUIDE_CONTENT[code] ?? USER_GUIDE_CONTENT.zh;
   const meta = LANG_META_MAP.get(code) ?? LANG_META_MAP.get("zh");
+  const extraSections = Array.isArray(extraGuideSectionsProvider?.(code))
+    ? extraGuideSectionsProvider(code)
+    : [];
+  const allSections = [...content.sections, ...extraSections];
 
   const dialog = doc?.getElementById?.("userGuideDialog");
   const titleEl = doc?.getElementById?.("userGuideTitle");
@@ -545,7 +555,7 @@ export function renderUserGuide(doc, langCode) {
   if (bodyEl) {
     if (typeof doc?.createElement === "function" && typeof bodyEl.replaceChildren === "function") {
       const nodes = [];
-      for (const sec of content.sections) {
+      for (const sec of allSections) {
         const h3 = doc.createElement("h3");
         h3.textContent = sec.heading;
         nodes.push(h3);
@@ -557,7 +567,7 @@ export function renderUserGuide(doc, langCode) {
       }
       bodyEl.replaceChildren(...nodes);
     } else {
-      bodyEl.innerHTML = content.sections.map(sec => (
+      bodyEl.innerHTML = allSections.map(sec => (
         `<h3>${escapeHtml(sec.heading)}</h3>` +
         sec.paragraphs.map(p => `<p>${escapeHtml(p)}</p>`).join("")
       )).join("");
@@ -588,6 +598,13 @@ export function initUserGuide({
       const next = normalizeGuideLang(selectEl.value) || detectBrowserGuideLanguage(nav);
       currentLang = renderUserGuide(doc, next);
       storage?.setItem?.(GUIDE_STORAGE_KEY, currentLang);
+    });
+  }
+
+  const openBtn = doc?.getElementById?.("userGuideButton");
+  if (openBtn && typeof openBtn.addEventListener === "function") {
+    openBtn.addEventListener("click", () => {
+      currentLang = renderUserGuide(doc, currentLang);
     });
   }
 
