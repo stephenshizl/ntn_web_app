@@ -88,10 +88,10 @@ export const USER_GUIDE_CONTENT = {
         heading: "9. Windows / Ubuntu / macOS / Android 部署条件与流程",
         paragraphs: [
           "部署方式：桌面本地运行推荐使用本地服务发布包（支持本机 BLE 直连桥接与本地回环安全上下文）；纯静态托管或移动端网页访问请使用静态 HTTPS 发布包（无本机启动脚本）。",
-          "Windows（桌面版 Chrome / Edge）：需 Python 3 或 Node.js >= 18。解压后双击 start.bat（或运行 start.ps1）自动监听 http://127.0.0.1:18787/ 并启用 winrt-bt-scan.ps1 本机 BLE 直连桥接；B2 经典蓝牙先在系统设置完成配对，必要时切换传出 COM 兼容模式。",
-          "Ubuntu / Linux（x86_64 桌面与 Ubuntu Touch）：不需要安装 Node.js，仅需 Python 3、bluez 与官方 Google Chrome（勿使用 Snap 版 Chromium，以免沙箱拦截串口/蓝牙）。首次执行 sudo usermod -aG dialout,bluetooth \"$USER\" 并重新登录；赋权 chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py 后运行 ./start.sh（或 ./start.sh --no-browser 再用 google-chrome 打开 http://127.0.0.1:18787/）。服务会自动加载 linux_bt_ble.py（L2CAP ATT/CID=4 强制 LE，避开双模 BR/EDR 冲突）；有线串口异常请跑 ./diag-unix-serial.sh。Ubuntu Touch 若遇 Wayland 弹窗残留，启动 Chrome 时加 --ozone-platform=x11。",
-          "macOS：需 Python 3（或 Node.js >= 18）与官方 Chrome / Edge，并在「系统设置 → 隐私与安全性 → 蓝牙」授权浏览器。运行 ./start.sh 启动 http://127.0.0.1:18787/；有线串口优先选 /dev/cu.*；B2 经典蓝牙先在系统设置配对。",
-          "Android：网页版需部署在受信任的 HTTPS 域名，使用稳定版 Chrome 138+ 打开并授予「附近的设备」权限；本机回环 BLE/SPP 辅助接口在静态 HTTPS 下会自动跳过，有线串口依赖系统 OTG 支持。现场移动端 BLE/SPP 升级也可直接使用配套 Android App。"
+          "Windows（桌面版 Chrome / Edge）：需 Python 3 或 Node.js >= 18。建议放在任意可写英文路径目录（如 D:\\ntn-console\\ 或桌面，避免放入 C:\\Program Files\\ 受 UAC 限制）。解压后双击 start.bat（或运行 start.ps1）自动监听 http://127.0.0.1:18787/ 并启用 winrt-bt-scan.ps1 本机 BLE 直连桥接；B2 经典蓝牙先在系统设置配对，必要时切换传出 COM 兼容模式。",
+          "Ubuntu / Linux（x86_64 桌面与 Ubuntu Touch）：不需要安装 Node.js，仅需 Python 3、bluez 与官方 Google Chrome（勿使用 Snap 版 Chromium）。推荐放在用户主目录下任意可写目录（如 ~/ntn-console/，避免 /usr/ 等只读或系统目录；Ubuntu Touch 根分区为只读，必须放在 /home/phablet/ 下）。首次执行 sudo usermod -aG dialout,bluetooth \"$USER\" 并重新登录；随后执行 cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh（或 ./start.sh --no-browser 再用 google-chrome 打开 http://127.0.0.1:18787/）。linux_bt_ble.py 会自动启用 L2CAP ATT/CID=4 强制 LE 桥接，有线串口异常请跑 ./diag-unix-serial.sh。Ubuntu Touch 若遇 Wayland 弹窗残留，启动 Chrome 时加 --ozone-platform=x11。",
+          "macOS：需 Python 3（或 Node.js >= 18）与官方 Chrome / Edge，并在「系统设置 → 隐私与安全性 → 蓝牙」授权浏览器。推荐放在 ~/ntn-console/（勿在只读 DMG 内直接运行）。执行 cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh && ./start.sh（若首次提示无法验证来源可先执行 xattr -cr ~/ntn-console）。有线串口优先选 /dev/cu.*，B2 经典蓝牙先在系统设置配对。",
+          "Android：网页版不能拷到手机本地直接用 file:// 打开（浏览器安全策略会禁用串口与蓝牙），需部署到受信任的 HTTPS 站点根目录（如 Nginx /var/www/ntn-console/ 或云存储/CDN HTTPS 域名），再用 Android 稳定版 Chrome 138+ 访问 https://<域名>/ 并授予「附近的设备」权限；静态 HTTPS 下会自动跳过本机辅助接口，有线串口依赖系统 OTG 支持。若需离线使用，请直接安装配套 Android App (.apk)。"
         ]
       }
     ]
@@ -169,10 +169,10 @@ export const USER_GUIDE_CONTENT = {
         heading: "9. Deployment Prerequisites & Steps (Windows / Ubuntu / macOS / Android)",
         paragraphs: [
           "Deployment modes: Use the local service bundle for desktop workstations (enables localhost secure context and host BLE bridges). Use the static HTTPS bundle for remote web hosting or mobile browser access.",
-          "Windows (desktop Chrome / Edge): Requires Python 3 or Node.js >= 18. Run start.bat (or start.ps1) to serve http://127.0.0.1:18787/ with the WinRT BLE bridge (winrt-bt-scan.ps1). Pair Classic BT in Windows Settings for B2 (outgoing COM compat mode available).",
-          "Ubuntu / Linux (x86_64 Desktop & Ubuntu Touch): Node.js is NOT required—only Python 3, bluez, and official Google Chrome (avoid Snap Chromium due to serial/Bluetooth sandboxing). Run sudo usermod -aG dialout,bluetooth \"$USER\" once and re-login, then chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py and run ./start.sh (use --no-browser and open http://127.0.0.1:18787/ in google-chrome if another browser is default). linux_bt_ble.py automatically enables forced-LE L2CAP ATT (CID=4) to avoid dual-mode BR/EDR conflicts. Run ./diag-unix-serial.sh to diagnose wired USB serial. On Ubuntu Touch Wayland compositors, pass --ozone-platform=x11 to Chrome if chooser popups stick.",
-          "macOS: Requires Python 3 (or Node.js >= 18) and official Chrome/Edge with Bluetooth permission in System Settings → Privacy & Security. Run ./start.sh to open http://127.0.0.1:18787/; prefer /dev/cu.* for wired serial; pair in System Settings for B2 SPP.",
-          "Android: Host the static bundle on a trusted HTTPS origin and open it in stable Chrome 138+ with Nearby Devices permission (local loopback BLE/SPP helper APIs are skipped automatically; wired USB depends on OS OTG exposure). For field mobile BLE/SPP updates, you can also use the companion Android App."
+          "Windows (desktop Chrome / Edge): Requires Python 3 or Node.js >= 18. Extract to any writable folder (recommended: D:\\ntn-console\\ or Desktop; avoid C:\\Program Files\\ due to UAC). Double-click start.bat (or run start.ps1) to serve http://127.0.0.1:18787/ with the WinRT BLE bridge (winrt-bt-scan.ps1). Pair Classic BT in Windows Settings for B2.",
+          "Ubuntu / Linux (x86_64 Desktop & Ubuntu Touch): Node.js is NOT required—only Python 3, bluez, and official Google Chrome (avoid Snap Chromium). Place the folder in a writable directory under your home path (recommended: ~/ntn-console/; avoid read-only paths such as /usr/ or Ubuntu Touch's read-only /). Run sudo usermod -aG dialout,bluetooth \"$USER\" once and re-login, then cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh (use --no-browser and open http://127.0.0.1:18787/ in google-chrome if another browser is default). linux_bt_ble.py enables forced-LE L2CAP ATT (CID=4); run ./diag-unix-serial.sh for wired serial checks. On Ubuntu Touch Wayland, pass --ozone-platform=x11 to Chrome if popups stick.",
+          "macOS: Requires Python 3 (or Node.js >= 18) and official Chrome/Edge with Bluetooth permission in System Settings → Privacy & Security. Recommended path: ~/ntn-console/ (do not run directly from a read-only DMG). Run cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh && ./start.sh (run xattr -cr ~/ntn-console first if Gatekeeper warns). Prefer /dev/cu.* for wired serial and pair in System Settings for B2 SPP.",
+          "Android: Do NOT copy files locally and open via file:// (Web Serial/Bluetooth are blocked). Upload the static bundle to a trusted HTTPS web root (e.g. Nginx /var/www/ntn-console/ or an HTTPS CDN/object store), then open https://<your-domain>/ in stable Chrome 138+ with Nearby Devices permission. For offline mobile use, install the companion Android App (.apk)."
         ]
       }
     ]
@@ -248,11 +248,11 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "9. Prérequis et déploiement (Windows / Ubuntu / macOS / Android)",
         paragraphs: [
-          "Modes de déploiement : paquet local pour postes bureau (contexte sécurisé localhost et ponts BLE hôte), ou déploiement HTTPS statique pour accès distant / mobile.",
-          "Windows : Python 3 ou Node.js >= 18, Chrome/Edge bureau ; lancez start.bat / start.ps1 (pont BLE WinRT inclus).",
-          "Ubuntu / Linux : Node.js inutile ; installez uniquement python3, bluez et Google Chrome officiel (évitez Chromium Snap). Ajoutez l'utilisateur aux groupes dialout et bluetooth, puis ./start.sh (pont linux_bt_ble.py L2CAP CID=4 actif automatiquement). Diagnostic série : ./diag-unix-serial.sh. Sur Ubuntu Touch, ajoutez --ozone-platform=x11 si une fenêtre reste figée.",
-          "macOS : Python 3 (ou Node.js >= 18) et Chrome/Edge avec autorisation Bluetooth ; préférez /dev/cu.* ; lancez ./start.sh.",
-          "Android : déployez la version statique en HTTPS de confiance avec Chrome 138+ et autorisation Appareils à proximité (ou utilisez l'application Android dédiée)."
+          "Modes de déploiement : paquet local pour postes bureau, ou déploiement HTTPS statique pour accès distant / mobile.",
+          "Windows : dossier recommandé D:\\ntn-console\\ (évitez C:\\Program Files\\). Double-cliquez start.bat (ou start.ps1), Python 3 ou Node.js >= 18 requis.",
+          "Ubuntu / Linux (sans Node.js) : dossier recommandé ~/ntn-console/ (évitez /usr/ en lecture seule ; sur Ubuntu Touch placez sous /home/phablet/). Exécutez sudo usermod -aG dialout,bluetooth \"$USER\", puis cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh. Diagnostic série : ./diag-unix-serial.sh. Sur Ubuntu Touch, ajoutez --ozone-platform=x11 si besoin.",
+          "macOS : dossier recommandé ~/ntn-console/ (hors DMG). Exécutez chmod +x start.sh diag-unix-serial.sh && ./start.sh (xattr -cr ~/ntn-console si bloqué). Préférez /dev/cu.*.",
+          "Android : n'utilisez pas file:// ; publiez le paquet statique sur un serveur HTTPS (ex. /var/www/ntn-console/) et ouvrez-le dans Chrome 138+, ou installez l'app Android (.apk)."
         ]
       }
     ]
@@ -328,11 +328,11 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "9. Условия и порядок развёртывания (Windows / Ubuntu / macOS / Android)",
         paragraphs: [
-          "Режимы: локальный пакет для настольных ПК (локальный безопасный контекст и BLE-мосты ОС) либо статическая публикация HTTPS для удалённого и мобильного доступа.",
-          "Windows: Python 3 или Node.js >= 18, настольный Chrome/Edge; запуск start.bat / start.ps1 (мост WinRT BLE).",
-          "Ubuntu / Linux: Node.js НЕ требуется — достаточно python3, bluez и официального Google Chrome (не Snap Chromium). Добавьте пользователя в группы dialout и bluetooth и выполните ./start.sh (мост linux_bt_ble.py L2CAP CID=4 включается автоматически). Диагностика COM/TTY: ./diag-unix-serial.sh. На Ubuntu Touch при зависании окон используйте --ozone-platform=x11.",
-          "macOS: Python 3 (или Node.js >= 18) и Chrome/Edge с доступом к Bluetooth; выбирайте /dev/cu.*; запуск ./start.sh.",
-          "Android: разместите статическую сборку на доверенном HTTPS-домене и откройте в Chrome 138+ с разрешением «Устройства поблизости» (либо используйте Android-приложение)."
+          "Режимы: локальный пакет для ПК либо статическая публикация HTTPS для мобильного/удалённого доступа.",
+          "Windows: рекомендуемый каталог D:\\ntn-console\\ (не C:\\Program Files\\). Запустите start.bat (или start.ps1); нужен Python 3 или Node.js >= 18.",
+          "Ubuntu / Linux (Node.js НЕ нужен): рекомендуемый каталог ~/ntn-console/ (избегайте /usr/; на Ubuntu Touch — внутри /home/phablet/). Добавьте пользователя в группы dialout и bluetooth, затем cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh. Диагностика: ./diag-unix-serial.sh. На Ubuntu Touch используйте --ozone-platform=x11 при зависании окон.",
+          "macOS: рекомендуемый каталог ~/ntn-console/ (не из DMG). Выполните chmod +x start.sh diag-unix-serial.sh && ./start.sh (при блокировке — xattr -cr ~/ntn-console). Выбирайте /dev/cu.*.",
+          "Android: НЕ открывайте через file://; разместите статический пакет на HTTPS-сервере (напр. /var/www/ntn-console/) для Chrome 138+ либо установите приложение Android (.apk)."
         ]
       }
     ]
@@ -408,11 +408,11 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "9. Requisitos y despliegue (Windows / Ubuntu / macOS / Android)",
         paragraphs: [
-          "Modos: paquete local para equipos de escritorio (contexto seguro localhost y puentes BLE del sistema) o despliegue HTTPS estático para acceso remoto y móvil.",
-          "Windows: Python 3 o Node.js >= 18 y Chrome/Edge de escritorio; ejecute start.bat / start.ps1 (puente BLE WinRT).",
-          "Ubuntu / Linux: NO se requiere Node.js; solo python3, bluez y Google Chrome oficial (evite Chromium Snap). Añada el usuario a dialout y bluetooth y ejecute ./start.sh (puente linux_bt_ble.py L2CAP CID=4 automático). Diagnóstico serie: ./diag-unix-serial.sh. En Ubuntu Touch use --ozone-platform=x11 si una ventana queda fija.",
-          "macOS: Python 3 (o Node.js >= 18) y Chrome/Edge con permiso Bluetooth; use /dev/cu.*; ejecute ./start.sh.",
-          "Android: publique la versión estática bajo HTTPS de confianza y ábrala en Chrome 138+ con permiso de dispositivos cercanos (o use la app Android)."
+          "Modos: paquete local para escritorio o despliegue HTTPS estático para acceso remoto y móvil.",
+          "Windows: ruta recomendada D:\\ntn-console\\ (evite C:\\Program Files\\). Haga doble clic en start.bat (o start.ps1); requiere Python 3 o Node.js >= 18.",
+          "Ubuntu / Linux (sin Node.js): ruta recomendada ~/ntn-console/ (evite /usr/; en Ubuntu Touch use /home/phablet/). Añada el usuario a dialout y bluetooth y ejecute cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh. Diagnóstico: ./diag-unix-serial.sh. En Ubuntu Touch use --ozone-platform=x11 si hace falta.",
+          "macOS: ruta recomendada ~/ntn-console/ (no desde DMG). Ejecute chmod +x start.sh diag-unix-serial.sh && ./start.sh (xattr -cr ~/ntn-console si Gatekeeper avisa). Use /dev/cu.*.",
+          "Android: NO abra con file://; publique el paquete estático bajo un servidor HTTPS (p. ej. /var/www/ntn-console/) para Chrome 138+ o instale la app Android (.apk)."
         ]
       }
     ]
@@ -488,11 +488,11 @@ export const USER_GUIDE_CONTENT = {
       {
         heading: "9. متطلبات وخطوات النشر (Windows / Ubuntu / macOS / Android)",
         paragraphs: [
-          "أوضاع النشر: الحزمة المحلية لأجهزة سطح المكتب (سياق localhost الآمن وجسور BLE المحلية) أو النشر الثابت عبر HTTPS للوصول عن بُعد والهاتف.",
-          "Windows: يتطلب Python 3 أو Node.js >= 18 ومتصفح Chrome/Edge؛ شغّل start.bat / start.ps1 مع جسر WinRT BLE.",
-          "Ubuntu / Linux: لا حاجة إلى Node.js؛ يكفي python3 وbluez وGoogle Chrome الرسمي (تجنّب Snap Chromium). أضف المستخدم إلى مجموعتي dialout وbluetooth ثم شغّل ./start.sh (يُفعّل جسر linux_bt_ble.py عبر L2CAP CID=4 تلقائياً). لفحص المنفذ السلكي شغّل ./diag-unix-serial.sh. على Ubuntu Touch أضف --ozone-platform=x11 إذا بقيت النوافذ المنبثقة عالقة.",
-          "macOS: يتطلب Python 3 (أو Node.js >= 18) وChrome/Edge مع إذن البلوتوث؛ فضّل المنفذ /dev/cu.* وشغّل ./start.sh.",
-          "Android: انشر النسخة الثابتة على نطاق HTTPS موثوق وافتحها بمتصفح Chrome 138+ مع إذن الأجهزة القريبة (أو استخدم تطبيق Android المرافق)."
+          "أوضاع النشر: الحزمة المحلية لأجهزة سطح المكتب أو النشر الثابت عبر HTTPS للوصول عن بُعد والهاتف.",
+          "Windows: المسار الموصى به D:\\ntn-console\\ (تجنّب C:\\Program Files\\). شغّل start.bat أو start.ps1 (يتطلب Python 3 أو Node.js >= 18).",
+          "Ubuntu / Linux (بدون Node.js): المسار الموصى به ~/ntn-console/ (تجنّب /usr/؛ وعلى Ubuntu Touch ضعه تحت /home/phablet/). أضف المستخدم إلى dialout وbluetooth ثم نفّذ cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh. للفحص السلكي: ./diag-unix-serial.sh. على Ubuntu Touch أضف --ozone-platform=x11 عند الحاجة.",
+          "macOS: المسار الموصى به ~/ntn-console/ (خارج DMG). نفّذ chmod +x start.sh diag-unix-serial.sh && ./start.sh (وxattr -cr ~/ntn-console عند تحذير الأمان). فضّل /dev/cu.*.",
+          "Android: لا تفتح الملفات عبر file://؛ انشر الحزمة الثابتة على خادم HTTPS (مثل /var/www/ntn-console/) وافتحها بمتصفح Chrome 138+، أو ثبّت تطبيق Android (.apk)."
         ]
       }
     ]

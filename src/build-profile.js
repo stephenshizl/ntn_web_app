@@ -8,19 +8,19 @@ const FACTORY_PASSWORD_GUIDE = {
   zh: [{
     heading: "10. 工程/工厂测试模式口令设置（Windows / Ubuntu / macOS）",
     paragraphs: [
-      "工厂测试模块在未初始化本机口令文件（station-auth.local.json）前处于锁定保护状态，服务端会返回 403/503。口令至少 6 位字符，仅保存于本机，切勿提交到 Git 仓库。",
-      "Ubuntu / Linux（x86_64 与 Ubuntu Touch，无需 Node.js）：进入部署目录（例如 cd ~/.local/share/mkb-ntn/factory）后执行 python3 provision_station_auth.py，按提示输入两次口令即可生成配置；随后重启服务（systemctl --user restart mkb-ntn-web.service 或重新运行 ./start.sh）。",
-      "Windows：双击运行目录中的 setup-station-auth.bat（或在终端运行 python3 provision_station_auth.py / node provision-station-auth.mjs），按提示输入两次口令生成配置后重新启动 start.bat。",
-      "macOS（无需 Node.js）：进入部署目录执行 python3 provision_station_auth.py（或 node provision-station-auth.mjs），输入两次口令后重启 ./start.sh。"
+      "工厂测试模块在未初始化本机口令文件（station-auth.local.json）前处于锁定保护状态，服务端会返回 403/503。口令至少 6 位字符，必须生成在部署根目录（与 start.bat / start.sh / start_server.py 同级），仅保存于本机，切勿提交到 Git 仓库。",
+      "Ubuntu / Linux（x86_64 与 Ubuntu Touch，无需 Node.js）：进入实际部署目录（例如 ~/ntn-console/ 或本机服务目录 ~/.local/share/mkb-ntn/factory）后执行 python3 provision_station_auth.py，按提示输入两次口令即可生成配置；随后重启服务（重新运行 ./start.sh 或 systemctl --user restart mkb-ntn-web.service）。",
+      "Windows：进入部署目录（如 D:\\ntn-console\\），双击 setup-station-auth.bat（或终端运行 python3 provision_station_auth.py / node provision-station-auth.mjs），按提示输入两次口令生成配置后重新启动 start.bat。",
+      "macOS（无需 Node.js）：进入部署目录（如 ~/ntn-console/），执行 python3 provision_station_auth.py（或 node provision-station-auth.mjs），输入两次口令后重启 ./start.sh。"
     ]
   }],
   en: [{
     heading: "10. Factory / Engineering Station Password Setup (Windows / Ubuntu / macOS)",
     paragraphs: [
-      "The factory test module stays locked (HTTP 403/503) until station-auth.local.json is provisioned locally. Use at least 6 characters; never commit this file to Git.",
-      "Ubuntu / Linux (x86_64 & Ubuntu Touch, NO Node.js required): cd into the deploy folder (e.g. cd ~/.local/share/mkb-ntn/factory) and run python3 provision_station_auth.py, enter the password twice, then restart the service (systemctl --user restart mkb-ntn-web.service or ./start.sh).",
-      "Windows: Run setup-station-auth.bat (or python3 provision_station_auth.py / node provision-station-auth.mjs), enter the password twice, then restart start.bat.",
-      "macOS (NO Node.js required): cd into the deploy folder and run python3 provision_station_auth.py (or node provision-station-auth.mjs), then restart ./start.sh."
+      "The factory test module stays locked (HTTP 403/503) until station-auth.local.json is created in the same root folder as start.bat / start.sh / start_server.py. Use at least 6 characters; never commit this file to Git.",
+      "Ubuntu / Linux (x86_64 & Ubuntu Touch, NO Node.js required): cd into the deploy folder (e.g. ~/ntn-console/ or ~/.local/share/mkb-ntn/factory) and run python3 provision_station_auth.py, enter the password twice, then restart ./start.sh or systemctl --user restart mkb-ntn-web.service.",
+      "Windows: Inside the deploy folder (e.g. D:\\ntn-console\\), run setup-station-auth.bat (or python3 provision_station_auth.py / node provision-station-auth.mjs), enter the password twice, then restart start.bat.",
+      "macOS (NO Node.js required): cd into the deploy folder (e.g. ~/ntn-console/) and run python3 provision_station_auth.py (or node provision-station-auth.mjs), then restart ./start.sh."
     ]
   }],
   fr: [{
