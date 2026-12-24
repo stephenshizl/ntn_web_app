@@ -83,6 +83,16 @@ export const USER_GUIDE_CONTENT = {
           "通过蓝牙修改 RS232 波特率时，若已核验蓝牙与有线连接为同一终端，系统会自动先安全释放有线串口，待蓝牙回读确认新速率后再按生效速率重开并核验；若身份未核验，请先在有线串口工作台手动断开释放后再改速。",
           "出现串口异常断线或释放失败时，请按顺序排查：先点击「断开」或「重试释放串口」完成正常释放 → 确认设备生效波特率后重新连接 → 若仍失败再关闭持有会话的浏览器标签页并检查 USB 转串口驱动，并点击「导出日志」保存原始诊断信息。打开、关闭或切换本说明语言不会发送任何串口或蓝牙数据。"
         ]
+      },
+      {
+        heading: "9. Windows / Ubuntu / macOS / Android 部署条件与流程",
+        paragraphs: [
+          "部署方式：桌面本地运行推荐使用本地服务发布包（支持本机 BLE 直连桥接与本地回环安全上下文）；纯静态托管或移动端网页访问请使用静态 HTTPS 发布包（无本机启动脚本）。",
+          "Windows（桌面版 Chrome / Edge）：需 Python 3 或 Node.js >= 18。解压后双击 start.bat（或运行 start.ps1）自动监听 http://127.0.0.1:18787/ 并启用 winrt-bt-scan.ps1 本机 BLE 直连桥接；B2 经典蓝牙先在系统设置完成配对，必要时切换传出 COM 兼容模式。",
+          "Ubuntu / Linux（x86_64 桌面与 Ubuntu Touch）：不需要安装 Node.js，仅需 Python 3、bluez 与官方 Google Chrome（勿使用 Snap 版 Chromium，以免沙箱拦截串口/蓝牙）。首次执行 sudo usermod -aG dialout,bluetooth \"$USER\" 并重新登录；赋权 chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py 后运行 ./start.sh（或 ./start.sh --no-browser 再用 google-chrome 打开 http://127.0.0.1:18787/）。服务会自动加载 linux_bt_ble.py（L2CAP ATT/CID=4 强制 LE，避开双模 BR/EDR 冲突）；有线串口异常请跑 ./diag-unix-serial.sh。Ubuntu Touch 若遇 Wayland 弹窗残留，启动 Chrome 时加 --ozone-platform=x11。",
+          "macOS：需 Python 3（或 Node.js >= 18）与官方 Chrome / Edge，并在「系统设置 → 隐私与安全性 → 蓝牙」授权浏览器。运行 ./start.sh 启动 http://127.0.0.1:18787/；有线串口优先选 /dev/cu.*；B2 经典蓝牙先在系统设置配对。",
+          "Android：网页版需部署在受信任的 HTTPS 域名，使用稳定版 Chrome 138+ 打开并授予「附近的设备」权限；本机回环 BLE/SPP 辅助接口在静态 HTTPS 下会自动跳过，有线串口依赖系统 OTG 支持。现场移动端 BLE/SPP 升级也可直接使用配套 Android App。"
+        ]
       }
     ]
   },
@@ -154,6 +164,16 @@ export const USER_GUIDE_CONTENT = {
           "When changing RS232 baud rate over Bluetooth, if wired serial is verified on the same terminal, the console safely releases the wired port first, verifies the new effective baud over Bluetooth, and then reopens and verifies the wired port; if terminal identity is unverified, disconnect wired serial first.",
           "On serial read errors or release failure, recover in order: click Disconnect or Retry Release to release the port cleanly → verify the active device baud rate and reconnect → if it still fails, close the browser tab holding the session and check the USB-to-RS232 driver, and click Export Log to preserve raw diagnostics. Opening, closing, or switching the guide language sends zero serial or Bluetooth traffic."
         ]
+      },
+      {
+        heading: "9. Deployment Prerequisites & Steps (Windows / Ubuntu / macOS / Android)",
+        paragraphs: [
+          "Deployment modes: Use the local service bundle for desktop workstations (enables localhost secure context and host BLE bridges). Use the static HTTPS bundle for remote web hosting or mobile browser access.",
+          "Windows (desktop Chrome / Edge): Requires Python 3 or Node.js >= 18. Run start.bat (or start.ps1) to serve http://127.0.0.1:18787/ with the WinRT BLE bridge (winrt-bt-scan.ps1). Pair Classic BT in Windows Settings for B2 (outgoing COM compat mode available).",
+          "Ubuntu / Linux (x86_64 Desktop & Ubuntu Touch): Node.js is NOT required—only Python 3, bluez, and official Google Chrome (avoid Snap Chromium due to serial/Bluetooth sandboxing). Run sudo usermod -aG dialout,bluetooth \"$USER\" once and re-login, then chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py and run ./start.sh (use --no-browser and open http://127.0.0.1:18787/ in google-chrome if another browser is default). linux_bt_ble.py automatically enables forced-LE L2CAP ATT (CID=4) to avoid dual-mode BR/EDR conflicts. Run ./diag-unix-serial.sh to diagnose wired USB serial. On Ubuntu Touch Wayland compositors, pass --ozone-platform=x11 to Chrome if chooser popups stick.",
+          "macOS: Requires Python 3 (or Node.js >= 18) and official Chrome/Edge with Bluetooth permission in System Settings → Privacy & Security. Run ./start.sh to open http://127.0.0.1:18787/; prefer /dev/cu.* for wired serial; pair in System Settings for B2 SPP.",
+          "Android: Host the static bundle on a trusted HTTPS origin and open it in stable Chrome 138+ with Nearby Devices permission (local loopback BLE/SPP helper APIs are skipped automatically; wired USB depends on OS OTG exposure). For field mobile BLE/SPP updates, you can also use the companion Android App."
+        ]
       }
     ]
   },
@@ -223,6 +243,16 @@ export const USER_GUIDE_CONTENT = {
           "Si le scan BLE ne détecte rien : vérifiez l'alimentation du terminal et qu'aucun téléphone ou autre onglet ne maintient une connexion BLE ; redémarrez l'appareil si besoin.",
           "Si SPP n'affiche aucun appareil : vérifiez que le terminal est bien appairé dans Windows et sans conflit avec le port série filaire ; essayez le mode compatibilité ou Chrome/Edge.",
           "En cas d'ERROR ou de coupure, vérifiez alimentation, câbles, débit et occupation du port, puis exportez les journaux. L'ouverture, la fermeture ou le changement de langue du guide n'envoie aucune donnée."
+        ]
+      },
+      {
+        heading: "9. Prérequis et déploiement (Windows / Ubuntu / macOS / Android)",
+        paragraphs: [
+          "Modes de déploiement : paquet local pour postes bureau (contexte sécurisé localhost et ponts BLE hôte), ou déploiement HTTPS statique pour accès distant / mobile.",
+          "Windows : Python 3 ou Node.js >= 18, Chrome/Edge bureau ; lancez start.bat / start.ps1 (pont BLE WinRT inclus).",
+          "Ubuntu / Linux : Node.js inutile ; installez uniquement python3, bluez et Google Chrome officiel (évitez Chromium Snap). Ajoutez l'utilisateur aux groupes dialout et bluetooth, puis ./start.sh (pont linux_bt_ble.py L2CAP CID=4 actif automatiquement). Diagnostic série : ./diag-unix-serial.sh. Sur Ubuntu Touch, ajoutez --ozone-platform=x11 si une fenêtre reste figée.",
+          "macOS : Python 3 (ou Node.js >= 18) et Chrome/Edge avec autorisation Bluetooth ; préférez /dev/cu.* ; lancez ./start.sh.",
+          "Android : déployez la version statique en HTTPS de confiance avec Chrome 138+ et autorisation Appareils à proximité (ou utilisez l'application Android dédiée)."
         ]
       }
     ]
@@ -294,6 +324,16 @@ export const USER_GUIDE_CONTENT = {
           "Если SPP не видит устройство: проверьте, что терминал сопряжён в Windows и нет конфликта с проводным портом; попробуйте режим совместимости или Chrome/Edge.",
           "При ERROR или разрыве связи проверьте питание, кабели, скорость и занятость порта, затем экспортируйте журнал. Открытие, закрытие или смена языка руководства не отправляет никаких данных."
         ]
+      },
+      {
+        heading: "9. Условия и порядок развёртывания (Windows / Ubuntu / macOS / Android)",
+        paragraphs: [
+          "Режимы: локальный пакет для настольных ПК (локальный безопасный контекст и BLE-мосты ОС) либо статическая публикация HTTPS для удалённого и мобильного доступа.",
+          "Windows: Python 3 или Node.js >= 18, настольный Chrome/Edge; запуск start.bat / start.ps1 (мост WinRT BLE).",
+          "Ubuntu / Linux: Node.js НЕ требуется — достаточно python3, bluez и официального Google Chrome (не Snap Chromium). Добавьте пользователя в группы dialout и bluetooth и выполните ./start.sh (мост linux_bt_ble.py L2CAP CID=4 включается автоматически). Диагностика COM/TTY: ./diag-unix-serial.sh. На Ubuntu Touch при зависании окон используйте --ozone-platform=x11.",
+          "macOS: Python 3 (или Node.js >= 18) и Chrome/Edge с доступом к Bluetooth; выбирайте /dev/cu.*; запуск ./start.sh.",
+          "Android: разместите статическую сборку на доверенном HTTPS-домене и откройте в Chrome 138+ с разрешением «Устройства поблизости» (либо используйте Android-приложение)."
+        ]
       }
     ]
   },
@@ -364,6 +404,16 @@ export const USER_GUIDE_CONTENT = {
           "Si SPP no muestra dispositivos: verifique que el terminal esté emparejado en Windows y no haya conflicto con el puerto serie; pruebe el modo compatible o Chrome/Edge.",
           "Ante ERROR o desconexión, revise alimentación, cables, baudios y ocupación del puerto, y exporte el registro. Abrir, cerrar o cambiar el idioma de esta guía no envía ningún dato."
         ]
+      },
+      {
+        heading: "9. Requisitos y despliegue (Windows / Ubuntu / macOS / Android)",
+        paragraphs: [
+          "Modos: paquete local para equipos de escritorio (contexto seguro localhost y puentes BLE del sistema) o despliegue HTTPS estático para acceso remoto y móvil.",
+          "Windows: Python 3 o Node.js >= 18 y Chrome/Edge de escritorio; ejecute start.bat / start.ps1 (puente BLE WinRT).",
+          "Ubuntu / Linux: NO se requiere Node.js; solo python3, bluez y Google Chrome oficial (evite Chromium Snap). Añada el usuario a dialout y bluetooth y ejecute ./start.sh (puente linux_bt_ble.py L2CAP CID=4 automático). Diagnóstico serie: ./diag-unix-serial.sh. En Ubuntu Touch use --ozone-platform=x11 si una ventana queda fija.",
+          "macOS: Python 3 (o Node.js >= 18) y Chrome/Edge con permiso Bluetooth; use /dev/cu.*; ejecute ./start.sh.",
+          "Android: publique la versión estática bajo HTTPS de confianza y ábrala en Chrome 138+ con permiso de dispositivos cercanos (o use la app Android)."
+        ]
       }
     ]
   },
@@ -433,6 +483,16 @@ export const USER_GUIDE_CONTENT = {
           "إذا لم يجد مسح BLE الجهاز: تأكد من تشغيل الطاقة وعدم اتصال هاتف أو تبويب متصفح آخر بالطرفية عبر BLE، وأعد تشغيل الطاقة عند الحاجة.",
           "إذا لم يظهر الجهاز في نافذة SPP: تأكد من إتمام الاقتران في إعدادات ويندوز وعدم وجود تعارض مع المنفذ السلكي، وجرّب وضع التوافق أو Chrome / Edge.",
           "عند ظهور ERROR أو انقطاع الاتصال تحقق من الطاقة والكابلات وسرعة البود وانشغال المنفذ ثم صدّر السجل. فتح الدليل أو إغلاقه أو تغيير لغته لا يرسل أي بيانات عبر المنفذ أو البلوتوث."
+        ]
+      },
+      {
+        heading: "9. متطلبات وخطوات النشر (Windows / Ubuntu / macOS / Android)",
+        paragraphs: [
+          "أوضاع النشر: الحزمة المحلية لأجهزة سطح المكتب (سياق localhost الآمن وجسور BLE المحلية) أو النشر الثابت عبر HTTPS للوصول عن بُعد والهاتف.",
+          "Windows: يتطلب Python 3 أو Node.js >= 18 ومتصفح Chrome/Edge؛ شغّل start.bat / start.ps1 مع جسر WinRT BLE.",
+          "Ubuntu / Linux: لا حاجة إلى Node.js؛ يكفي python3 وbluez وGoogle Chrome الرسمي (تجنّب Snap Chromium). أضف المستخدم إلى مجموعتي dialout وbluetooth ثم شغّل ./start.sh (يُفعّل جسر linux_bt_ble.py عبر L2CAP CID=4 تلقائياً). لفحص المنفذ السلكي شغّل ./diag-unix-serial.sh. على Ubuntu Touch أضف --ozone-platform=x11 إذا بقيت النوافذ المنبثقة عالقة.",
+          "macOS: يتطلب Python 3 (أو Node.js >= 18) وChrome/Edge مع إذن البلوتوث؛ فضّل المنفذ /dev/cu.* وشغّل ./start.sh.",
+          "Android: انشر النسخة الثابتة على نطاق HTTPS موثوق وافتحها بمتصفح Chrome 138+ مع إذن الأجهزة القريبة (أو استخدم تطبيق Android المرافق)."
         ]
       }
     ]

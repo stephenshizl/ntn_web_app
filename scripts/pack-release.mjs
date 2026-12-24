@@ -240,6 +240,11 @@ export async function packRelease(target, options = {}) {
       join(outDir, "provision-station-auth.mjs")
     );
     await copyFile(
+      join(repoRoot, "scripts", "provision_station_auth.py"),
+      join(outDir, "provision_station_auth.py")
+    );
+    await chmod(join(outDir, "provision_station_auth.py"), 0o755).catch(() => {});
+    await copyFile(
       join(repoRoot, "setup-station-auth.bat"),
       join(outDir, "setup-station-auth.bat")
     );

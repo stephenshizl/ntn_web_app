@@ -113,10 +113,14 @@ test('user guide supports all 6 UN official languages, follows browser default, 
   for (const meta of UN_GUIDE_LANGUAGES) {
     const content = USER_GUIDE_CONTENT[meta.code];
     assert.ok(content, `missing guide content for ${meta.code}`);
-    assert.equal(content.sections.length, 8, `${meta.code} should have 8 sections`);
+    assert.equal(content.sections.length, 9, `${meta.code} should have 9 sections`);
     const fullText = content.sections.map(s => s.heading + ' ' + s.paragraphs.join(' ')).join(' ');
     assert.match(fullText, /BLE/i, `${meta.code} must document BLE firmware upgrade`);
     assert.match(fullText, /SPP/i, `${meta.code} must document Classic Bluetooth SPP`);
+    assert.match(fullText, /Windows/i, `${meta.code} must document Windows deployment`);
+    assert.match(fullText, /Ubuntu/i, `${meta.code} must document Ubuntu deployment`);
+    assert.match(fullText, /macOS/i, `${meta.code} must document macOS deployment`);
+    assert.match(fullText, /Android/i, `${meta.code} must document Android deployment`);
   }
 
   assert.equal(detectBrowserGuideLanguage({ languages: ['zh-CN', 'en'] }), 'zh');
