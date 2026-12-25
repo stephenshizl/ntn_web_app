@@ -1844,7 +1844,7 @@ function init() {
   } else if (supported) {
     setBadge(byId("supportBadge"), "Web Serial可用", "ok");
     if (env.platform === "android") {
-      setConnectionMessage("Android Chrome 已支持经典蓝牙 RFCOMM/SPP：请切换至【蓝牙无线控制台】连接已配对终端；有线 USB 取决于系统 OTG 暴露情况。", "info");
+      setConnectionMessage("Android Chrome 已支持经典蓝牙 RFCOMM/SPP：请切换至【蓝牙无线控制台】连接已配对终端；网页原生有线 USB 串口需 Android 17 (SDK 37) 系统串口服务（更低版本请用蓝牙 SPP 或 Android 原生 App）。", "info");
     } else if (env.platform === "macos") {
       setConnectionMessage("点击“选择并连接串口”。macOS 请在端口列表中优先选择 /dev/cu.* 对应的 USB 转 RS232 设备。", "info");
     } else if (env.platform === "linux") {

@@ -390,6 +390,7 @@ const zhToEn = {
   "维护操作未收到确认，请查询维护入口状态后重试": "Maintenance was not confirmed. Query the maintenance entry status before retrying.",
   "改速未收到确认，请核对设备实际波特率后重试": "The speed change was not confirmed. Check the device baud rate before retrying.",
   "正在请求浏览器串口权限，请在弹出的端口列表中选择 USB 转 RS232 对应的 COM 口。": "Requesting browser serial permission. Select the COM port for the USB-to-RS232 adapter in the dialog.",
+  "正在请求浏览器串口权限，请在弹出的端口列表中选择 USB 转 RS232 有线串口。": "Requesting browser serial permission. Select the wired USB-to-RS232 serial port in the dialog.",
   "尚未授权串口。点击“选择并连接串口”后，在浏览器弹窗选择 USB 转 RS232 对应的 COM 口。": "No serial port is authorized yet. Select the USB-to-RS232 COM port in the browser dialog after clicking Select and connect.",
   "串口意外断开，请检查 USB 连接和 USB 转 RS232 设备。": "The serial port disconnected unexpectedly. Check the USB connection and USB-to-RS232 adapter.",
   "未选择串口，或浏览器没有发现可选端口。请确认 USB 转 RS232 已在设备管理器中显示为 COM 口。": "No serial port was selected, or the browser found no available port. Confirm that the USB-to-RS232 adapter appears as a COM port in Device Manager.",
@@ -1827,12 +1828,12 @@ const W1_W2_I18N = {
     es: "Pulse Seleccionar y conectar. En Ubuntu/Linux, si no aparece ningún puerto o falla la apertura, ejecute ./diag-unix-serial.sh para comprobar permisos dialout y el entorno aislado del navegador.",
     ar: "اضغط تحديد واتصال. على Ubuntu/Linux إذا لم يظهر المنفذ أو فشل الفتح، شغّل ./diag-unix-serial.sh للتحقق من صلاحيات dialout وعزل المتصفح."
   },
-  "Android Chrome 已支持经典蓝牙 RFCOMM/SPP：请切换至【蓝牙无线控制台】连接已配对终端；有线 USB 取决于系统 OTG 暴露情况。": {
-    en: "Android Chrome supports Classic Bluetooth RFCOMM/SPP: switch to the Bluetooth Wireless Console to connect a paired terminal; wired USB depends on OS OTG exposure.",
-    fr: "Android Chrome prend en charge le Bluetooth classique RFCOMM/SPP : passez à la Console Bluetooth Sans Fil pour connecter un terminal appairé ; l'USB filaire dépend du support OTG du système.",
-    ru: "Android Chrome поддерживает классический Bluetooth RFCOMM/SPP: перейдите на вкладку беспроводной консоли Bluetooth для подключения сопряжённого терминала; проводной USB зависит от поддержки OTG системой.",
-    es: "Android Chrome admite Bluetooth clásico RFCOMM/SPP: cambie a la Consola Bluetooth Inalámbrica para conectar un terminal emparejado; el USB por cable depende del soporte OTG del sistema.",
-    ar: "يدعم Chrome على Android اتصال Bluetooth الكلاسيكي RFCOMM/SPP: انتقل إلى وحدة التحكم اللاسلكية بالبلوتوث لتوصيل جهاز مقترن؛ أما منفذ USB السلكي فيعتمد على دعم OTG في النظام."
+  "Android Chrome 已支持经典蓝牙 RFCOMM/SPP：请切换至【蓝牙无线控制台】连接已配对终端；网页原生有线 USB 串口需 Android 17 (SDK 37) 系统串口服务（更低版本请用蓝牙 SPP 或 Android 原生 App）。": {
+    en: "Android Chrome supports Classic Bluetooth RFCOMM/SPP: switch to the Bluetooth Wireless Console to connect a paired terminal; native wired USB Web Serial requires Android 17 (SDK 37) (on older versions use Bluetooth SPP or the native Android App).",
+    fr: "Android Chrome prend en charge le Bluetooth classique RFCOMM/SPP : passez à la Console Bluetooth Sans Fil pour connecter un terminal appairé ; le port série USB filaire natif Web Serial nécessite Android 17 (SDK 37) (sur les versions antérieures, utilisez Bluetooth SPP ou l'application Android native).",
+    ru: "Android Chrome поддерживает классический Bluetooth RFCOMM/SPP: перейдите на вкладку беспроводной консоли Bluetooth для подключения сопряжённого терминала; нативный проводной USB Web Serial требует Android 17 (SDK 37) (на более ранних версиях используйте Bluetooth SPP или нативное приложение Android).",
+    es: "Android Chrome admite Bluetooth clásico RFCOMM/SPP: cambie a la Consola Bluetooth Inalámbrica para conectar un terminal emparejado; el puerto serie USB por cable nativo en Web Serial requiere Android 17 (SDK 37) (en versiones anteriores use Bluetooth SPP o la app Android nativa).",
+    ar: "يدعم Chrome على Android اتصال Bluetooth الكلاسيكي RFCOMM/SPP: انتقل إلى وحدة التحكم اللاسلكية بالبلوتوث لتوصيل جهاز مقترن؛ أما المنفذ التسلسلي السلكي USB عبر Web Serial الأصلي فيتطلب Android 17 (SDK 37) (في الإصدارات الأقدم استخدم بلوتوث SPP أو تطبيق Android الأصلي)."
   },
   "当前移动端浏览器不支持 Web Serial（Android 需稳定版 Chrome 138+ 且通过 HTTPS 访问；失败时请改用 Android 原生 App）。": {
     en: "This mobile browser does not support Web Serial (Android requires stable Chrome 138+ over HTTPS; otherwise use the native Android App).",

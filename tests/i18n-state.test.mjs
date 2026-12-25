@@ -92,7 +92,8 @@ test('language switching translates in place and preserves serial log and form v
     '模组缓存与安装状态：安装完成 (COMPLETE) · 阶段=重启核验 AT+CGMR · 后台忙=否 · 进度=2706924/2706924 B · 错误=无',
     '核验条件不足，不能判定本次升级成功（缺少：本次任务尚未发起安装（或安装被取消/拒绝）、升级前记录的 24 位目标板 UID）。当前独立查询结果：MCU AT=OK，UID=35473931FF125045FFFF6014，AT+CGMR=firmware:V00_R005_CA034',
     '确认向 ST1000 NTN 模组烧录已校验缓存？\n目标版本：V00_R005_CA034\n烧录期间请保持终端供电稳定；一旦开始安装，蓝牙断连不会中止设备端烧录。',
-    'Android Chrome 已支持经典蓝牙 RFCOMM/SPP：请切换至【蓝牙无线控制台】连接已配对终端；有线 USB 取决于系统 OTG 暴露情况。',
+    'Android Chrome 已支持经典蓝牙 RFCOMM/SPP：请切换至【蓝牙无线控制台】连接已配对终端；网页原生有线 USB 串口需 Android 17 (SDK 37) 系统串口服务（更低版本请用蓝牙 SPP 或 Android 原生 App）。',
+    '正在请求浏览器串口权限，请在弹出的端口列表中选择 USB 转 RS232 有线串口。',
     '当前移动端浏览器不支持 Web Serial（Android 需稳定版 Chrome 138+ 且通过 HTTPS 访问；失败时请改用 Android 原生 App）。',
     '未选择串口，或当前 Android 设备未向浏览器暴露有线 USB 串口。手机端请切换至【蓝牙无线控制台】使用标准 SPP 连接已配对终端，或改用 Android 原生 App。',
     '未选择蓝牙端口，或当前手机无已配对的匹配终端。请先在 Android「系统设置 → 蓝牙」中配对目标终端（如 NTN-Terminal-<IMEI>），并确认已授予 Chrome「附近的设备」权限后重试；若仍不可用请转用 Android 原生 App。',
@@ -133,6 +134,7 @@ test('user guide supports all 6 UN official languages, follows browser default, 
     assert.match(fullText, /macOS/i, `${meta.code} must document macOS deployment`);
     assert.match(fullText, /Android/i, `${meta.code} must document Android deployment`);
     assert.match(fullText, /DUAL/i, `${meta.code} must document Android [DUAL]->[LE] re-pairing caveat`);
+    assert.match(fullText, /Android 17.*SDK 37/i, `${meta.code} must document Android 17 (SDK 37) wired USB Web Serial requirement`);
   }
 
   assert.equal(detectBrowserGuideLanguage({ languages: ['zh-CN', 'en'] }), 'zh');
