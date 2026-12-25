@@ -91,7 +91,7 @@ export const USER_GUIDE_CONTENT = {
           "Windows（桌面版 Chrome / Edge）：需 Python 3 或 Node.js >= 18。建议放在任意可写英文路径目录（如 D:\\ntn-console\\ 或桌面，避免放入 C:\\Program Files\\ 受 UAC 限制）。解压后双击 start.bat（或运行 start.ps1）自动监听 http://127.0.0.1:18787/ 并启用 winrt-bt-scan.ps1 本机 BLE 直连桥接；B2 经典蓝牙先在系统设置配对，必要时切换传出 COM 兼容模式。",
           "Ubuntu / Linux（x86_64 桌面与 Ubuntu Touch）：不需要安装 Node.js，仅需 Python 3、bluez 与官方 Google Chrome（勿使用 Snap 版 Chromium）。推荐放在用户主目录下任意可写目录（如 ~/ntn-console/，避免 /usr/ 等只读或系统目录；Ubuntu Touch 根分区为只读，必须放在 /home/phablet/ 下）。首次执行 sudo usermod -aG dialout,bluetooth \"$USER\" 并重新登录；随后执行 cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh（或 ./start.sh --no-browser 再用 google-chrome 打开 http://127.0.0.1:18787/）。linux_bt_ble.py 会自动启用 L2CAP ATT/CID=4 强制 LE 桥接，有线串口异常请跑 ./diag-unix-serial.sh。Ubuntu Touch 若遇 Wayland 弹窗残留，启动 Chrome 时加 --ozone-platform=x11。",
           "macOS：需 Python 3（或 Node.js >= 18）与官方 Chrome / Edge，并在「系统设置 → 隐私与安全性 → 蓝牙」授权浏览器。推荐放在 ~/ntn-console/（勿在只读 DMG 内直接运行）。执行 cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh && ./start.sh（若首次提示无法验证来源可先执行 xattr -cr ~/ntn-console）。有线串口优先选 /dev/cu.*，B2 经典蓝牙先在系统设置配对。",
-          "Android：网页版不能拷到手机本地直接用 file:// 打开（浏览器安全策略会禁用串口与蓝牙），需部署到受信任的 HTTPS 站点根目录（如 Nginx /var/www/ntn-console/ 或云存储/CDN HTTPS 域名），再用 Android 稳定版 Chrome 138+ 访问 https://<域名>/ 并授予「附近的设备」权限；静态 HTTPS 下会自动跳过本机辅助接口，有线串口依赖系统 OTG 支持。若需离线使用，请直接安装配套 Android App (.apk)。"
+          "Android：网页版不能拷到手机本地直接用 file:// 打开（浏览器安全策略会禁用串口与蓝牙），需部署到受信任的 HTTPS 站点根目录（如 Nginx /var/www/ntn-console/ 或云存储/CDN HTTPS 域名），再用 Android 稳定版 Chrome 138+ 访问 https://<域名>/ 并授予「附近的设备」权限；静态 HTTPS 下会自动跳过本机辅助接口，有线串口依赖系统 OTG / Android 17 (SDK 37) 串口服务。注意：部分 Android 14 设备在连接 B1 BLE 后会将双模终端的配对缓存从 [DUAL] 降级为 [LE]，导致 B2 经典蓝牙 SPP 选择框显示无兼容设备；遇到时请先在系统蓝牙中「取消配对」并重新配对恢复 [DUAL] 后再连接 B2。若需离线使用，请直接安装配套 Android App (.apk)。"
         ]
       }
     ]
@@ -172,7 +172,7 @@ export const USER_GUIDE_CONTENT = {
           "Windows (desktop Chrome / Edge): Requires Python 3 or Node.js >= 18. Extract to any writable folder (recommended: D:\\ntn-console\\ or Desktop; avoid C:\\Program Files\\ due to UAC). Double-click start.bat (or run start.ps1) to serve http://127.0.0.1:18787/ with the WinRT BLE bridge (winrt-bt-scan.ps1). Pair Classic BT in Windows Settings for B2.",
           "Ubuntu / Linux (x86_64 Desktop & Ubuntu Touch): Node.js is NOT required—only Python 3, bluez, and official Google Chrome (avoid Snap Chromium). Place the folder in a writable directory under your home path (recommended: ~/ntn-console/; avoid read-only paths such as /usr/ or Ubuntu Touch's read-only /). Run sudo usermod -aG dialout,bluetooth \"$USER\" once and re-login, then cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh (use --no-browser and open http://127.0.0.1:18787/ in google-chrome if another browser is default). linux_bt_ble.py enables forced-LE L2CAP ATT (CID=4); run ./diag-unix-serial.sh for wired serial checks. On Ubuntu Touch Wayland, pass --ozone-platform=x11 to Chrome if popups stick.",
           "macOS: Requires Python 3 (or Node.js >= 18) and official Chrome/Edge with Bluetooth permission in System Settings → Privacy & Security. Recommended path: ~/ntn-console/ (do not run directly from a read-only DMG). Run cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh && ./start.sh (run xattr -cr ~/ntn-console first if Gatekeeper warns). Prefer /dev/cu.* for wired serial and pair in System Settings for B2 SPP.",
-          "Android: Do NOT copy files locally and open via file:// (Web Serial/Bluetooth are blocked). Upload the static bundle to a trusted HTTPS web root (e.g. Nginx /var/www/ntn-console/ or an HTTPS CDN/object store), then open https://<your-domain>/ in stable Chrome 138+ with Nearby Devices permission. For offline mobile use, install the companion Android App (.apk)."
+          "Android: Do NOT copy files locally and open via file:// (Web Serial/Bluetooth are blocked). Upload the static bundle to a trusted HTTPS web root (e.g. Nginx /var/www/ntn-console/ or an HTTPS CDN/object store), then open https://<your-domain>/ in stable Chrome 138+ with Nearby Devices permission (wired USB serial requires OS OTG / Android 17 SDK 37). Note: on some Android 14 devices, connecting B1 BLE downgrades the dual-mode terminal's cached bond from [DUAL] to [LE], causing the B2 Classic SPP chooser to show \"No compatible devices found\"; forget and re-pair the terminal in Android Bluetooth settings to restore [DUAL] before reconnecting B2. For offline mobile use, install the companion Android App (.apk)."
         ]
       }
     ]
@@ -252,7 +252,7 @@ export const USER_GUIDE_CONTENT = {
           "Windows : dossier recommandé D:\\ntn-console\\ (évitez C:\\Program Files\\). Double-cliquez start.bat (ou start.ps1), Python 3 ou Node.js >= 18 requis.",
           "Ubuntu / Linux (sans Node.js) : dossier recommandé ~/ntn-console/ (évitez /usr/ en lecture seule ; sur Ubuntu Touch placez sous /home/phablet/). Exécutez sudo usermod -aG dialout,bluetooth \"$USER\", puis cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh. Diagnostic série : ./diag-unix-serial.sh. Sur Ubuntu Touch, ajoutez --ozone-platform=x11 si besoin.",
           "macOS : dossier recommandé ~/ntn-console/ (hors DMG). Exécutez chmod +x start.sh diag-unix-serial.sh && ./start.sh (xattr -cr ~/ntn-console si bloqué). Préférez /dev/cu.*.",
-          "Android : n'utilisez pas file:// ; publiez le paquet statique sur un serveur HTTPS (ex. /var/www/ntn-console/) et ouvrez-le dans Chrome 138+, ou installez l'app Android (.apk)."
+          "Android : n'utilisez pas file:// ; publiez le paquet statique sur un serveur HTTPS (ex. /var/www/ntn-console/) et ouvrez-le dans Chrome 138+ avec l'autorisation Appareils à proximité. Remarque : après une connexion BLE B1 sur Android 14, le cache d'appairage peut passer de [DUAL] à [LE] et masquer le port SPP B2 ; oubliez puis réappairez le terminal dans les réglages Bluetooth pour rétablir [DUAL], ou installez l'app Android (.apk)."
         ]
       }
     ]
@@ -332,7 +332,7 @@ export const USER_GUIDE_CONTENT = {
           "Windows: рекомендуемый каталог D:\\ntn-console\\ (не C:\\Program Files\\). Запустите start.bat (или start.ps1); нужен Python 3 или Node.js >= 18.",
           "Ubuntu / Linux (Node.js НЕ нужен): рекомендуемый каталог ~/ntn-console/ (избегайте /usr/; на Ubuntu Touch — внутри /home/phablet/). Добавьте пользователя в группы dialout и bluetooth, затем cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh. Диагностика: ./diag-unix-serial.sh. На Ubuntu Touch используйте --ozone-platform=x11 при зависании окон.",
           "macOS: рекомендуемый каталог ~/ntn-console/ (не из DMG). Выполните chmod +x start.sh diag-unix-serial.sh && ./start.sh (при блокировке — xattr -cr ~/ntn-console). Выбирайте /dev/cu.*.",
-          "Android: НЕ открывайте через file://; разместите статический пакет на HTTPS-сервере (напр. /var/www/ntn-console/) для Chrome 138+ либо установите приложение Android (.apk)."
+          "Android: НЕ открывайте через file://; разместите статический пакет на HTTPS-сервере (напр. /var/www/ntn-console/) для Chrome 138+ с разрешением «Устройства поблизости». Примечание: на Android 14 после подключения B1 BLE тип сопряжения может смениться с [DUAL] на [LE], из-за чего B2 SPP не видит устройство; удалите и заново сопрягите терминал в настройках Bluetooth для возврата [DUAL], либо установите приложение Android (.apk)."
         ]
       }
     ]
@@ -412,7 +412,7 @@ export const USER_GUIDE_CONTENT = {
           "Windows: ruta recomendada D:\\ntn-console\\ (evite C:\\Program Files\\). Haga doble clic en start.bat (o start.ps1); requiere Python 3 o Node.js >= 18.",
           "Ubuntu / Linux (sin Node.js): ruta recomendada ~/ntn-console/ (evite /usr/; en Ubuntu Touch use /home/phablet/). Añada el usuario a dialout y bluetooth y ejecute cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh. Diagnóstico: ./diag-unix-serial.sh. En Ubuntu Touch use --ozone-platform=x11 si hace falta.",
           "macOS: ruta recomendada ~/ntn-console/ (no desde DMG). Ejecute chmod +x start.sh diag-unix-serial.sh && ./start.sh (xattr -cr ~/ntn-console si Gatekeeper avisa). Use /dev/cu.*.",
-          "Android: NO abra con file://; publique el paquete estático bajo un servidor HTTPS (p. ej. /var/www/ntn-console/) para Chrome 138+ o instale la app Android (.apk)."
+          "Android: NO abra con file://; publique el paquete estático bajo un servidor HTTPS (p. ej. /var/www/ntn-console/) para Chrome 138+ con permiso Dispositivos cercanos. Nota: en Android 14, conectar B1 BLE puede degradar el vínculo guardado de [DUAL] a [LE] y ocultar el terminal en B2 SPP; olvide y vuelva a emparejarlo en Ajustes de Bluetooth para restaurar [DUAL], o instale la app Android (.apk)."
         ]
       }
     ]
@@ -492,7 +492,7 @@ export const USER_GUIDE_CONTENT = {
           "Windows: المسار الموصى به D:\\ntn-console\\ (تجنّب C:\\Program Files\\). شغّل start.bat أو start.ps1 (يتطلب Python 3 أو Node.js >= 18).",
           "Ubuntu / Linux (بدون Node.js): المسار الموصى به ~/ntn-console/ (تجنّب /usr/؛ وعلى Ubuntu Touch ضعه تحت /home/phablet/). أضف المستخدم إلى dialout وbluetooth ثم نفّذ cd ~/ntn-console && chmod +x start.sh diag-unix-serial.sh linux_bt_ble.py && ./start.sh. للفحص السلكي: ./diag-unix-serial.sh. على Ubuntu Touch أضف --ozone-platform=x11 عند الحاجة.",
           "macOS: المسار الموصى به ~/ntn-console/ (خارج DMG). نفّذ chmod +x start.sh diag-unix-serial.sh && ./start.sh (وxattr -cr ~/ntn-console عند تحذير الأمان). فضّل /dev/cu.*.",
-          "Android: لا تفتح الملفات عبر file://؛ انشر الحزمة الثابتة على خادم HTTPS (مثل /var/www/ntn-console/) وافتحها بمتصفح Chrome 138+، أو ثبّت تطبيق Android (.apk)."
+          "Android: لا تفتح الملفات عبر file://؛ انشر الحزمة الثابتة على خادم HTTPS (مثل /var/www/ntn-console/) وافتحها بمتصفح Chrome 138+ مع إذن الأجهزة القريبة. ملاحظة: على Android 14 قد يؤدي اتصال B1 BLE إلى خفض حالة الإقران المخزنة من [DUAL] إلى [LE] فلا يظهر الجهاز في B2 SPP؛ ألغِ الإقران وأعده من إعدادات البلوتوث لاستعادة [DUAL]، أو ثبّت تطبيق Android (.apk)."
         ]
       }
     ]

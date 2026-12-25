@@ -1317,20 +1317,23 @@ export class BluetoothPageController {
     const summaryEl = this.byId("btBleFileSummary");
     if (!summaryEl) return;
     if (!info) {
-      summaryEl.textContent = "尚未选择 .ufw 蓝牙固件文件。";
+      summaryEl.textContent = t("尚未选择 .ufw 蓝牙固件文件。");
       return;
     }
     if (info.metadataBound && info.approved) {
-      summaryEl.textContent =
+      summaryEl.textContent = t(
         `已载入批准固件：${info.name} · 大小：${info.size} B · 目标版本：v${info.expectedVersion || "清单绑定"} ` +
-        `· 产品：${info.product} · 来源：${info.metadataSource} · SHA-256：${info.sha256}`;
+        `· 产品：${info.product} · 来源：${info.metadataSource} · SHA-256：${info.sha256}`
+      );
     } else if (info.metadataBound) {
-      summaryEl.textContent =
+      summaryEl.textContent = t(
         `文件已载入（本地清单声明）：${info.name} · 大小：${info.size} B · 声明目标版本：v${info.expectedVersion || "未知"} ` +
-        `· SHA-256：${info.sha256}（仅用于核对版本声明，非受控批准渠道）`;
+        `· SHA-256：${info.sha256}（仅用于核对版本声明，非受控批准渠道）`
+      );
     } else {
-      summaryEl.textContent =
-        `文件已载入：${info.name} · 大小：${info.size} B · SHA-256：${info.sha256}（未绑定发布清单目标版本，升级后无法仅凭本地文件名自动判定版本通过）`;
+      summaryEl.textContent = t(
+        `文件已载入：${info.name} · 大小：${info.size} B · SHA-256：${info.sha256}（未绑定发布清单目标版本，升级后无法仅凭本地文件名自动判定版本通过）`
+      );
     }
   }
 

@@ -91,7 +91,18 @@ test('language switching translates in place and preserves serial log and form v
     '已查询 NTN 升级状态：安装完成 (COMPLETE)',
     '模组缓存与安装状态：安装完成 (COMPLETE) · 阶段=重启核验 AT+CGMR · 后台忙=否 · 进度=2706924/2706924 B · 错误=无',
     '核验条件不足，不能判定本次升级成功（缺少：本次任务尚未发起安装（或安装被取消/拒绝）、升级前记录的 24 位目标板 UID）。当前独立查询结果：MCU AT=OK，UID=35473931FF125045FFFF6014，AT+CGMR=firmware:V00_R005_CA034',
-    '确认向 ST1000 NTN 模组烧录已校验缓存？\n目标版本：V00_R005_CA034\n烧录期间请保持终端供电稳定；一旦开始安装，蓝牙断连不会中止设备端烧录。'
+    '确认向 ST1000 NTN 模组烧录已校验缓存？\n目标版本：V00_R005_CA034\n烧录期间请保持终端供电稳定；一旦开始安装，蓝牙断连不会中止设备端烧录。',
+    'Android Chrome 已支持经典蓝牙 RFCOMM/SPP：请切换至【蓝牙无线控制台】连接已配对终端；有线 USB 取决于系统 OTG 暴露情况。',
+    '当前移动端浏览器不支持 Web Serial（Android 需稳定版 Chrome 138+ 且通过 HTTPS 访问；失败时请改用 Android 原生 App）。',
+    '未选择串口，或当前 Android 设备未向浏览器暴露有线 USB 串口。手机端请切换至【蓝牙无线控制台】使用标准 SPP 连接已配对终端，或改用 Android 原生 App。',
+    '未选择蓝牙端口，或当前手机无已配对的匹配终端。请先在 Android「系统设置 → 蓝牙」中配对目标终端（如 NTN-Terminal-<IMEI>），并确认已授予 Chrome「附近的设备」权限后重试；若仍不可用请转用 Android 原生 App。',
+    'AT 命令格式无效或长度超限',
+    '蓝牙 SPP 握手在 8015 ms 内超时，未收到有效 CTRL2 终态应答（停滞阶段：查询 MCU 版本 (AT+MCUVER?)）。请检查：① 系统蓝牙是否已与目标终端配对；② 终端已上电且在有效距离内、未被其他手机或标签页占用；③ 若刚修改过蓝牙名称，请在系统蓝牙中取消配对后重新配对。',
+    '设备忙、非模式 0 或存在冲突升级/恢复任务 (UPG_BUSY=2)',
+    '已载入批准固件：ac6323a_9cb8d3d_update.ufw · 大小：1186464 B · 目标版本：v1.3.0.3 · 产品：NTN-AC6323A · 来源：builtin_release_catalog · SHA-256：b7bc',
+    '已载入批准固件 ac6323a_9cb8d3d_update.ufw（目标版本 v1.3.0.3 · 产品 NTN-AC6323A · 来源 builtin_release_catalog）',
+    '蓝牙固件升级失败 [0x6012]: OTA Step: Query Upgrade Result. Upgrade files are the same.。若设备已进入单备份恢复引导器，请保持供电，点击【选择 BLE 设备并读取蓝牙版本】重新连接该设备后再次开始升级即可恢复。',
+    '确认开始升级 AC6323A 蓝牙芯片固件？\n\n• 目标设备：NTN-Terminal-862130042600001 (A0:AE:AE:27:66:F0)\n• 当前状态：v1.3.0.3\n• 升级文件：ac6323a_9cb8d3d_update.ufw (1186464 B)\n• 预期目标版本：v1.3.0.3 (NTN-AC6323A · 批准渠道)\n• SHA-256：b7bc\n\n升级期间请保持终端供电稳定，单备份模式将在阶段 1 完成后提示您点击连接升级引导器。'
   ];
   for (const sample of dynEnSamples) {
     const out = context.t(sample);
@@ -121,6 +132,7 @@ test('user guide supports all 6 UN official languages, follows browser default, 
     assert.match(fullText, /Ubuntu/i, `${meta.code} must document Ubuntu deployment`);
     assert.match(fullText, /macOS/i, `${meta.code} must document macOS deployment`);
     assert.match(fullText, /Android/i, `${meta.code} must document Android deployment`);
+    assert.match(fullText, /DUAL/i, `${meta.code} must document Android [DUAL]->[LE] re-pairing caveat`);
   }
 
   assert.equal(detectBrowserGuideLanguage({ languages: ['zh-CN', 'en'] }), 'zh');

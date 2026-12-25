@@ -1826,7 +1826,63 @@ const W1_W2_I18N = {
     ru: "Нажмите «Выбрать и подключить». На Ubuntu/Linux, если порт не виден или не открывается, запустите ./diag-unix-serial.sh для проверки прав dialout и песочницы браузера.",
     es: "Pulse Seleccionar y conectar. En Ubuntu/Linux, si no aparece ningún puerto o falla la apertura, ejecute ./diag-unix-serial.sh para comprobar permisos dialout y el entorno aislado del navegador.",
     ar: "اضغط تحديد واتصال. على Ubuntu/Linux إذا لم يظهر المنفذ أو فشل الفتح، شغّل ./diag-unix-serial.sh للتحقق من صلاحيات dialout وعزل المتصفح."
-  }
+  },
+  "Android Chrome 已支持经典蓝牙 RFCOMM/SPP：请切换至【蓝牙无线控制台】连接已配对终端；有线 USB 取决于系统 OTG 暴露情况。": {
+    en: "Android Chrome supports Classic Bluetooth RFCOMM/SPP: switch to the Bluetooth Wireless Console to connect a paired terminal; wired USB depends on OS OTG exposure.",
+    fr: "Android Chrome prend en charge le Bluetooth classique RFCOMM/SPP : passez à la Console Bluetooth Sans Fil pour connecter un terminal appairé ; l'USB filaire dépend du support OTG du système.",
+    ru: "Android Chrome поддерживает классический Bluetooth RFCOMM/SPP: перейдите на вкладку беспроводной консоли Bluetooth для подключения сопряжённого терминала; проводной USB зависит от поддержки OTG системой.",
+    es: "Android Chrome admite Bluetooth clásico RFCOMM/SPP: cambie a la Consola Bluetooth Inalámbrica para conectar un terminal emparejado; el USB por cable depende del soporte OTG del sistema.",
+    ar: "يدعم Chrome على Android اتصال Bluetooth الكلاسيكي RFCOMM/SPP: انتقل إلى وحدة التحكم اللاسلكية بالبلوتوث لتوصيل جهاز مقترن؛ أما منفذ USB السلكي فيعتمد على دعم OTG في النظام."
+  },
+  "当前移动端浏览器不支持 Web Serial（Android 需稳定版 Chrome 138+ 且通过 HTTPS 访问；失败时请改用 Android 原生 App）。": {
+    en: "This mobile browser does not support Web Serial (Android requires stable Chrome 138+ over HTTPS; otherwise use the native Android App).",
+    fr: "Ce navigateur mobile ne prend pas en charge Web Serial (Android nécessite Chrome stable 138+ via HTTPS ; sinon utilisez l'application Android native).",
+    ru: "Этот мобильный браузер не поддерживает Web Serial (на Android требуется стабильный Chrome 138+ по HTTPS; иначе используйте нативное приложение Android).",
+    es: "Este navegador móvil no admite Web Serial (Android requiere Chrome estable 138+ por HTTPS; si no, use la app Android nativa).",
+    ar: "هذا المتصفح المحمول لا يدعم Web Serial (يتطلب Android متصفح Chrome المستقر 138+ عبر HTTPS؛ وإلا استخدم تطبيق Android الأصلي)."
+  },
+  "未选择串口，或当前 Android 设备未向浏览器暴露有线 USB 串口。手机端请切换至【蓝牙无线控制台】使用标准 SPP 连接已配对终端，或改用 Android 原生 App。": {
+    en: "No port was selected, or this Android device does not expose a wired USB serial port to the browser. Switch to the Bluetooth Wireless Console to connect via standard SPP, or use the native Android App.",
+    fr: "Aucun port n'a été sélectionné, ou cet appareil Android n'expose pas de port série USB filaire au navigateur. Passez à la Console Bluetooth Sans Fil (SPP standard) ou utilisez l'application Android native.",
+    ru: "Порт не выбран, либо это устройство Android не предоставляет браузеру проводной последовательный порт USB. Перейдите на консоль Bluetooth (стандартный SPP) или используйте приложение Android.",
+    es: "No se seleccionó ningún puerto o este dispositivo Android no expone un puerto serie USB al navegador. Cambie a la Consola Bluetooth Inalámbrica (SPP estándar) o use la app Android nativa.",
+    ar: "لم يتم تحديد منفذ، أو أن جهاز Android هذا لا يعرض منفذ USB تسلسلي سلكي للمتصفح. انتقل إلى وحدة التحكم بالبلوتوث (SPP القياسي) أو استخدم تطبيق Android الأصلي."
+  },
+  "未选择蓝牙端口，或当前手机无已配对的匹配终端。请先在 Android「系统设置 → 蓝牙」中配对目标终端（如 NTN-Terminal-<IMEI>），并确认已授予 Chrome「附近的设备」权限后重试；若仍不可用请转用 Android 原生 App。": {
+    en: "No Bluetooth port was selected, or no matching paired terminal was found on this phone. Pair the terminal (e.g. NTN-Terminal-<IMEI>) in Android Settings → Bluetooth, confirm Chrome has Nearby Devices permission, and retry; if BLE previously downgraded the bond to LE-only, forget and re-pair the device. Otherwise use the native Android App.",
+    fr: "Aucun port Bluetooth n'a été sélectionné ou aucun terminal appairé compatible n'a été trouvé. Appairez le terminal (ex. NTN-Terminal-<IMEI>) dans Paramètres Android → Bluetooth, autorisez Appareils à proximité pour Chrome et réessayez (si le BLE a basculé l'appairage en LE uniquement, oubliez puis réappairez). Sinon utilisez l'application Android native.",
+    ru: "Порт Bluetooth не выбран или на устройстве нет подходящего сопряжённого терминала. Выполните сопряжение (напр. NTN-Terminal-<IMEI>) в Настройках Android → Bluetooth, выдайте Chrome разрешение «Устройства поблизости» и повторите (если BLE перевёл сопряжение в режим LE, удалите и заново сопрягите устройство). Иначе используйте приложение Android.",
+    es: "No se seleccionó ningún puerto Bluetooth o no hay un terminal emparejado compatible. Empareje el terminal (p. ej. NTN-Terminal-<IMEI>) en Ajustes de Android → Bluetooth, conceda a Chrome el permiso Dispositivos cercanos y reintente (si BLE degradó el vínculo a solo LE, olvide y vuelva a emparejar). Si no, use la app Android nativa.",
+    ar: "لم يتم تحديد منفذ بلوتوث أو لا يوجد جهاز مقترن متوافق. قم بإقران الجهاز (مثل NTN-Terminal-<IMEI>) من الإعدادات ← البلوتوث، وتأكد من منح Chrome إذن الأجهزة القريبة ثم أعد المحاولة (إذا خفّض BLE الإقران إلى LE فقط فألغِ الإقران وأعده). وإلا استخدم تطبيق Android الأصلي."
+  },
+  "AT 命令格式无效或长度超限": {
+    en: "Invalid AT command format or length exceeds limit",
+    fr: "Format de commande AT invalide ou longueur excessive",
+    ru: "Неверный формат AT-команды или превышена длина",
+    es: "Formato de comando AT inválido o longitud excesiva",
+    ar: "تنسيق أمر AT غير صالح أو الطول يتجاوز الحد المسموح"
+  },
+  "设备忙、非模式 0 或存在冲突升级/恢复任务 (UPG_BUSY=2)": {
+    en: "Device busy, not in Mode 0, conflicting update/recovery active, or BT session timed out after 60s idle (re-run step 1 to reuse NOR cache) (UPG_BUSY=2)",
+    fr: "Appareil occupé, hors mode 0, tâche en conflit ou session BT expirée après 60 s (relancez l'étape 1 pour réutiliser le cache NOR) (UPG_BUSY=2)",
+    ru: "Устройство занято, не в режиме 0, есть конфликт или сессия BT истекла за 60 с (повторите шаг 1 для повторного использования кэша NOR) (UPG_BUSY=2)",
+    es: "Dispositivo ocupado, fuera del modo 0, tarea en conflicto o sesión BT expirada tras 60 s (repita el paso 1 para reutilizar la caché NOR) (UPG_BUSY=2)",
+    ar: "الجهاز مشغول أو ليس في الوضع 0 أو توجد مهمة متعارضة أو انتهت مهلة جلسة البلوتوث بعد 60 ثانية (أعد الخطوة 1 لإعادة استخدام ذاكرة NOR) (UPG_BUSY=2)"
+  },
+  "请求或缓存状态不匹配 (UPG_REQUEST=1)": { en: "Request or cache state mismatch (UPG_REQUEST=1)", fr: "État de requête ou de cache incompatible (UPG_REQUEST=1)", ru: "Несоответствие запроса или состояния кэша (UPG_REQUEST=1)", es: "Solicitud o estado de caché incompatible (UPG_REQUEST=1)", ar: "عدم تطابق الطلب أو حالة الذاكرة المؤقتة (UPG_REQUEST=1)" },
+  "外部 NOR 或供电状态/主槽确认不允许写入 (UPG_STORAGE=3)": { en: "External NOR, power state, or primary slot confirmation blocks write (UPG_STORAGE=3)", fr: "NOR externe, alimentation ou confirmation du slot principal bloque l'écriture (UPG_STORAGE=3)", ru: "Внешняя NOR, питание или неподтверждённый основной слот запрещают запись (UPG_STORAGE=3)", es: "NOR externa, alimentación o confirmación de ranura principal impide escribir (UPG_STORAGE=3)", ar: "ذاكرة NOR الخارجية أو الطاقة أو تأكيد الفتحة الأساسية يمنع الكتابة (UPG_STORAGE=3)" },
+  "缓存 SHA-256 或清单不匹配 (UPG_IMAGE=4)": { en: "Cache SHA-256 or manifest mismatch (UPG_IMAGE=4)", fr: "Incohérence SHA-256 ou manifeste du cache (UPG_IMAGE=4)", ru: "Несовпадение SHA-256 или манифеста кэша (UPG_IMAGE=4)", es: "SHA-256 o manifiesto de caché no coincide (UPG_IMAGE=4)", ar: "عدم تطابق SHA-256 أو بيان الذاكرة المؤقتة (UPG_IMAGE=4)" },
+  "USART3 正被占用 (UPG_UART=5)": { en: "USART3 is busy (UPG_UART=5)", fr: "USART3 est occupé (UPG_UART=5)", ru: "USART3 занят (UPG_UART=5)", es: "USART3 está ocupado (UPG_UART=5)", ar: "منفذ USART3 مشغول (UPG_UART=5)" },
+  "ST1000 BootROM 握手失败 (UPG_ROM=6)": { en: "ST1000 BootROM handshake failed (UPG_ROM=6)", fr: "Échec du handshake BootROM ST1000 (UPG_ROM=6)", ru: "Сбой рукопожатия ST1000 BootROM (UPG_ROM=6)", es: "Fallo de handshake BootROM ST1000 (UPG_ROM=6)", ar: "فشل مصافحة ST1000 BootROM (UPG_ROM=6)" },
+  "ST1000 分区表不匹配 (UPG_LAYOUT=7)": { en: "ST1000 partition layout mismatch (UPG_LAYOUT=7)", fr: "Table de partitions ST1000 incompatible (UPG_LAYOUT=7)", ru: "Несоответствие таблицы разделов ST1000 (UPG_LAYOUT=7)", es: "Tabla de particiones ST1000 incompatible (UPG_LAYOUT=7)", ar: "عدم تطابق جدول أقسام ST1000 (UPG_LAYOUT=7)" },
+  "Flash 页读回超时 (UPG_READ=8)": { en: "Flash page readback timed out (UPG_READ=8)", fr: "Délai dépassé lors de la lecture Flash (UPG_READ=8)", ru: "Тайм-аут чтения страницы Flash (UPG_READ=8)", es: "Tiempo agotado al leer página Flash (UPG_READ=8)", ar: "انتهت مهلة قراءة صفحة Flash (UPG_READ=8)" },
+  "Flash 擦除失败 (UPG_ERASE=9)": { en: "Flash erase failed (UPG_ERASE=9)", fr: "Échec d'effacement Flash (UPG_ERASE=9)", ru: "Ошибка стирания Flash (UPG_ERASE=9)", es: "Fallo al borrar Flash (UPG_ERASE=9)", ar: "فشل مسح Flash (UPG_ERASE=9)" },
+  "Flash 写入失败 (UPG_WRITE=10)": { en: "Flash write failed (UPG_WRITE=10)", fr: "Échec d'écriture Flash (UPG_WRITE=10)", ru: "Ошибка записи Flash (UPG_WRITE=10)", es: "Fallo al escribir Flash (UPG_WRITE=10)", ar: "فشل كتابة Flash (UPG_WRITE=10)" },
+  "Flash 读回内容不匹配 (UPG_COMPARE=11)": { en: "Flash readback mismatch (UPG_COMPARE=11)", fr: "Incohérence de relecture Flash (UPG_COMPARE=11)", ru: "Несовпадение при проверке Flash (UPG_COMPARE=11)", es: "La lectura Flash no coincide (UPG_COMPARE=11)", ar: "عدم تطابق قراءة التحقق من Flash (UPG_COMPARE=11)" },
+  "AT+CGMR 未确认预期 NTN 版本 (UPG_START=12)": { en: "AT+CGMR did not confirm expected NTN version (UPG_START=12)", fr: "AT+CGMR n'a pas confirmé la version NTN attendue (UPG_START=12)", ru: "AT+CGMR не подтвердил ожидаемую версию NTN (UPG_START=12)", es: "AT+CGMR no confirmó la versión NTN esperada (UPG_START=12)", ar: "لم يؤكد AT+CGMR إصدار NTN المتوقع (UPG_START=12)" },
+  "分区表或 NV 备份校验失败 (UPG_BACKUP=13)": { en: "Partition table or NV backup verification failed (UPG_BACKUP=13)", fr: "Échec de vérification de la sauvegarde partitions/NV (UPG_BACKUP=13)", ru: "Ошибка проверки резервной копии разделов/NV (UPG_BACKUP=13)", es: "Fallo de verificación de respaldo de particiones/NV (UPG_BACKUP=13)", ar: "فشل التحقق من النسخة الاحتياطية للأقسام أو NV (UPG_BACKUP=13)" },
+  "固件版本与模组要求不匹配 (UPG_VERSION=14)": { en: "Firmware version does not match module requirements (UPG_VERSION=14)", fr: "Version firmware incompatible avec le module (UPG_VERSION=14)", ru: "Версия прошивки не соответствует требованиям модуля (UPG_VERSION=14)", es: "La versión de firmware no cumple los requisitos del módulo (UPG_VERSION=14)", ar: "إصدار البرنامج الثابت غير متوافق مع متطلبات الوحدة (UPG_VERSION=14)" },
+  "MCU 内存不足 (UPG_NOMEM=15)": { en: "Insufficient MCU memory (UPG_NOMEM=15)", fr: "Mémoire MCU insuffisante (UPG_NOMEM=15)", ru: "Недостаточно памяти MCU (UPG_NOMEM=15)", es: "Memoria MCU insuficiente (UPG_NOMEM=15)", ar: "ذاكرة MCU غير كافية (UPG_NOMEM=15)" }
 };
 
 for (const [zh, translations] of Object.entries(W1_W2_I18N)) {
@@ -2322,6 +2378,30 @@ export function t(zh) {
   if (sppNotReadyMatch) {
     return `Source is SPP, but device reports bt_tx_ready=false (bridge_sync=${sppNotReadyMatch[1]}; ensure Mode 1 and bridge sync).`;
   }
+  const bleLoadedSummaryMatch = zh.match(/^已载入批准固件：(.+?) · 大小：(\d+) B · 目标版本：v(.+?) · 产品：(.+?) · 来源：(.+?) · SHA-256：(.+)$/);
+  if (bleLoadedSummaryMatch) {
+    return `Approved firmware loaded: ${bleLoadedSummaryMatch[1]} · Size: ${bleLoadedSummaryMatch[2]} B · Target: v${bleLoadedSummaryMatch[3].replace("清单绑定", "manifest")} · Product: ${bleLoadedSummaryMatch[4]} · Source: ${bleLoadedSummaryMatch[5]} · SHA-256: ${bleLoadedSummaryMatch[6]}`;
+  }
+  const bleLoadedShortMatch = zh.match(/^已载入批准固件 (.+?)（目标版本 v(.+?) · 产品 (.+?) · 来源 (.+?)）$/);
+  if (bleLoadedShortMatch) {
+    return `Approved firmware loaded: ${bleLoadedShortMatch[1]} (target v${bleLoadedShortMatch[2]} · product ${bleLoadedShortMatch[3]} · source ${bleLoadedShortMatch[4]})`;
+  }
+  const bleFailMatch = zh.match(/^蓝牙固件升级失败 \[(0x[0-9A-Fa-f]+)\]: ([\s\S]+?)。若设备已进入单备份恢复引导器，请保持供电，点击【选择 BLE 设备并读取蓝牙版本】重新连接该设备后再次开始升级即可恢复。$/);
+  if (bleFailMatch) {
+    return `Bluetooth firmware update failed [${bleFailMatch[1]}]: ${bleFailMatch[2].replace(/。$/, ".")} If the chip entered single-backup recovery Loader mode, keep power on, reconnect via BLE, and retry the update to recover.`;
+  }
+  if (zh.startsWith("确认开始升级 AC6323A 蓝牙芯片固件？")) {
+    return zh
+      .replace("确认开始升级 AC6323A 蓝牙芯片固件？", "Start AC6323A Bluetooth chip firmware update?")
+      .replace("• 目标设备：", "• Target device: ")
+      .replace("• 当前状态：", "• Current state: ")
+      .replace("恢复引导器 (Loader)", "Recovery Loader")
+      .replace("• 升级文件：", "• Firmware file: ")
+      .replace("• 预期目标版本：", "• Target version: ")
+      .replace("批准渠道", "approved catalog")
+      .replace("未知", "unknown")
+      .replace("升级期间请保持终端供电稳定，单备份模式将在阶段 1 完成后提示您点击连接升级引导器。", "Keep terminal power stable during the update; in single-backup mode, you will be prompted to reconnect to the recovery Loader after Stage 1.");
+  }
   if (zh.startsWith("当前数传输入源：")) {
     return zh
       .replace("· 蓝牙可发：是", "· BT TX ready: Yes")
@@ -2434,7 +2514,21 @@ export function t(zh) {
       .replace("版本 ", "version ")
       .replace("，原始总大小 ", ", raw size ")
       .replace("，deflate 压缩至 ", ", deflate compressed to ")
-      .replace("，原始 ", ", raw ");
+      .replace("，原始 ", ", raw ")
+      .replace(/。$/, ".");
+  }
+  const sppTimeoutMatch = zh.match(/^蓝牙 SPP 握手在 (\d+) ms 内超时，未收到有效 CTRL2 终态应答（停滞阶段：(.+?)）。请检查：(.+)$/);
+  if (sppTimeoutMatch) {
+    const stageEn = sppTimeoutMatch[2]
+      .replace("打开端口", "opening port")
+      .replace("查询 MCU 版本", "querying MCU version")
+      .replace("查询身份", "querying identity");
+    const checksEn = sppTimeoutMatch[3]
+      .replace("① 系统蓝牙是否已与目标终端配对；", "(1) the terminal is paired in system Bluetooth; ")
+      .replace("② 终端已上电且在有效距离内、未被其他手机或标签页占用；", "(2) the terminal is powered on, in range, and not held by another phone/tab; ")
+      .replace("③ 未误选 Windows 蓝牙“传入(Incoming)”端口或其他设备。", "(3) you did not pick a Windows Incoming COM port or another device.")
+      .replace("③ 若刚修改过蓝牙名称，请在系统蓝牙中取消配对后重新配对。", "(3) if the Bluetooth name changed (or BLE downgraded the Android bond to LE-only), forget and re-pair in system Bluetooth.");
+    return `Bluetooth SPP handshake timed out after ${sppTimeoutMatch[1]} ms without a valid CTRL2 reply (stuck at: ${stageEn}). Check: ${checksEn}`;
   }
   const ntnStatMatch = zh.match(/^已查询 NTN 升级状态：(.+)$/);
   if (ntnStatMatch) {
