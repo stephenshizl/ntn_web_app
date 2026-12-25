@@ -2976,7 +2976,12 @@ export class BluetoothPageController {
     if (!this.ntnOtaReadyForInstall && !recoverable) {
       throw new Error("请先完成【1. 上传并校验缓存】直至设备进入 READY 状态后再启动安装");
     }
-    if (this.ntnOtaReadyForInstall && !recoverable &&
+    const canReuseCache = Boolean(
+      this.ntnOtaPkg &&
+      this.ntnOtaPkg.manifest instanceof Uint8Array &&
+      this.ntnOtaPkg.baseProfile !== undefined
+    );
+    if (this.ntnOtaReadyForInstall && !recoverable && !canReuseCache &&
         this.ntnOtaReadyAt > 0 && (Date.now() - this.ntnOtaReadyAt) >= 55000) {
       this.ntnOtaReadyForInstall = false;
       this.ntnOtaReadyAt = 0;
@@ -3018,14 +3023,47 @@ export class BluetoothPageController {
 
     this.ntnOtaBusy = true;
     this.ntnOtaInstalling = true;
-    const session = this.ntnOtaSession || new BtNtnOtaSession(this.spp);
+    let session = this.ntnOtaSession || new BtNtnOtaSession(this.spp);
     this.ntnOtaSession = session;
     this.syncControls();
     this.renderNtnOtaPanel();
 
+    const onStage = (stage, message) => {
+      this.ntnOtaBanner = { kind: "info", text: message };
+      this.appendBtLog(`[NTN-OTA:${stage}] ${message}`);
+      this.renderNtnOtaPanel();
+    };
+    const onProgress = st => {
+      this.ntnOtaStatus = st;
+      this.ntnOtaProgress = { done: st.done, total: st.total };
+      this.renderNtnOtaPanel();
+    };
+
     let installAcked = false;
+    let sessionRefreshed = false;
+    const refreshSessionForReadyCache = async () => {
+      onStage("reuse", "READY 会话已接近或超过 60 秒空闲上限，正在通过 REUSE_CACHE 自动续期并复检 NOR 缓存…");
+      const freshSession = new BtNtnOtaSession(this.spp, {
+        pollIntervalMs: session.pollIntervalMs,
+        sleepFn: session.sleepFn,
+        requestTimeoutMs: session.requestTimeoutMs
+      });
+      const res = await freshSession.reuseCacheOnly(this.ntnOtaPkg, { onStage, onProgress });
+      this.ntnOtaSession = freshSession;
+      this.ntnOtaStatus = res.status;
+      this.ntnOtaReadyAt = Date.now();
+      session = freshSession;
+      sessionRefreshed = true;
+    };
+
     try {
-      const finalStatus = await session.install({
+      /* Refresh session right after operator confirmation (not only before dialog) so reading
+       * the prompt for >45s never triggers MCU BT_SESSION_MS (60s) UPG_BUSY expiry. */
+      if (this.ntnOtaReadyForInstall && !recoverable && canReuseCache &&
+          this.ntnOtaReadyAt > 0 && (Date.now() - this.ntnOtaReadyAt) >= 45000) {
+        await refreshSessionForReadyCache();
+      }
+      const installOpts = {
         onInstallSent: () => {
           if (this.pendingNtnOtaVerify) {
             this.pendingNtnOtaVerify.installRequested = true;
@@ -3034,17 +3072,30 @@ export class BluetoothPageController {
         onInstallAcked: () => {
           installAcked = true;
         },
-        onStage: (stage, message) => {
-          this.ntnOtaBanner = { kind: "info", text: message };
-          this.appendBtLog(`[NTN-OTA:${stage}] ${message}`);
-          this.renderNtnOtaPanel();
-        },
-        onProgress: st => {
-          this.ntnOtaStatus = st;
-          this.ntnOtaProgress = { done: st.done, total: st.total };
-          this.renderNtnOtaPanel();
+        onStage,
+        onProgress
+      };
+      let finalStatus;
+      try {
+        finalStatus = await session.install(installOpts);
+      } catch (err) {
+        const isIdleBusyReject = !installAcked &&
+          !sessionRefreshed &&
+          !recoverable &&
+          canReuseCache &&
+          err?.code === 2 &&
+          err?.status?.type === 0x81;
+        if (!isIdleBusyReject) throw err;
+        /* Only refresh when the device explicitly confirms idle READY (!busy);
+         * preserve the original UPG_BUSY=2 error for any real conflict. */
+        try {
+          if (this.pendingNtnOtaVerify) this.pendingNtnOtaVerify.installRequested = false;
+          await refreshSessionForReadyCache();
+        } catch {
+          throw err;
         }
-      });
+        finalStatus = await session.install(installOpts);
+      }
       this.ntnOtaStatus = finalStatus;
       this.ntnOtaReadyForInstall = false;
       this.ntnOtaReadyAt = 0;

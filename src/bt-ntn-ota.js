@@ -435,6 +435,40 @@ export class BtNtnOtaSession {
     return { reused: false, compressed: activeCompressed, wireBytes: total, status: finalStatus };
   }
 
+  async reuseCacheOnly(pkg, {
+    onStage = () => {},
+    onProgress = () => {}
+  } = {}) {
+    if (!pkg || !(pkg.manifest instanceof Uint8Array)) {
+      throw new Error("缺少已选固件清单，无法自动续期复检 NOR 缓存");
+    }
+    onStage("hello", "正在重新建立 NTN 蓝牙会话并核对 NOR 缓存状态…");
+    const initStatus = await this.helloStatus();
+    if (initStatus.busy) {
+      throw new Error(`设备当前正在执行后台任务（${formatNupgPhase(initStatus.phase)}），请等待完成后再试`);
+    }
+    if (initStatus.state !== NTN_STATE.READY) {
+      throw new Error(`设备当前缓存状态非 READY（${formatNupgState(initStatus.state)}），已取消自动续期安装`);
+    }
+    onStage("hash", "会话已续期，正在执行 NOR 缓存全量 SHA-256 读回校验…");
+    const reusePayload = new Uint8Array(1 + pkg.manifest.length);
+    reusePayload[0] = pkg.baseProfile;
+    reusePayload.set(pkg.manifest, 1);
+    const reuseAck = await this.request(BT_NUPG_CMD.REUSE, reusePayload, {
+      timeoutMs: 15000,
+      label: "NUPG_REUSE"
+    });
+    if (!reuseAck.busy && reuseAck.state !== NTN_STATE.READY) {
+      throw new Error(`缓存复检后未进入 READY 状态（当前 ${formatNupgState(reuseAck.state)}）`);
+    }
+    const verified = await this.waitJob(st => onProgress(st));
+    if (verified.state !== NTN_STATE.READY || verified.error !== 0) {
+      throw new Error(`缓存复检后未进入 READY 状态（当前 ${formatNupgState(verified.state)}）`);
+    }
+    onStage("ready", `缓存复用校验通过 (READY)，共 ${pkg.rawLength} B，继续执行安装。`);
+    return { reused: true, status: verified };
+  }
+
   async install({ onStage = () => {}, onProgress = () => {}, onInstallSent = () => {}, onInstallAcked = () => {} } = {}) {
     if (this.sequence === 0) {
       onStage("hello", "正在建立 NTN 蓝牙升级会话 (HELLO seq=1)…");

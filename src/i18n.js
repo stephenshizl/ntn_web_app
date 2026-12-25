@@ -1882,7 +1882,35 @@ const W1_W2_I18N = {
   "AT+CGMR 未确认预期 NTN 版本 (UPG_START=12)": { en: "AT+CGMR did not confirm expected NTN version (UPG_START=12)", fr: "AT+CGMR n'a pas confirmé la version NTN attendue (UPG_START=12)", ru: "AT+CGMR не подтвердил ожидаемую версию NTN (UPG_START=12)", es: "AT+CGMR no confirmó la versión NTN esperada (UPG_START=12)", ar: "لم يؤكد AT+CGMR إصدار NTN المتوقع (UPG_START=12)" },
   "分区表或 NV 备份校验失败 (UPG_BACKUP=13)": { en: "Partition table or NV backup verification failed (UPG_BACKUP=13)", fr: "Échec de vérification de la sauvegarde partitions/NV (UPG_BACKUP=13)", ru: "Ошибка проверки резервной копии разделов/NV (UPG_BACKUP=13)", es: "Fallo de verificación de respaldo de particiones/NV (UPG_BACKUP=13)", ar: "فشل التحقق من النسخة الاحتياطية للأقسام أو NV (UPG_BACKUP=13)" },
   "固件版本与模组要求不匹配 (UPG_VERSION=14)": { en: "Firmware version does not match module requirements (UPG_VERSION=14)", fr: "Version firmware incompatible avec le module (UPG_VERSION=14)", ru: "Версия прошивки не соответствует требованиям модуля (UPG_VERSION=14)", es: "La versión de firmware no cumple los requisitos del módulo (UPG_VERSION=14)", ar: "إصدار البرنامج الثابت غير متوافق مع متطلبات الوحدة (UPG_VERSION=14)" },
-  "MCU 内存不足 (UPG_NOMEM=15)": { en: "Insufficient MCU memory (UPG_NOMEM=15)", fr: "Mémoire MCU insuffisante (UPG_NOMEM=15)", ru: "Недостаточно памяти MCU (UPG_NOMEM=15)", es: "Memoria MCU insuficiente (UPG_NOMEM=15)", ar: "ذاكرة MCU غير كافية (UPG_NOMEM=15)" }
+  "MCU 内存不足 (UPG_NOMEM=15)": { en: "Insufficient MCU memory (UPG_NOMEM=15)", fr: "Mémoire MCU insuffisante (UPG_NOMEM=15)", ru: "Недостаточно памяти MCU (UPG_NOMEM=15)", es: "Memoria MCU insuficiente (UPG_NOMEM=15)", ar: "ذاكرة MCU غير كافية (UPG_NOMEM=15)" },
+  "READY 会话已接近或超过 60 秒空闲上限，正在通过 REUSE_CACHE 自动续期并复检 NOR 缓存…": {
+    en: "READY session is near or past the 60s idle limit; renewing via REUSE_CACHE and re-verifying NOR cache…",
+    fr: "La session READY approche ou dépasse 60 s d'inactivité ; renouvellement via REUSE_CACHE et revérification du cache NOR…",
+    ru: "Сессия READY близка к лимиту простоя 60 с или истекла; продление через REUSE_CACHE и повторная проверка кэша NOR…",
+    es: "La sesión READY está cerca o pasó el límite de 60 s; renovando mediante REUSE_CACHE y reverificando la caché NOR…",
+    ar: "جلسة READY قريبة من حد الخمول (60 ثانية) أو تجاوزته؛ جارٍ التجديد عبر REUSE_CACHE وإعادة فحص ذاكرة NOR…"
+  },
+  "正在重新建立 NTN 蓝牙会话并核对 NOR 缓存状态…": {
+    en: "Re-establishing NTN Bluetooth session and checking NOR cache state…",
+    fr: "Rétablissement de la session Bluetooth NTN et vérification du cache NOR…",
+    ru: "Повторное установление сессии Bluetooth NTN и проверка состояния кэша NOR…",
+    es: "Restableciendo la sesión Bluetooth NTN y comprobando la caché NOR…",
+    ar: "جارٍ إعادة إنشاء جلسة بلوتوث NTN والتحقق من حالة ذاكرة NOR…"
+  },
+  "会话已续期，正在执行 NOR 缓存全量 SHA-256 读回校验…": {
+    en: "Session renewed; running full NOR cache SHA-256 readback check…",
+    fr: "Session renouvelée ; vérification SHA-256 complète du cache NOR…",
+    ru: "Сессия продлена; выполняется полная проверка SHA-256 кэша NOR…",
+    es: "Sesión renovada; ejecutando verificación SHA-256 completa de la caché NOR…",
+    ar: "تم تجديد الجلسة؛ جارٍ تنفيذ فحص SHA-256 الكامل لذاكرة NOR…"
+  },
+  "READY 会话已接近或超过 60 秒空闲上限，请重新点击【1. 上传并校验缓存】复检缓存后再确认安装。": {
+    en: "READY session is near or past the 60s idle limit; click 1. Upload & verify cache again before confirming install.",
+    fr: "La session READY approche ou dépasse 60 s ; recliquez sur 1. Téléverser et vérifier avant de confirmer l'installation.",
+    ru: "Сессия READY близка к лимиту 60 с или истекла; нажмите шаг 1 для повторной проверки кэша перед установкой.",
+    es: "La sesión READY está cerca o pasó el límite de 60 s; vuelva a pulsar el paso 1 antes de confirmar la instalación.",
+    ar: "جلسة READY قريبة من حد 60 ثانية أو تجاوزته؛ أعد الضغط على الخطوة 1 قبل تأكيد التثبيت."
+  }
 };
 
 for (const [zh, translations] of Object.entries(W1_W2_I18N)) {

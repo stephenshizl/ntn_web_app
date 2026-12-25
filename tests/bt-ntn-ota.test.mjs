@@ -757,3 +757,142 @@ test("BtNtnOtaSession recovery install auto-attaches HELLO seq=1 and rejects ABO
   await assert.rejects(() => session.abort(), /UPG_BUSY=2/);
   await spp.drainAndDisconnect("done");
 });
+
+test("BluetoothPageController auto-refreshes expired READY session via REUSE_CACHE (never full re-upload or retry on real busy)", async () => {
+  const pkg = await prepareBtNtnPackage(makeNtnFiles("V00_R005_CA034", 2400, 600), { compress: false });
+  const { BluetoothPageController } = await import("../src/bt-page.js");
+  const noopDoc = { getElementById: () => null, querySelectorAll: () => [] };
+
+  // Case 1: Proactive refresh when operator reads confirm dialog past 45s
+  {
+    const seen = [];
+    let activeSession = 0;
+    let verified = false;
+    let hashPolls = 0;
+    let busy = 0;
+    let state = NTN_STATE.READY;
+    const port = createFakeNtnSppPort(wire => {
+      const req = decodeNupgFrame(wire);
+      seen.push(req.type);
+      if (req.type === BT_NUPG_CMD.HELLO && req.sequence === 1) {
+        activeSession = req.session;
+        verified = false;
+        return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy, phase: 2, total: pkg.rawLength, done: pkg.rawLength });
+      }
+      if (req.type === BT_NUPG_CMD.REUSE) {
+        busy = 1; hashPolls = 0;
+        return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state: NTN_STATE.READY, busy: 1, phase: 2, total: pkg.rawLength });
+      }
+      if (req.type === BT_NUPG_CMD.HELLO && busy && state === NTN_STATE.READY) {
+        hashPolls += 1;
+        if (hashPolls >= 2) { busy = 0; verified = true; }
+        return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy, phase: 2, total: pkg.rawLength, done: pkg.rawLength });
+      }
+      if (req.type === BT_NUPG_CMD.INSTALL) {
+        if (req.session !== activeSession || !verified) {
+          return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, type: 0x81, state, busy, error: 2 });
+        }
+        busy = 1; state = NTN_STATE.INSTALLING; hashPolls = 0;
+        return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy, phase: 3 });
+      }
+      if (req.type === BT_NUPG_CMD.HELLO && busy && state === NTN_STATE.INSTALLING) {
+        hashPolls += 1;
+        if (hashPolls >= 2) { busy = 0; state = NTN_STATE.COMPLETE; }
+        return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy, phase: 8, total: pkg.rawLength, done: pkg.rawLength });
+      }
+      return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy, total: pkg.rawLength, done: pkg.rawLength });
+    }, cmd => cmd === "AT+MCUMODE?" ? '+MCUMODE:{"saved":0,"effective":0}\r\nOK\r\n' : null,
+       cmd => cmd === "AT+CGMR" ? { ok: true, error: 0, text: "firmware:V00_R005_CA034\r\nOK\r\n" } : null);
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+    const ctrl = new BluetoothPageController({ doc: noopDoc, win: { isSecureContext: true }, confirmDialog: async () => true });
+    ctrl.spp = spp;
+    ctrl.mcuCap = { bt_ntn_ota: true };
+    ctrl.ntnOtaPkg = pkg;
+    ctrl.ntnOtaSession = new BtNtnOtaSession(spp, { pollIntervalMs: 5, sleepFn: async () => {} });
+    await ctrl.ntnOtaSession.helloStatus();
+    ctrl.ntnOtaReadyForInstall = true;
+    ctrl.ntnOtaReadyAt = Date.now() - 62000;
+    const result = await ctrl.installBluetoothNtnOta();
+    assert.equal(result.finalStatus.state, NTN_STATE.COMPLETE);
+    assert.equal(result.verify.ok, true);
+    assert.equal(seen.includes(BT_NUPG_CMD.BEGIN), false, "must NOT re-upload full image");
+    assert.equal(seen.includes(BT_NUPG_CMD.REUSE), true, "must renew via REUSE_CACHE");
+    await spp.drainAndDisconnect("done");
+  }
+
+  // Case 2: Reactive fallback on UPG_BUSY=2 when MCU expired early (!busy && READY)
+  {
+    const seen = [];
+    let activeSession = 0;
+    let verified = false;
+    let state = NTN_STATE.READY;
+    let busy = 0;
+    let installAttempts = 0;
+    const port = createFakeNtnSppPort(wire => {
+      const req = decodeNupgFrame(wire);
+      seen.push(req.type);
+      if (req.type === BT_NUPG_CMD.HELLO && req.sequence === 1) {
+        activeSession = req.session;
+        verified = false;
+        return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy, phase: 2, total: pkg.rawLength, done: pkg.rawLength });
+      }
+      if (req.type === BT_NUPG_CMD.REUSE) {
+        verified = true;
+        return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state: NTN_STATE.READY, busy: 0, phase: 2, total: pkg.rawLength, done: pkg.rawLength });
+      }
+      if (req.type === BT_NUPG_CMD.INSTALL) {
+        installAttempts += 1;
+        if (installAttempts === 1) {
+          return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, type: 0x81, state: NTN_STATE.READY, busy: 0, error: 2 });
+        }
+        state = NTN_STATE.COMPLETE;
+        return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy: 0, phase: 8, total: pkg.rawLength, done: pkg.rawLength });
+      }
+      return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state, busy, total: pkg.rawLength, done: pkg.rawLength });
+    }, cmd => cmd === "AT+MCUMODE?" ? '+MCUMODE:{"saved":0,"effective":0}\r\nOK\r\n' : null,
+       cmd => cmd === "AT+CGMR" ? { ok: true, error: 0, text: "firmware:V00_R005_CA034\r\nOK\r\n" } : null);
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+    const ctrl = new BluetoothPageController({ doc: noopDoc, win: { isSecureContext: true }, confirmDialog: async () => true });
+    ctrl.spp = spp;
+    ctrl.mcuCap = { bt_ntn_ota: true };
+    ctrl.ntnOtaPkg = pkg;
+    ctrl.ntnOtaSession = new BtNtnOtaSession(spp, { pollIntervalMs: 5, sleepFn: async () => {} });
+    await ctrl.ntnOtaSession.helloStatus();
+    ctrl.ntnOtaReadyForInstall = true;
+    ctrl.ntnOtaReadyAt = Date.now();
+    const result = await ctrl.installBluetoothNtnOta();
+    assert.equal(result.finalStatus.state, NTN_STATE.COMPLETE);
+    assert.equal(installAttempts, 2);
+    assert.equal(seen.includes(BT_NUPG_CMD.REUSE), true);
+    await spp.drainAndDisconnect("done");
+  }
+
+  // Case 3: Negative - UPG_BUSY=2 while device genuinely busy MUST NOT send REUSE_CACHE or retry INSTALL
+  {
+    const seen = [];
+    const port = createFakeNtnSppPort(wire => {
+      const req = decodeNupgFrame(wire);
+      seen.push(req.type);
+      if (req.type === BT_NUPG_CMD.INSTALL) {
+        return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, type: 0x81, state: NTN_STATE.INSTALLING, busy: 1, error: 2 });
+      }
+      return encodeNupgStatusReply({ session: req.session, sequence: req.sequence, state: NTN_STATE.INSTALLING, busy: 1, phase: 3 });
+    }, cmd => cmd === "AT+MCUMODE?" ? '+MCUMODE:{"saved":0,"effective":0}\r\nOK\r\n' : null);
+    const spp = new BtSppClient({ serialApi: { async requestPort() { return port; } }, win: { isSecureContext: true } });
+    await spp.connectStandardSpp();
+    const ctrl = new BluetoothPageController({ doc: noopDoc, win: { isSecureContext: true }, confirmDialog: async () => true });
+    ctrl.spp = spp;
+    ctrl.mcuCap = { bt_ntn_ota: true };
+    ctrl.ntnOtaPkg = pkg;
+    ctrl.ntnOtaSession = new BtNtnOtaSession(spp, { pollIntervalMs: 5, sleepFn: async () => {} });
+    await ctrl.ntnOtaSession.helloStatus();
+    ctrl.ntnOtaReadyForInstall = true;
+    ctrl.ntnOtaReadyAt = Date.now();
+    await assert.rejects(() => ctrl.installBluetoothNtnOta(), /UPG_BUSY=2/);
+    assert.equal(seen.includes(BT_NUPG_CMD.REUSE), false, "must NOT send REUSE while busy");
+    assert.equal(seen.filter(t => t === BT_NUPG_CMD.INSTALL).length, 1, "must NOT retry INSTALL while busy");
+    await spp.drainAndDisconnect("done");
+  }
+});
